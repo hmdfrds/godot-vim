@@ -6,6 +6,7 @@ extends EditorPlugin
 # prints starts with SUITE, so none can match the log gate.
 
 const C := preload("compare.gd")
+const S := preload("steps.gd")
 const MAIN := "res://main.gd"
 const SHADER := "res://t.gdshader"
 const WAIT_MS := 30000
@@ -23,6 +24,8 @@ var ce: CodeEdit
 var _vp: Viewport
 var _shader: Shader
 var _snaps := {}
+var _opt: Array = []
+var _steps: S
 var _started := 0
 var _done := false
 var _realtime := false
@@ -161,6 +164,7 @@ func _load_case() -> String:
 		if not err.is_empty():
 			return "case %s: %s" % [_id, err]
 		_case = C.with_defaults(c)
+		_opt = C.opt_fields(c)
 		break
 	if _case.is_empty():
 		return "no case %s in %s" % [_id, OS.get_environment("SUITE_CASES")]
@@ -293,7 +297,12 @@ func _setup() -> String:
 	await _place_carets()
 	ce.grab_focus()
 	await _frames(3)
+	_steps = S.new(ce, _row_base())
 	return ""
+
+
+func _row_base() -> int:
+	return 0 if _case.has("text") else C.EDIT_LINE
 
 
 func _place_carets() -> void:
@@ -351,6 +360,16 @@ func _run_keys() -> String:
 			var e := await _reopen()
 			if not e.is_empty():
 				return e
+			_steps.ce = ce
+		elif S.is_step(t):
+			var r := _steps.run(t)
+			if not r["err"].is_empty():
+				return r["err"]
+			await _send_mouse(r["frames"])
+			# Two frames a step, as for a key; a click spends one between its events.
+			if not now_next:
+				await _frames(1 if r["frames"].size() > 1 else 2)
+				await _wait_frames(gap)
 		else:
 			await _press(t, not now_next)
 		i += 1
@@ -466,7 +485,23 @@ func _snap() -> Dictionary:
 	var bar: Variant = _bar()
 	s["bar"] = bar
 	s["mode"] = C.mode_of(bar)
+	if "dirty" in _opt:
+		s["dirty"] = S.dirty(ce)
+	if "selection" in _opt:
+		s["selection"] = S.selection(ce, row_base)
 	return s
+
+
+# Always through Input, whatever the delivery: a headless viewport reads the
+# mouse position from Input, which push_input never moves, and TextEdit's
+# press and drag read that (viewport.cpp get_mouse_position, text_edit.cpp
+# _update_selection_mode_pointer). One frame between the frames' events.
+func _send_mouse(frames: Array) -> void:
+	for i in frames.size():
+		if i > 0:
+			await _frames(1)
+		for ev in frames[i]:
+			Input.parse_input_event(ev)
 
 
 # "" while the case's CodeEdit has focus, else the focus owner's class, plus

@@ -28,7 +28,14 @@ const CASE_FIELDS := [
 	"expect", "by_godot",
 ]
 
-const SNAP_FIELDS := ["text", "caret", "carets", "top", "popup", "focus", "mode", "bar", "closed", "disk"]
+const SNAP_FIELDS := ["text", "caret", "carets", "top", "popup", "focus", "mode", "bar", "closed", "disk", "dirty", "selection"]
+
+# Snapshot fields taken only when a case names them, so recordings and
+# digests of the cases that do not stay as they were.
+const OPT_FIELDS := ["dirty", "selection"]
+
+# TextEdit.SelectionMode, by value.
+const SELECTION_MODES := ["none", "shift", "pointer", "word", "line"]
 
 # Fields that change what vanilla Godot does; a recording is stale when any of
 # them changes.
@@ -46,7 +53,9 @@ const MODE_RE := "^(?:recording @. )?(NORMAL|INSERT|VISUAL|V-LINE|V-BLOCK|SELECT
 # status bar of the first editor (src/config/source.rs, `status`).
 const LOAD_REPORT_RE := "(?:; see Output or :messages|panel keys come from the active config only)$"
 
-const HARNESS_RE := "^(?:now|confirm|reopen|wait(?::\\d+)?|(?:snap|set):[a-z0-9_-]+)$"
+const HARNESS_RE := "^(?:now|confirm|reopen|undo|redo|wait(?::\\d+)?|(?:snap|set):[a-z0-9_-]+|select:\\d+,\\d+,\\d+,\\d+|(?:[SC]-)*(?:press|move|release|click):\\d+,\\d+)$"
+
+const MOUSE_RE := "^<((?:[SC]-)*)(press|move|release|click):(\\d+),(\\d+)>$"
 
 
 # JSON numbers parse as floats and Array == is type-strict, so every value is
@@ -131,8 +140,8 @@ static func start_text(d: Dictionary) -> String:
 
 # Vim notation, as history_tests.rs writes it: "x<Esc>u" is three keys.
 # <mods-name> is one key when name is a key name, or one character after a
-# modifier; anything else is typed literally. Harness steps are <now>,
-# <confirm>, <reopen>, <wait>, <wait:N>, <snap:NAME> and <set:NAME>.
+# modifier; anything else is typed literally. Harness steps are listed in
+# HARNESS_RE.
 static func tokens(keys: Variant, names: Dictionary) -> PackedStringArray:
 	var parts: Array = keys if keys is Array else [keys]
 	var harness := RegEx.create_from_string(HARNESS_RE)
@@ -174,6 +183,43 @@ static func types_plain_key(toks: PackedStringArray) -> bool:
 		if t.length() == 1:
 			return true
 	return false
+
+
+# {"kind", "row", "col", "shift", "ctrl"} for a mouse step, else {}.
+static func mouse_step(tok: String) -> Dictionary:
+	var m := RegEx.create_from_string(MOUSE_RE).search(tok)
+	if m == null:
+		return {}
+	return {"kind": m.get_string(2), "row": int(m.get_string(3)), "col": int(m.get_string(4)),
+		"shift": m.get_string(1).contains("S-"), "ctrl": m.get_string(1).contains("C-")}
+
+
+# The four numbers of <select:R1,C1,R2,C2>, else [].
+static func select_args(tok: String) -> Array:
+	if not tok.begins_with("<select:"):
+		return []
+	var out := []
+	for n in tok.substr(8, tok.length() - 9).split(","):
+		out.append(int(n))
+	return out
+
+
+static func opt_fields(c: Dictionary) -> Array:
+	var named := {}
+	for f in c.get("compare", []):
+		named[f] = true
+	for snap in c.get("expect", {}):
+		for f in c["expect"][snap]:
+			named[f] = true
+	for label in c.get("by_godot", {}):
+		for snap in c["by_godot"][label]:
+			for f in c["by_godot"][label][snap]:
+				named[f] = true
+	var out := []
+	for f in OPT_FIELDS:
+		if named.has(f):
+			out.append(f)
+	return out
 
 
 static func is_load_report(bar: Variant) -> bool:
