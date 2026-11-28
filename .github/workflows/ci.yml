@@ -163,12 +163,34 @@ jobs:
           name: libgodot_vim
           path: ${{ runner.temp }}/lib
 
+      # Keyed by the SHA-512, so a changed build never reuses an old zip; the
+      # check below runs on a cached zip too. Release downloads time out at
+      # times (HTTP 504), and a cache hit skips them.
+      - name: Restore Godot
+        id: godot-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/godot.zip
+          key: godot-${{ matrix.sha512 }}
+
       - name: Download Godot
         run: |
-          curl -fsSL --retry 3 -o "$RUNNER_TEMP/godot.zip" \
-            "https://github.com/godotengine/godot-builds/releases/download/$GODOT_RELEASE/$GODOT_ASSET.zip"
+          if [ ! -f "$RUNNER_TEMP/godot.zip" ]; then
+            curl -fsSL --retry 5 --retry-delay 10 --retry-all-errors -o "$RUNNER_TEMP/godot.zip" \
+              "https://github.com/godotengine/godot-builds/releases/download/$GODOT_RELEASE/$GODOT_ASSET.zip"
+          fi
           echo "$GODOT_SHA512  $RUNNER_TEMP/godot.zip" | sha512sum --check --strict
-          unzip -q "$RUNNER_TEMP/godot.zip" -d "$RUNNER_TEMP/godot"
+
+      # Saved once checked, so a later failing step still keeps the zip.
+      - name: Save Godot
+        if: steps.godot-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/godot.zip
+          key: godot-${{ matrix.sha512 }}
+
+      - name: Unzip Godot
+        run: unzip -q "$RUNNER_TEMP/godot.zip" -d "$RUNNER_TEMP/godot"
 
       - name: Smoke test
         run: ./scripts/godot-smoke.sh --godot "$RUNNER_TEMP/godot/$GODOT_ASSET" --lib "$RUNNER_TEMP/lib/libgodot_vim.so"
