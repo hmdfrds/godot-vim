@@ -44,7 +44,7 @@ godot() {
     ${LIMIT[@]+"${LIMIT[@]}"} "$GODOT_BIN" "$@"
 }
 
-# The label the suite uses: 4.7.2-stable, 4.8-dev7.
+# The label the suite uses: 4.7.2-stable, 4.8-rc1.
 VERSION=$(godot --headless --version 2>/dev/null | tail -n 1)
 IFS=. read -ra VP <<< "$VERSION"
 if [[ "${VP[2]:-}" =~ ^[0-9]+$ ]]; then
