@@ -88,14 +88,14 @@ runner reads `id`, `oracle` and `fixture` with grep.
 | `sets` | | named groups of settings for `<set:NAME>`; may hold godot-vim keys |
 | `carets` | | extra carets `[[row, col]]`, as Alt+click adds them |
 | `fixture` | | a directory under `fixtures/` installed before the editor starts |
-| `delivery` | `"push"` | `"input"` sends keys through `Input.parse_input_event`, which also sets key state; the key takes effect a frame later |
+| `delivery` | `"push"` | `"input"` sends keys through `Input.parse_input_event`, which also sets key state; the key takes effect a frame later. Mouse steps always go through `Input` |
 | `modifier_events` | false | Shift, Ctrl, Alt and Meta go out as keys of their own around the chord, as X11 sends them |
 | `chord_unicode` | false | Ctrl and Alt chords carry their character, as X11 sends them without an input method |
 | `unchanged` | false | the keys are meant to change nothing (see the vacuity guard) |
 | `disk` | false | snapshots also hold the case file's text on disk |
 | `min_godot` | | below this version the case prints `SKIP` |
 | `oracle` | | `"vanilla"`: compare with vanilla Godot's recording for this exact Godot |
-| `compare` | `["text", "caret", "popup", "focus"]` | fields compared with vanilla; `carets` goes with `caret` |
+| `compare` | `["text", "caret", "popup", "focus"]` | fields compared with vanilla; `carets` goes with `caret`. `dirty` and `selection` are taken only when `compare`, `expect` or `by_godot` names them |
 | `expect` | | `{"snapshot": {"field": value}}`, stated values |
 | `by_godot` | | `{"4.5-stable": {"snapshot": {"field": value}}}`, merged over `expect` on that version |
 | `note` | | why the expectation is what it is; required for a stated difference from vanilla |
@@ -121,14 +121,26 @@ Harness steps, none of them a Vim key name:
 | `<set:NAME>` | apply `sets[NAME]`, wait 90 frames, then notify every node of the change, as the Settings dialog does; `plugins/GodotVim/enabled` off and on runs godot-vim's disable and enable |
 | `<reopen>` | open `main.gd` again, as a double click in the FileSystem dock does, and wait for godot-vim to attach; later steps and snapshots use that tab (`gd` cases only) |
 | `<E-key>` | the key as a key-repeat event |
+| `<undo>`, `<redo>` | `CodeEdit.undo()`, `redo()`, as Edit > Undo and the context menu call them |
+| `<select:R1,C1,R2,C2>` | `CodeEdit.select()` from row R1, column C1 to the caret at row R2, column C2 |
+| `<press:R,C>`, `<release:R,C>` | the left button down or up at row R, column C |
+| `<move:R,C>` | the pointer to row R, column C, with the left button in its mask while it is down |
+| `<click:R,C>` | a press and a release in consecutive frames |
 
-A key costs two frames (press, release) plus the gap. Snapshots are `start`
-(after setup), every `<snap:NAME>`, and `end` (400 ms after the last step).
+Rows count as `caret` counts them, and a step outside the text fails the
+case. A key costs two frames (press, release) plus the gap; so do `<undo>`,
+`<redo>`, `<select>` and the mouse steps. Snapshots are `start` (after
+setup), every `<snap:NAME>`, and `end` (400 ms after the last step).
 
-Mouse steps are specified here for the work that needs them and are not
-built yet: `<press:R,C>`, `<move:R,C>`, `<release:R,C>` and `<click:R,C>`,
-with `S-` and `C-` prefixes, at the position `TextEdit.get_rect_at_line_column`
-gives for row R, column C; `<now>` puts two of them in one frame.
+Mouse steps take `S-` and `C-` prefixes (`<S-click:1,4>`) and always reach
+Godot through `Input.parse_input_event`, whatever the case's `delivery`: a
+headless viewport reads the pointer from `Input`, which `push_input` never
+moves, and TextEdit's press and drag read it there. The pointer goes to the
+caret position for row R, column C: the right edge of the
+`TextEdit.get_rect_at_line_column` rect (its left edge at column 0),
+half-way down the line. The rect is the character before the column, so its
+centre would land a column early. Like a key, an event takes effect a frame
+after it is sent.
 
 ### Snapshot fields
 
@@ -143,11 +155,14 @@ gives for row R, column C; `<now>` puts two of them in one frame.
 | `bar` | the status bar text, verbatim | stated only |
 | `closed` | true once the case's CodeEdit is freed (`:q`, a tab close), until a `<reopen>` | stated only |
 | `disk` | the case file on disk, when the case sets `disk` | stated only |
+| `dirty` | `get_version() != get_saved_version()`: what the tab's `(*)` shows | stated, and with vanilla when named in `compare` |
+| `selection` | `null` when nothing is selected, else Godot's selection mode (`none`, `shift`, `pointer`, `word`, `line`) and `[origin_row, origin_col, caret_row, caret_col]` per caret with a selection: `["none", [0, 5, 1, 6]]` | stated, and with vanilla when named in `compare` |
 
 A stated `mode` never passes on a message: when the bar shows "3 lines
 yanked" the reading is `null` and the case says so. State `bar` where a
 message is the point. Option counts, node names, undo state and geometry
-are never recorded.
+are never recorded. `dirty` and `selection` are taken only in the cases that
+name them, so no other case's recording or digest changes.
 
 ## Expectations
 
@@ -224,7 +239,8 @@ case.
 - A case that saves types valid code: Godot reloads saved scripts, and an
   invalid one logs a `SCRIPT ERROR`.
 - Headless editors have no clipboard, IME, floating windows or real mouse;
-  those stay out of the suite.
+  those stay out of the suite. The mouse steps are events through `Input`,
+  left button only.
 - A fast variant is its own case with `gap_ms: 20, settle_ms: 0`.
 - Texts in cases: no em dashes, no paths into other docs.
 
