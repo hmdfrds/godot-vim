@@ -1,4 +1,4 @@
-# godot 4.8-dev7
+# godot 4.8-rc1
 text func a():\n\tvar x = 1\n\tvar y = 2\nfunc b():\n\tpass | v=0 undo=0 redo=0 carets=0:0 folded=- text=func a():\n\tvar x = 1\n\tvar y = 2\nfunc b():\n\tpass
 caret 1 1 | v=0 undo=0 redo=0 carets=1:1 folded=- text=func a():\n\tvar x = 1\n\tvar y = 2\nfunc b():\n\tpass
 begin | v=0 undo=0 redo=0 carets=1:1 folded=- text=func a():\n\tvar x = 1\n\tvar y = 2\nfunc b():\n\tpass

@@ -248,7 +248,7 @@ case.
 
 CI runs the suite and the smoke test on 4.5-stable (the floor), the latest
 patch of each later minor (4.6.3-stable, 4.7.2-stable) and, as advisory, the
-newest 4.8 snapshot (4.8-dev7) until 4.8-stable. Each binary is pinned by
+newest 4.8 snapshot (4.8-rc1) until 4.8-stable. Each binary is pinned by
 SHA-512 in `.github/workflows/ci.yml`. Recordings and pins are keyed by the
 version the running editor reports.
 

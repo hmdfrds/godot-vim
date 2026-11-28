@@ -146,8 +146,8 @@ jobs:
             sha512: 9aa00f7a605200940bce3027a567b782f49bd8e940dd06ae9e987bd65aee1b1467edd56ed84fcdcbdd44354bf613bdbb4e5d2913e925850368e150c59ed54c65
             suite: true
             dev: false
-          - godot: 4.8-dev7
-            sha512: 6444078c4984699069e81f4c9fb83b88119a89d6f4dd39790acf9c2e2b1e4d0fb435a0c101aa48d24a81662d2ff50d648bd3475086d2d2ca37ce90374b97ef38
+          - godot: 4.8-rc1
+            sha512: 474c3e41c53a1f4a77960c6cba8a0297f7ea0fb8090f392aabf5c38221eba085b078dc5a063702117bacd32ec98a702833c958e0952801b9124c075ce4e61ce6
             suite: true
             dev: true
     env:
@@ -267,7 +267,7 @@ jobs:
     # A skipped required check counts as passing, so this job always runs and
     # passes only if every need is exactly success. pins only annotates.
     # needs.godot is the whole matrix: continue-on-error absorbs a failed
-    # 4.8-dev row, but a timed-out one may still turn this red (re-run it).
+    # advisory row, but a timed-out one may still turn this red (re-run it).
     if: always()
     needs: [test, build, android, windows, godot]
     runs-on: ubuntu-24.04
