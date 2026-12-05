@@ -72,7 +72,7 @@ an error and fixes only on save (#35). `:set tw=0` and `:set ignorecase`
 still survive unrelated Editor Settings changes.
 
 **`:set nu` and `:set rnu` change the gutter, in one editor.** Before, the
-column followed the **Line Numbers** setting alone and the options did
+column followed the **Line Number Mode** setting alone and the options did
 nothing. Each editor keeps its own `number` and `relativenumber`. An editor
 you have not visited starts from Line Numbers (None is `nonu nornu`,
 Absolute `nu nornu`, Relative `nonu rnu`, Hybrid `nu rnu`; with Godot's
@@ -171,7 +171,7 @@ user://.godot-vimrc`.
 vimrc writes nothing, where 1.10 wrote `let mapleader = " "` and
 `set timeoutlen=1000` at once. Your first edit creates the file with a
 header and that edit. If 1.10's dialog created your vimrc, its
-`set timeoutlen=1000` line overrides **Mapping > Timeout Length** each time
+`set timeoutlen=1000` line overrides **Mapping > Timeoutlen** each time
 the vimrc loads: delete it if you did not mean it.
 
 **Keys wait while Godot saves.** During `:saveall` and `:savescene`, keys
@@ -491,7 +491,7 @@ None. The breakpoint, fold and signal-connection gutters are always Godot's.
 - A triple-click enters Visual Line mode on that one line. It used to take
   the line below too, so `d` deleted two lines.
 
-The **Line Numbers** setting keeps its options and your stored choice.
+The **Line Number Mode** setting keeps its options and your stored choice.
 
 **Godot's Find bar keeps Enter and Escape.** GodotVim took any text field
 beside a list or tree for a dock filter box, so in the script editor's Find

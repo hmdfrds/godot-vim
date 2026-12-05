@@ -288,7 +288,7 @@ status bar counts them. Wrap lines meant only for Vim in `if !has('godot')` …
 
 Exactly one config file is read, and the first one found wins:
 
-1. **Editor Settings > Plugins > GodotVim > Mapping > Config File Path**, if you set it
+1. **Editor Settings > Plugins > Godot Vim > Mapping > Config File Path**, if you set it
 2. `res://.godot-vimrc`, committed with the project
 3. `user://.godot-vimrc`, yours alone, in the project's user data folder
 
@@ -329,7 +329,7 @@ are in [docs/BUILDING.md](docs/BUILDING.md).
 
 ## Troubleshooting
 
-Settings live under **Editor Settings > Plugins > GodotVim**.
+Settings live under **Editor Settings > Plugins > Godot Vim** (turn on **Advanced Settings** at the top of the dialog to see them).
 
 | Problem | What to check |
 |---------|---------------|
