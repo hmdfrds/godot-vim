@@ -290,7 +290,8 @@ In addition to the [Godot-specific commands](#custom-commands), the following st
 | `:jumps` | Show jump list |
 | `:changes` | Show change list |
 | `:messages` | Show message history |
-| `:panelmap` | List every panel binding, and every vimrc line that was rejected ([details](#panel-key-bindings-panelmap)) |
+| `:panelmap` | List every panel binding, every vimrc line that was rejected, and whether the panel preset is on ([details](#panel-key-bindings-panelmap)) |
+| `:panelmap preset` | List the bindings `panelmap preset` adds, and whether it is on |
 | `:panelmap {keys}` | Explain how one key resolves in the script editor |
 
 ### Undo
@@ -305,11 +306,14 @@ In addition to the [Godot-specific commands](#custom-commands), the following st
 
 | Command | Description |
 |---------|-------------|
-| `:w` / `:write` | Save the current file. `:w {path}` writes elsewhere, subject to File Access Scope. |
-| `:q` / `:quit` | Close the current tab. Refuses on unsaved changes. `:q!` discards them, loading the file's text from disk; it refuses in a built-in script, and in a shader, a text file or a script with no file that has unsaved changes. |
-| `:wq` / `:x` | Save the current file, then close the tab. |
-| `:e {path}` / `:edit` | Open a file. `:e!` on the file already open reloads it from disk, discarding changes. |
-| `:qa` / `:qall` | Close the current tab. It runs the same handler as `:q` and does not close every tab. |
+| `:w` / `:write` | Save the tab with Godot's own Save (its File menu's Save, as Ctrl+S). `:w!`, `:w %` and `:save` do the same. `:w {path}` writes a copy elsewhere, subject to File Access Scope. |
+| `:up` / `:update` | Save only when the tab has unsaved changes. |
+| `:wa` / `:wall` | Godot's Save All, then name any tab still unsaved. |
+| `:q` / `:quit` | Close the tab with Godot's Close. Refuses on unsaved changes (`E37`). `:q!` discards them first: a script or shader gets its file's text back, a text file closes unsaved. It refuses in a built-in script or shader with unsaved changes, and in a script with no file that has unsaved changes. |
+| `:wq` / `:x` / `ZZ` | Save the tab if it has unsaved changes, then close it. On a tab with none they only close: Vim's `:wq` always writes, GodotVim's acts like `:x`. |
+| `:close` / `<C-w>c` / `<C-w>q` | Close the tab, as `:q`. |
+| `:e {path}` / `:edit` | Open a file. `:e!` on the file already open reloads it from disk, discarding changes, as one undo step: `u` brings them back. |
+| `:qa` / `:qall` | Close the current tab, as `:q`; it does not close every tab. `:qa!` and `:wqa` also act on the current tab only. |
 | `:bn` / `:bnext` | Next buffer |
 | `:bp` / `:bprev` | Previous buffer |
 | `:b {number}` | Switch to buffer by number |
@@ -319,16 +323,27 @@ In addition to the [Godot-specific commands](#custom-commands), the following st
 | `:tabnew {path}` | Open file in new tab |
 | `:tabn` / `:tabnext` | Next tab |
 | `:tabp` / `:tabprev` | Previous tab |
-| `:tabc` / `:tabclose` | Close tab |
+| `:tabc` / `:tabclose` / `:bd` | Close tab, as `:q` (with `!`, as `:q!`) |
 
-GodotVim also runs in the Shader Editor and in any other `CodeEdit`, but
-`:w`, `:wq`, `:x`, `ZZ`, `:wqa` and `:save` save only the script editor's
-current script. Typed anywhere else they stop with `E382: Cannot write` and
-change no file; save a shader with the Shader Editor's own Save. `:w {path}`
-with a filesystem path (not `res://` or `user://`) still writes that editor's
-text there. `:q` and `:e` look at the editor you typed them in: `:q` checks
-its own unsaved changes and closes its tab, and `:e! {file}` typed in a
-shader opens that file instead of loading it into the shader.
+The save and close commands act on the editor you typed them in: a script,
+a shader or a text file, through that editor's own File menu. Godot's save
+settings apply, so with Convert Indent on Save or the Trim settings (Editor
+Settings > Text Editor > Behavior > Files) `:w` may reindent or trim the
+file, and the written message counts the text as saved. A `:w` in a built-in
+script saves its scene, and Godot then saves every open script with unsaved
+changes; the message names each other file it wrote. When Godot does not
+save, nothing is reported written: the message starts with `not written:`
+and gives the reason. A script with no file yet gives `E32: No file name`,
+and an editor no File menu of Godot's saves, such as an addon's, gives
+`E382`. `:w {path}` with a filesystem path (not `res://` or `user://`)
+still writes that editor's text there.
+
+Writes, closes and tab switches run in the order typed, one per frame, after
+the key that asked for them: `:w | bn` saves this tab, then switches, and
+`:w | q!` writes before it discards. Text changed after a `:w` by the same
+key, mapping or frame is saved with it, and the message ends with
+`(includes later edits from the same command)`. A failed save drops the
+rest of its `|` line. While Godot saves or closes, keys are ignored.
 
 ### Configuration and Misc
 
@@ -339,8 +354,8 @@ shader opens that file instead of loading it into the shader.
 | `:echo {expr}` | Echo expression |
 | `:!{cmd}` | Execute shell command (when enabled) |
 | `:actionlist [filter]` | List available Godot editor actions |
-| `:mkvimrc` | Write a starter `res://.godot-vimrc`: header, `let mapleader`, `set timeoutlen`, and all 20 presets commented out. Refuses if the file exists; `:mkvimrc!` overwrites. |
-| `:source` | Re-read the active `.godot-vimrc` from disk. There is no file watcher, so this is how a hand edit takes effect. Save the file first if it is open in the script editor. `:source $MYVIMRC` does the same. |
+| `:mkvimrc` | Write a starter `res://.godot-vimrc`: header, `let mapleader`, `set timeoutlen`, a commented-out `" panelmap preset`, and all 20 presets commented out. Refuses if the file exists; `:mkvimrc!` overwrites. |
+| `:source` | Re-read the active `.godot-vimrc` from disk. There is no file watcher, so this is how a hand edit takes effect. Save the file first if it is open in the script editor. `:source $MYVIMRC` does the same. With Project Vimrc `Disabled` the active file is `user://.godot-vimrc`, and with none there it gives `E484: Can't open file user://.godot-vimrc`. |
 | `:source {file}` | Source another file on top of your config, as in Vim. `~` is your home folder and `%` the current script (a text file such as a `.json` has no script and gives `E499`). The file follows **File Access Scope** like `:e`, and a project file (under `res://` or inside the project folder) follows **Security > Project Vimrc** like `res://.godot-vimrc`. `panelmap` lines are read only from the active config, and the status bar says how many were ignored. `:source! {file}` and a bare `:[range]source` give `E319`; `:source!` with no file gives `E471`, and a range together with a file gives `E481: No range allowed`. |
 
 ---
@@ -357,7 +372,7 @@ Undo, redo, and time-based navigation.
 | `g+` | Move to the next state in the undo tree; `{count}g+` for N steps |
 | `:earlier {N}` | Go back N changes |
 | `:earlier {N}s` / `{N}m` / `{N}h` | Go back by time (seconds, minutes, hours) |
-| `:earlier {N}f` | Go back N file saves |
+| `:earlier {N}f` | Go back N file saves: Ctrl+S, Save All, autosave, `:w`, and a tab saved while another was current each count; reloads, `:q!` and `:e!` do not |
 | `:later {N}` | Go forward N changes |
 | `:later {N}s` / `{N}m` / `{N}h` | Go forward by time |
 | `:later {N}f` | Go forward N file saves |
@@ -389,23 +404,37 @@ The following Vim options are supported via `:set`, `:setlocal`, and `.godot-vim
 | `wrapscan` / `ws` | `bool` | `true` | Searches wrap around end of file |
 | `hlsearch` / `hls` | `bool` | `true` | Highlight all search matches |
 | `incsearch` / `is` | `bool` | `true` | Incremental search |
-| `expandtab` / `et` | `bool` | (from Godot) | Use spaces instead of tabs |
-| `tabstop` / `ts` | `int` | (from Godot) | Number of spaces a tab counts for |
-| `shiftwidth` / `sw` | `int` | (from Godot) | Number of spaces for indent |
+| `expandtab` / `et` | `bool` | (from Godot) | Use spaces instead of tabs. Follows Godot, see below |
+| `tabstop` / `ts` | `int` | (from Godot) | Number of spaces a tab counts for. Follows Godot, see below |
+| `shiftwidth` / `sw` | `int` | (from Godot) | Number of spaces for indent. Follows Godot, see below |
 | `scrolloff` / `so` | `int` | `5` | Minimum lines above/below cursor |
 | `textwidth` / `tw` | `int` | `0` | Width at which typing in Insert mode breaks lines, when `formatoptions` allows it (`t` for text, `c` for comments). The break happens when you type a non-blank character past this display column (a tab counts as `tabstop` columns, a wide character as 2), at the last blank before the cursor. `0` never breaks while typing; `gq` then formats at 79. Seeded from the **Textwidth** setting; changing that setting later wins over an earlier `:set tw` or `:setlocal tw` in every script, and unrelated Editor Settings changes leave it alone. A script's filetype plugin decides what may wrap: in GDScript only comments do, see [Filetype Plugins](#filetype-plugins). `wrapmargin` is not supported. |
 | `formatoptions` / `fo` | `string` | `tcqj` | Vim's flags for automatic formatting. `t` wraps text and `c` wraps comments (inserting the comment leader) at `textwidth`, `q` lets `gq` format comments, `l` leaves lines that were already long when the insert started. Also acted on: `w`, `2`, `v`, `b`, `1`, `p`; `M` and `B` by `gq` only. Accepted but without effect yet: `r`, `o`, `/`, `a`, `n`, `m`, `]`, `j`. An unknown letter is refused with `E539`. Takes `+=`, `-=` and `^=`, one flag at a time: `:set fo-=t`. Set per script by the filetype plugins. |
 | `comments` / `com` | `string` | `s1:/*,mb:*,ex:*/,://,b:#,:%,:XCOMM,n:>,fb:-` | Vim's comment leaders, used by `c` and `q` in `formatoptions` and by `gq`. Same syntax as Vim (`b:#`, `s1:/*,mb:*,ex:*/`). Takes `+=`, `-=` and `^=` on whole items. Set per script by the filetype plugins. |
 | `commentstring` / `cms` | `string` | `// %s` | Comment template. Set per script from Godot's comment delimiters (`# %s` in GDScript, `// %s` in shaders and C#) and by the filetype plugins, so a vimrc `set commentstring` reaches only scripts with neither; `:setlocal commentstring` overrides it in one script. |
 | `timeoutlen` / `tm` | `int` | `1000` | Mapping timeout in milliseconds |
-| `number` / `nu` | `bool` | `false` | Show line numbers. Engine-only: nothing in GodotVim reads it, and the gutter is driven by the **Line Numbers** setting. |
-| `relativenumber` / `rnu` | `bool` | `false` | Show relative line numbers. Engine-only: nothing in GodotVim reads it, and the gutter is driven by the **Line Numbers** setting. |
+| `number` / `nu` | `bool` | (from **Line Numbers**) | Show line numbers. Kept per editor, see [Line Numbers](#line-numbers). |
+| `relativenumber` / `rnu` | `bool` | (from **Line Numbers**) | Show relative line numbers. Kept per editor, see [Line Numbers](#line-numbers). |
 | `inccommand` / `icm` | `string` | `nosplit` | Highlight substitute match regions as you type |
 | `clipboard` | `string` | `""` | Clipboard integration |
 | `iskeyword` / `isk` | `string` | (default) | Characters considered part of a word |
 | `whichwrap` / `ww` | `string` | `b,s` | Keys that wrap across lines |
 | `virtualedit` / `ve` | `string` | `""` | Allow cursor beyond end of line |
 | `selection` / `sel` | `string` | `inclusive` | Visual selection behavior |
+
+**`expandtab`, `shiftwidth` and `tabstop` follow Godot.** Before every key
+they take the script editor's values: **Editor Settings > Text Editor >
+Behavior > Indent**, or **Edit > Indentation** (Convert Indent and the
+like). A `:set` or `:setlocal` that gives one of them another value is put
+back at the end of that key, with one message: `'shiftwidth' follows Godot:
+Editor Settings > Text Editor > Behavior > Indent, or Edit > Indentation`.
+If the same key already changed text with the refused value, as a mapping
+`nnoremap Q :set sw=2<CR>>>` does, the message says so and `u` undoes it.
+Setting the value Godot already has is silent. In a vimrc, each `et`, `sw`
+or `ts` that differs from Godot is named in Output
+(`user://.godot-vimrc:3: 'sw' ignored: Godot sets indentation (...)`) and
+counted in the status bar, once per file content in each project; the rest
+of the line still applies.
 
 ---
 
@@ -516,7 +545,7 @@ multi-line string still counts as a comment.
 
 All settings are in **Editor > Editor Settings > Plugins > GodotVim**.
 
-> **Note:** Indent settings (tab size, spaces vs tabs) are read from Godot's CodeEdit, not GodotVim. Configure them in **Editor > Editor Settings > Text Editor > Behavior > Indent**.
+> **Note:** Indent settings (tab size, spaces vs tabs) are read from Godot's CodeEdit, not GodotVim, and `:set` cannot change them (see [Vim Options](#vim-options-set)). Configure them in **Editor > Editor Settings > Text Editor > Behavior > Indent**.
 
 ### General
 
@@ -535,7 +564,7 @@ All settings are in **Editor > Editor Settings > Plugins > GodotVim**.
 | Clipboard | `plugins/GodotVim/editor/clipboard_enabled` | `bool` | `false` | Sync Vim registers with system clipboard. |
 | Ignore Case | `plugins/GodotVim/editor/ignorecase` | `bool` | `false` | Case-insensitive search. |
 | Smart Case | `plugins/GodotVim/editor/smartcase` | `bool` | `false` | Uppercase in pattern overrides Ignore Case. |
-| Line Numbers | `plugins/GodotVim/editor/line_number_mode` | `enum` | `Hybrid` | `None`, `Absolute`, `Relative`, `Hybrid`. |
+| Line Numbers | `plugins/GodotVim/editor/line_number_mode` | `enum` | `Hybrid` | `None`, `Absolute`, `Relative`, `Hybrid`. Every editor's starting `number` and `relativenumber`; a change resets every editor ([details](#line-numbers)). |
 | Inccommand | `plugins/GodotVim/editor/inccommand` | `enum` | `nosplit` | Live `:s` preview. `nosplit` = enabled, `off` = disabled. |
 | Highlight Yank | `plugins/GodotVim/editor/highlight_yank_duration` | `int` | `150` | Yank highlight duration in ms, 0 to 5000 (0 = disabled). |
 
@@ -593,7 +622,7 @@ neighbours sit.
 |---------|-----|------|---------|-------------|
 | Shell Execution | `plugins/GodotVim/security/shell_execution` | `enum` | `Disabled` | Allow `:!` commands. |
 | File Access Scope | `plugins/GodotVim/security/file_access_scope` | `enum` | `Project Only` | Restrict file ops to `res://` and `user://`. |
-| Project Vimrc | `plugins/GodotVim/security/project_vimrc` | `enum` | `Sandbox` | `Disabled`, `Sandbox`, `Trusted`. |
+| Project Vimrc | `plugins/GodotVim/security/project_vimrc` | `enum` | `Sandbox` | `Disabled`, `Sandbox`, `Trusted`. `Disabled` skips `res://.godot-vimrc` and reads `user://.godot-vimrc` instead. |
 
 A project cannot change these three or Config File Path: see [Security](#security).
 
@@ -636,11 +665,12 @@ Godot-specific ex-commands, in addition to standard Vim commands.
 | `:Scene` | | Focus Scene tree dock |
 | `:Script` | | Switch to Script editor |
 | `:Output` | | Focus Output panel |
-| `:save` | | Save current file |
-| `:saveall` | | Save all scenes |
-| `:savescene` | | Save current scene |
+| `:save` | | Save current file, as `:w` |
+| `:saveall` | | Save all scenes; keys are ignored while Godot's progress dialog shows, and a failure gives `E514: Failed to save scene` |
+| `:savescene` | | Save current scene; a failure gives `E514: Failed to save scene` |
 | `:mappings` | | Open key mapping dialog |
-| `:panelmap` | | List all panel bindings and rejected config lines |
+| `:panelmap` | | List all panel bindings and rejected config lines, and whether the panel preset is on |
+| `:panelmap preset` | | List the bindings `panelmap preset` adds |
 | `:panelmap {keys}` | | Explain how `{keys}` resolves in the script editor |
 | `:perf` | | Show keystroke performance stats |
 | `:vimdebug` | | Toggle debug annotations |
@@ -654,7 +684,7 @@ because they are Godot integrations rather than Vim engine features.
 
 ## Preset Mappings
 
-20 built-in presets, togglable via `:mappings` dialog or `.godot-vimrc` preset markers.
+20 built-in presets, togglable via `:mappings` dialog or `.godot-vimrc` preset markers. The dialog's Presets tab starts with the **Panel keys** checkbox for [`panelmap preset`](#the-panel-preset). The dialog edits the active config; opening it on a missing file writes nothing, and your first change creates the file with a header and that change.
 
 | Keys | Action | Default |
 |------|--------|---------|
@@ -701,6 +731,7 @@ Place a `.godot-vimrc` file at your project root (`res://.godot-vimrc`) or user 
 | `map` / `noremap` | Normal + Visual + Operator-pending |
 | `panelmap` | Bind a key outside the script editor: docks, panels, FileSystem, debugger, completion popup ([details](#panel-key-bindings-panelmap)) |
 | `panelunmap` | Remove a panel binding |
+| `panelmap preset` | Turn on the shipped panel keys ([details](#the-panel-preset)) |
 
 Every other command the engine runs works too, such as `iabbrev`, `unmap` or
 `echo`, and `if has('godot')` … `endif` fences lines meant only for Vim, since
@@ -766,9 +797,23 @@ Those 26 bindings are not hardcoded. They are `panelmap` lines the plugin writes
 ```
 panelmap   [<flag> ...] <surface> <lhs> <target> [key=value ...]
 panelunmap <surface> <lhs>
+panelmap   preset
 ```
 
-Zero config is still the default. If you never write a `panelmap` line, the shipped keyset is exactly what you get.
+With no config only the 4 completion popup keys are on. The other 22, everything outside the script editor's text, come from the [panel preset](#the-panel-preset).
+
+### The panel preset
+
+The line `panelmap preset` turns on the 22 shipped bindings on `panel`, `dock`, `dock.filesystem`, `dock.debugger` and `searchbox`: Ctrl-h/j/k/l between panels, the dock keys, the FileSystem and debugger keys, and Enter and Esc in a filter box. Without it those keys do what Godot does there, and in the script editor's Normal mode Ctrl-K toggles a comment. The **Panel keys** checkbox at the top of the Mapping Dialog's Presets tab adds or removes the line, and the label under it names the file it writes and who it affects: `user://.godot-vimrc (this project only)`, `res://.godot-vimrc (shared with your team)`, or the Config File Path's file (every project). A preset line the dialog cannot remove, such as one after a `|`, shows the box ticked and greyed.
+
+- Only the exact two words `panelmap preset` turn it on. The line may follow a `|` (`set so=5 | panelmap preset`), and may sit anywhere in the file: the preset loads first and your own `panelmap` and `panelunmap` lines apply on top, wherever they are.
+- `panelmap preset {word}`, with one more word, does not turn it on and gives no message at load. It names a preset this version does not have, and `:panelmap` lists it at the end: `ignored: unknown preset name '{word}'`. Two or more words after `preset` are an ordinary panel line, handled as below.
+- The line counts only in the active config, the one file GodotVim reads at startup and on a bare `:source`. In a file sourced from it, or with `:source {file}`, it does nothing.
+- The preset is per project, as the active config is: `res://.godot-vimrc` belongs to the project, and `user://.godot-vimrc` lives in the project's user data folder. For every project, put the line in the file named by Config File Path.
+- With the preset on, Ctrl-h/j/k/l move between panels from Normal mode only. In Visual and Operator-pending they go to Vim, so `vj<C-j>` extends the selection and `d<C-j>` deletes two lines.
+- `:panelmap` labels the preset's rows `[preset]` and ends with `panel preset: on`, or `off` with the file to add the line to. `:panelmap preset` lists the 22 rows whether or not they are on. `:mkvimrc` writes the line commented out.
+
+GodotVim 1.10 ignores `panelmap preset` without a message, so a shared vimrc that has it is safe for a teammate who has not upgraded.
 
 ### Where the lines go
 
@@ -778,24 +823,29 @@ Exactly **one** config file is read, and the first hit wins:
 
 1. **Editor Settings → Plugins → GodotVim → Key Mapping → Config File Path**, if you set it
 2. `res://.godot-vimrc`, your project root, committed with the project
-3. `user://.godot-vimrc`, per-user, shared by every project you open
+3. `user://.godot-vimrc`, yours alone, in the project's user data folder
 
-There is no layering between files: if `res://.godot-vimrc` exists, `user://.godot-vimrc` is never read. After editing the file by hand, run `:source`. Mappings and the panel binding table are rebuilt from the file, the binding table atomically, so a broken line can never leave a half-built keyset live. Abbreviations, `sethandler` keys and the leader are reset first too. Options are applied on top of the current values, as Vim's `:source` does: an option line you delete keeps its value until a restart.
+There is no layering between files: if `res://.godot-vimrc` exists, `user://.godot-vimrc` is never read, unless **Security → Project Vimrc** is `Disabled`, which skips the project file. `user://` is not shared between projects: Godot names that folder after the project (**Project Settings → Application → Config → Name**), so two projects share it only when they have the same name. After editing the file by hand, run `:source`. Mappings and the panel binding table are rebuilt from the file, the binding table atomically, so a broken line can never leave a half-built keyset live. Abbreviations, `sethandler` keys and the leader are reset first too. Options are applied on top of the current values, as Vim's `:source` does: an option line you delete keeps its value until a restart.
 
 ### Seeing what you have
 
 | Command | What it prints |
 |---------|----------------|
-| `:panelmap` | Every live binding, grouped by surface, in the exact syntax you would paste back into a vimrc, and every line of your config that was **rejected** and the reason |
+| `:panelmap` | Every live binding, grouped by surface, in the exact syntax you would paste back into a vimrc and labelled with where it comes from (`[preset]`, `[user]`, or the shipped provider), every line of your config that was **rejected** and the reason, and whether the panel preset is on |
+| `:panelmap preset` | The bindings `panelmap preset` adds, and whether it is on |
 | `:panelmap {keys}` | One key, resolved against the script editor in Normal mode, where you typed it: the focus chain that was sampled, the surface stack, which rule won and on which surface, which gate stopped it if none did, and whether the key is consumed |
 
-Both print to the **Output** panel, not the status bar, since a resolution trace is a dozen lines.
+All three print to the **Output** panel, not the status bar, since a resolution trace is a dozen lines.
 
 Two things to know about `:panelmap {keys}`. The command line belongs to the script editor: it is drawn in the editor's status bar and opens only while the editor has focus, so you cannot type `:` in a dock, and Vim is back in Normal mode by the time the command runs. `:panelmap {keys}` therefore answers for the script editor in Normal mode, and the focus chain it prints is the editor's. Because the completion popup can never be open at that moment, the report also prints a clearly labelled **counterfactual** section showing how the key would resolve if the script editor were in Insert mode with the popup open, and names the Godot shortcuts that decide a key no rule there claims. To check a key in a dock, a panel, the Inspector or a viewport, run bare `:panelmap` and look the key up under that place's surface (see [Surfaces](#surfaces-and-why-deeper-wins)). With the script editor floating in its own window, the report samples the main window's focus instead, which is not the editor. And it answers for the key **as written**: a real keystroke on a non-QWERTY layout also carries a US-QWERTY position that a written left-hand side cannot reconstruct, so a `<physical>` rule may be reachable in practice without appearing in the trace.
 
-A malformed line costs you that line and nothing else. The rest of your config still loads. `:panelmap` is the primary channel for those rejections and needs no setup at all.
+A malformed line costs you that line and nothing else. The rest of your config still loads. Where you see a panel line's error depends on where the line is:
 
-To watch them scroll past as the file loads instead, set **Editor Settings → Plugins → GodotVim → Log Level** to `Debug`. **The default is `Off`**, which is exactly why a rejected binding can otherwise look like a key that simply stopped working: the diagnostic exists, it is just not being printed. `Debug` also reports how many bindings were rebuilt. Every other error in the file, and every command the `Sandbox` policy refused, is printed to Output whatever the Log Level: the first 100 of a load, then a line saying how many more there were.
+- **In the active config, at a tier that admits it** (your own vimrc, a `Trusted` project vimrc, or a project vimrc line the Sandbox passes): `:panelmap` lists it with the reason. It is not in Output, `:messages` or the status bar at load. `:panelmap` needs no setup at all.
+- **In a project vimrc under the default `Sandbox`**: a `panelmap` line that does not parse, targets `<Shortcut>(...)` or binds an `editor.*` surface is refused at load with `E48: Not allowed in sandbox` in Output and `:messages`, and counted in the status bar. `:panelmap` does not list it.
+- **In any other file** (one sourced from the active config, or with `:source {file}`): panel lines are ignored, and the status bar says `N panelmap line(s) ignored: panel keys come from the active config only`. `:panelmap` does not list them.
+
+To watch the first kind scroll past as the file loads instead, set **Editor Settings → Plugins → GodotVim → Log Level** to `Warn` or `Debug`. **The default is `Off`**, which is exactly why a rejected binding can otherwise look like a key that simply stopped working: the diagnostic exists, it is just not being printed. `Debug` also reports how many bindings were rebuilt. Every other error in the file, and every command the `Sandbox` policy refused, is printed to Output whatever the Log Level: the first 100 of a load, then a line saying how many more there were.
 
 ### Rebinding is `panelunmap` + `panelmap`
 
@@ -836,8 +886,8 @@ A **surface** is a named place in the editor UI. Surfaces form a tree, and a key
 | `dock.debugger` | `dock` | The Debugger panel's Stack Frames / Breakpoints trees. |
 | `searchbox` | `panel` | A dock's filter `LineEdit`: it sits beside a list, tree or log and Godot gives its Enter no job of its own. Usually the box `/` jumps to. |
 | `prompt` | `panel` | GodotVim's own FileSystem create/rename prompt. |
-| `editor.nav` | `panel` | The attached script editor in Normal, Visual or Operator-pending mode. |
-| `editor.insert` |, (root) | The attached script editor in any *other* mode, Insert, Replace, Select. **Takes no bindings.** |
+| `editor.nav` | `panel` | The attached script editor in Normal mode. |
+| `editor.insert` |, (root) | The attached script editor in any *other* mode: Visual, Operator-pending, Insert, Replace, Select. **Takes no bindings.** |
 | `editor.completion` |, (root) | An **overlay**: the script editor in an insert-like mode, joined per keystroke rather than by focus. Grants the `POPUP` capability while the completion popup is visible. |
 | `foreign` |, (root) | Somebody else's text input, a Project Settings field, an addon's editor, or a field beside a list whose Enter Godot handles: the Find and Replace bar, the docs page's Find bar, the FileSystem path field. **Takes no bindings.** |
 | `unknown` | `panel` | A focused control none of the above claimed, such as the Inspector's sliders and buttons, or no focus owner at all. The Inspector itself is not a list, so it is not a `dock`. |
@@ -851,7 +901,7 @@ panelmap <physical> dock.filesystem r godotvim.fs.rename
 
 Four surfaces stop the walk, in two different ways:
 
-- `editor.insert` and `foreign` are **barriers**. Nothing is looked up there and no ancestor is consulted, which is why `Ctrl-H` still backspaces in a Project Settings field and in Insert mode. Any `panelmap` on them is rejected.
+- `editor.insert` and `foreign` are **barriers**. Nothing is looked up there and no ancestor is consulted, which is why `Ctrl-H` still backspaces in a Project Settings field and in Insert mode, and why `d<C-j>` in the script editor deletes two lines. Any `panelmap` on them is rejected.
 - `searchbox` and `prompt` are **sealed**: bare keys stop there and reach the control's own input handling, so you can type in a filter box, while keys carrying Ctrl, Alt or Meta keep walking up to `panel`, which is how `Ctrl-h/j/k/l` still escapes them.
 
 Only the key **as typed** takes part in that walk. The US-QWERTY positional fallback (see `<physical>` below) is offered to every surface only after the typed key has been offered to all of them, so a positional guess on a deep surface can never beat what you actually pressed on a shallow one.
@@ -877,7 +927,7 @@ Flags come first, in any order, each at most once.
 | `<shift>` | Also match this key with Shift held. Only meaningful for named keys (`<CR>`, `<Esc>`, `<Up>`…), `R` is already the shifted spelling of `r`. | Live |
 | `<nowait>` | Fire immediately even if this key is also the first key of a longer sequence, instead of waiting `timeoutlen` for the rest. | Inert: multi-key sequences are refused there, so no wait can exist |
 
-**Why the shipped defaults carry the flags they do**: these are not decoration, and dropping one has a specific consequence:
+**Why the preset's rows carry the flags they do**: these are not decoration, and dropping one has a specific consequence:
 
 - The four `panel` chords are `<physical> <void> <norepeat>`.
   - **Drop `<physical>` and `Ctrl-h/j/k/l` silently stop working on non-QWERTY layouts.** On Dvorak, Colemak or AZERTY, the key in the QWERTY `j` position does not report `j`; the positional probe is the only thing that finds it, and it is offered only to rules that asked for it.
@@ -919,7 +969,9 @@ An out-of-range `count` is rejected at load rather than quietly clamped, because
 
 The **`:action`** column marks the verbs that also work by name, from `:action {id}` or `<Action>({id})` in a mapping. The rest need a real keystroke on a real surface, because they act on whatever the keystroke was aimed at.
 
-| Action id | Default binding | Does | Needs | `:action` |
+The **Binding** column is the shipped row: the `editor.completion` rows are on with no config, every other one comes with [`panelmap preset`](#the-panel-preset).
+
+| Action id | Binding | Does | Needs | `:action` |
 |-----------|-----------------|------|-------|-----------|
 | `godotvim.item.next` | `j` on `dock` | Move to the next item | a vertical cursor | |
 | `godotvim.item.prev` | `k` on `dock` | Move to the previous item | a vertical cursor | |
@@ -1004,13 +1056,13 @@ GodotVim defaults to a locked-down security posture:
 - **Shell execution disabled**: `:!` commands are blocked by default. Enable in EditorSettings under `security/shell_execution`.
 - **File access scoped to project**: `:w`, `:r`, `:e` restricted to `res://` and `user://` paths by default.
 - **Project overrides ignored**: Godot lets a project override Editor Settings (`[editor_overrides]` in `project.godot`, which **Override for Project** in the Editor Settings dialog writes). For Shell Execution, File Access Scope, Project Vimrc and Config File Path, GodotVim reads only your own Editor Settings value, so a committed project cannot turn on `:!`, widen file access, trust its own vimrc or point Config File Path at a file of its choosing. Output shows one warning when a project overrides one of them.
-- **Sandboxed project vimrc:** Under the default `Sandbox` policy each command of a project-level `.godot-vimrc` is judged as the engine will run it, by **allowlist**: a kind of command the policy does not name is refused. The engine reads the file as Vim does, splitting a line at `|`, joining a `\` continuation line to the line before, and skipping the branches of `:if` not taken, and asks the policy about every command it is about to run. Allowed are `set`, `setlocal` and `setglobal` (not the `shell*` and `*prg` options, `langmap` or `langremap`, nor any option the engine marks secure), `let mapleader`, `filetype` lines, the non-recursive `noremap` forms, `unmap` and `mapclear`, `echo` and `noh`, `panelunmap`, and `panelmap` lines targeting a registered `godotvim.*` action. A condition calls only `has()` and `exists()`, which run nothing. Everything else is refused: abbreviations, `sethandler`, `source`, `let` of a variable, editor commands such as `:w`, GodotVim's own commands, commands the engine lacks, and **every recursive `map` form regardless of its right-hand side** (`map`, `nmap`, `vmap`, `imap`, `omap`, `cmap`), because a recursive expansion can compose safe fragments into a dangerous one at runtime.
+- **Sandboxed project vimrc:** Under the default `Sandbox` policy each command of a project-level `.godot-vimrc` is judged as the engine will run it, by **allowlist**: a kind of command the policy does not name is refused. The engine reads the file as Vim does, splitting a line at `|`, joining a `\` continuation line to the line before, and skipping the branches of `:if` not taken, and asks the policy about every command it is about to run. Allowed are `set`, `setlocal` and `setglobal` (not the `shell*` and `*prg` options, `langmap` or `langremap`, nor any option the engine marks secure), `let mapleader`, `filetype` lines, the non-recursive `noremap` forms, `unmap` and `mapclear`, `echo` and `noh`, `panelunmap`, `panelmap preset`, and `panelmap` lines targeting a registered `godotvim.*` action. A condition calls only `has()` and `exists()`, which run nothing. Everything else is refused: abbreviations, `sethandler`, `source`, `let` of a variable, editor commands such as `:w`, GodotVim's own commands, commands the engine lacks, and **every recursive `map` form regardless of its right-hand side** (`map`, `nmap`, `vmap`, `imap`, `omap`, `cmap`), because a recursive expansion can compose safe fragments into a dangerous one at runtime.
   A mapping is judged by what its keys can run. The engine follows the keys through each mode and reports every command line they type, `<Cmd>…<CR>` included, and every key it cannot follow. A mapping is refused when it is an `<expr>` mapping, when its keys run a register (`@a`, `:@a`), the `!` filter, `:normal` or the command-line window, insert a register into a command line, recall history or complete there, or are too complex to follow; when it uses `<Plug>`, or `<Action>(...)` with anything but a registered `godotvim.*` action; and when a command it types would be refused or runs the shell (`:!`, `:r !`, `:w !`), sources a file, defines a mapping, an abbreviation, a handler or the leader, sets a variable, a secure or a blocked option, writes a named file (`:w other.gd`), runs `:mkvimrc`, runs an editor shortcut through `:action`, or runs one of GodotVim's own commands (`:run`, `:save`, ...). A `:g`, `:v`, `:windo`, `:bufdo` or `:tabdo` is judged by the command it runs. A mapping may still type `:w`, `:e {file}`, buffer and window commands and `:s`, as a mapping you type yourself would.
   A command line is judged again when it runs, because a mapping can leave a line open for you to finish and a command-line mapping types into a line you started. Each command of a line that holds a key from a project vimrc mapping, whatever you typed into it, and the same line run again from history or with `@:`, is held to the rule for the commands a mapping types. A refused one does not run, nor does the rest of its line, and the status bar and `:messages` show `E48: Not allowed in sandbox: so f (Sandbox mapping: sources a file)`. Lines you type yourself, and lines of mappings from a trusted vimrc, run as before.
-  A refused command does not run, and nor does the rest of its line. It is listed in Output and `:messages` with its line and the reason, `res://.godot-vimrc:7: E48: Not allowed in sandbox: nnoremap <leader>d :normal dd<CR> (runs keys)`, and the status bar counts it; the file is never changed. Three policies: Disabled, Sandbox (default), Trusted.
+  A refused command does not run, and nor does the rest of its line. It is listed in Output and `:messages` with its line and the reason, `res://.godot-vimrc:7: E48: Not allowed in sandbox: nnoremap <leader>d :normal dd<CR> (runs keys)`, and the status bar counts it; the file is never changed. Three policies: Disabled, Sandbox (default), Trusted. `Disabled` skips `res://.godot-vimrc` and reads your `user://.godot-vimrc` instead.
 - **`:source {file}` trusts a file by where it lives**, as startup does: a file under `res://` or inside the project folder follows the Project Vimrc policy, and the status bar says how many commands the Sandbox refused or that `Disabled` refused the file. Any other file is yours and is trusted. A `source` line in a vimrc is answered the same way, and also follows File Access Scope; under the Sandbox it is refused.
 - **A trusted vimrc changes settings, not the editor.** `user://.godot-vimrc`, the file named by Config File Path, and a project vimrc under `Trusted` run everything the engine runs, but a line that would act on the editor, such as `:w`, `:e`, `:q`, `:!`, a buffer or window command or one of GodotVim's own commands, gives `E523: Not allowed here` instead of running. Mappings to those commands work.
-- **Panel bindings are honoured from a project vimrc**, but only because their right-hand side is a closed vocabulary. Under the default `Sandbox` policy a committed `res://.godot-vimrc` may use `panelunmap` (it can only *remove* a binding), `native` (it can only *reduce* what the plugin consumes), and any registered `godotvim.*` action id with integer-only parameters. None of those can expand into `:!`, `:source`, or another mapping, and an unregistered action id is refused at load. A `panelmap` line that fails to parse is refused rather than trusted, "unparseable" and "harmless" are different claims, and so is one with `<Shortcut>(...)` or on an `editor.*` surface. A refused line is listed in Output with its reason, as above. `Trusted` honours the file verbatim; `Disabled` skips it entirely. Lines in `user://.godot-vimrc`, or in a file you named yourself under Config File Path, are trusted at every tier. See [Panel Key Bindings](#panel-key-bindings-panelmap).
+- **Panel bindings are honoured from a project vimrc**, but only because their right-hand side is a closed vocabulary. Under the default `Sandbox` policy a committed `res://.godot-vimrc` may use `panelunmap` (it can only *remove* a binding), `native` (it can only *reduce* what the plugin consumes), `panelmap preset`, and any registered `godotvim.*` action id with integer-only parameters. None of those can expand into `:!`, `:source`, or another mapping, and an unregistered action id is rejected at load and listed by `:panelmap`. A `panelmap` line that fails to parse is refused rather than trusted, "unparseable" and "harmless" are different claims, and so is one with `<Shortcut>(...)` or on an `editor.*` surface. A refused line is listed in Output with its reason, as above. `Trusted` honours the file verbatim; `Disabled` skips it entirely and reads `user://.godot-vimrc` instead. Lines in `user://.godot-vimrc`, or in a file you named yourself under Config File Path, are trusted at every tier. See [Panel Key Bindings](#panel-key-bindings-panelmap).
 
 ---
 
@@ -1032,7 +1084,8 @@ Those colors are all settings; the table lives with the rest of them under
 
 ## Line Numbers
 
-The **Line Numbers** setting picks how the number column counts. Only the
+The **Line Numbers** setting picks how the number column counts, and
+`:set nu` and `:set rnu` change it per editor (below). Only the
 numbers change: the breakpoint, fold and signal-connection gutters are
 Godot's in every mode.
 
@@ -1046,9 +1099,20 @@ and `k`, so the number beside a line is the count that reaches it. The rest
 follows Godot: **Text Editor > Appearance > Gutters > Show Line Numbers**
 decides whether the column is there, and its width, zero padding, minimum
 digit count and per-line colours are Godot's. Clicking a number selects
-that line, as in Godot, and enters Visual Line mode on it, or charwise
-Visual on the last line of a file with no trailing newline or after a drag
-upward.
+that line, as in Godot, and enters Visual Line mode on it, an empty line and
+the last line included; a drag over the numbers is Visual Line in either
+direction.
+
+`:set nu` and `:set rnu` pick the mode for one editor: `nu nornu` is
+Absolute, `nonu rnu` Relative, `nu rnu` Hybrid and `nonu nornu` None. Each
+editor keeps its own pair; other options stay shared. An editor you have
+not visited yet starts from the **Line Numbers** setting (`nonu nornu` while
+Godot's Show Line Numbers is off), then the vimrc. A typed `:set nu` stays
+in its editor and shows the column even with Show Line Numbers off, and
+`:source` or saving key mappings changes an editor's pair only when the
+file sets it. Changing **Line Numbers** or Show Line Numbers resets every
+editor to the setting. `:set nu?` reports the global value, which after a
+tab switch can differ from what the editor shows.
 
 ---
 

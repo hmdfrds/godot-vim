@@ -76,14 +76,16 @@ bottom right of the editor. That indicator is how you know the plugin is running
 | `dd` | Delete the current line |
 | `ci"` | Change the text inside quotes |
 | `/pattern` | Search forward |
-| `:w` | Save the file |
+| `:w` | Save the file, with Godot's own Save |
+| `:q` | Close the tab |
 | `:run` | Run the project (F5) |
-| `Ctrl+h/j/k/l` | Move focus between Godot panels |
 
 Nothing needs configuring; the plugin works with no config file at all. When you
 do want one, `:mkvimrc` writes `res://.godot-vimrc` with all 20 built-in presets
 listed and commented out, and `:mappings` opens a dialog that edits the same file
-for you.
+for you. Keys outside the script editor, such as `Ctrl+h/j/k/l` between Godot
+panels, are off until your vimrc has the line `panelmap preset`, or you tick
+**Panel keys** in that dialog.
 
 ## The Android editor (experimental)
 
@@ -151,27 +153,36 @@ Vim's stay in sync. The status bar shows the count, for example
 
 - **`:run`** and **`:runcurrent`** launch scenes, **`:stop`** stops them
 - **`:GodotBreakpoint`** toggles a breakpoint, **`:next`** and **`:stepin`** step
-- **`Ctrl+h/j/k/l`** moves focus between the script editor, scene tree, inspector and FileSystem dock. From inside a dock, **`Escape`** returns focus to the editor.
-- **`h/j/k/l`** navigate a focused dock, **`/`** jumps to its search box
-- **FileSystem dock**: `a` create file or directory, `d` delete, `r` rename, `y` yank path, `R` refresh
-- **Debugger dock**: `J` and `K` walk stack frames and breakpoints, `G` jumps to the deepest frame, `y` yanks the row
+- **`:w`, `:q` and `:wq` use Godot's own Save and Close**, so scripts, shaders and text files save exactly as Ctrl+S saves them, Godot's save settings included. `:q!` discards your changes, in shaders too, and `u` after `:e!` brings the discarded text back
+- **Indent follows Godot**: `expandtab`, `shiftwidth` and `tabstop` come from the script editor, so `>>` and `o` indent as Godot does
 - **`gd`** goes to a definition, **`K`** opens Godot's documentation tooltip for the symbol under the cursor
 - **The completion popup works as in Godot**: it opens after Code Complete Delay, and Enter, Tab and the arrows do what your Editor Settings > Shortcuts say. **`Ctrl-N`** and **`Ctrl-P`** cycle it, **`Ctrl-Y`** accepts and **`Ctrl-E`** dismisses it
 - **`Ctrl-O`** and **`Ctrl-I`** follow the jump list across tabs, not just inside one file
 - **`Ctrl-W h/j/k/l`** and **`Ctrl-W w`** move and cycle focus from the script editor
 - **`:zen`** toggles distraction-free mode
 
-All 26 of the panel, dock, FileSystem, debugger, searchbox and completion
-bindings ship as config lines rather than hardcoded match arms, so `panelunmap`
-and `panelmap` in your `.godot-vimrc` replace any of them. `:panelmap` prints
-every live binding in the exact syntax you would paste back into a vimrc.
+With the line `panelmap preset` in your vimrc (or **Panel keys** ticked in
+`:mappings`), Vim keys reach the rest of the editor too:
+
+- **`Ctrl+h/j/k/l`** moves focus between the script editor, scene tree, inspector and FileSystem dock, from Normal mode. From inside a dock, **`Escape`** returns focus to the editor.
+- **`h/j/k/l`** navigate a focused dock, **`/`** jumps to its search box
+- **FileSystem dock**: `a` create file or directory, `d` delete, `r` rename, `y` yank path, `R` refresh
+- **Debugger dock**: `J` and `K` walk stack frames and breakpoints, `G` jumps to the deepest frame, `y` yanks the row
+
+Without it those keys do what Godot does, and in the script editor's Normal
+mode Ctrl+K toggles a comment. The line counts per project, like the vimrc
+that holds it, unless that vimrc is the one named by Config File Path, which
+every project reads. Its 22 bindings and the 4 completion popup keys are config lines rather than
+hardcoded match arms, so `panelunmap` and `panelmap` in your `.godot-vimrc`
+replace any of them. `:panelmap` prints every live binding in the exact
+syntax you would paste back into a vimrc, and says whether the preset is on.
 
 [All Godot commands](docs/REFERENCE.md#custom-commands) ·
 [Panel key bindings](docs/REFERENCE.md#panel-key-bindings-panelmap)
 
 <p align="center">
   <img src="media/dock_filesystem.gif" alt="Panel navigation" width="800" />
-  <br><em>Ctrl+h/j/k/l between docks, then Vim keys inside them</em>
+  <br><em>With <code>panelmap preset</code>: Ctrl+h/j/k/l between docks, then Vim keys inside them</em>
 </p>
 
 <p align="center">
@@ -215,7 +226,8 @@ The status bar is a floating overlay at the bottom right: mode, command line,
 messages, a recording indicator, the pending command (`d2` while it waits for a
 motion) and pending mapping keys. The line-number column has four modes and
 defaults to Hybrid; only the numbers change, so Godot's breakpoint and fold
-gutters stay as they are. Yanked text flashes for 150 ms by default.
+gutters stay as they are. `:set nu` and `:set rnu` change it in the current
+editor only. Yanked text flashes for 150 ms by default.
 
 [Cursor](docs/REFERENCE.md#custom-cursor) ·
 [Status bar](docs/REFERENCE.md#status-bar) ·
@@ -231,7 +243,7 @@ GodotVim is a native extension, so it ships restrictive:
   judged as it will run, against an allowlist: most `set` and `setlocal`
   options (not the `shell*` and `*prg` options, `langmap` or `langremap`),
   `filetype` lines, `let mapleader`, the `noremap` forms, `unmap`, `echo`,
-  `panelunmap`, and `panelmap` lines targeting a registered `godotvim.*`
+  `panelunmap`, `panelmap preset`, and `panelmap` lines targeting a registered `godotvim.*`
   action. A mapping passes only when everything its keys can run would: no
   shell, `:source`, `:normal`, register, `<expr>`, write to a named file,
   editor shortcut or GodotVim command such as `:run`. Everything else,
@@ -257,7 +269,8 @@ inoremap jk <Esc>
 vnoremap < <gv
 vnoremap > >gv
 
-" Keys outside the script editor are rebindable too:
+" Keys outside the script editor: turn on the shipped set, then change it.
+panelmap preset
 panelunmap dock j
 panelmap <physical> dock n godotvim.item.next
 ```
@@ -277,10 +290,14 @@ Exactly one config file is read, and the first one found wins:
 
 1. **Editor Settings > Plugins > GodotVim > Mapping > Config File Path**, if you set it
 2. `res://.godot-vimrc`, committed with the project
-3. `user://.godot-vimrc`, per user, shared by every project
+3. `user://.godot-vimrc`, yours alone, in the project's user data folder
 
 They do not layer. If `res://.godot-vimrc` exists, `user://.godot-vimrc` is never
-read.
+read, unless **Security > Project Vimrc** is `Disabled`, which skips the project
+file. `user://` is not shared between projects: Godot names that folder after the
+project (**Project Settings > Application > Config > Name**), so two projects
+share it only when they have the same name. For one vimrc in every project, set
+Config File Path.
 
 Twenty presets ship disabled, among them `jk` for Escape and `<Space>w` for
 `:save`. Toggle them from `:mappings`, or uncomment them in the file.
@@ -320,15 +337,15 @@ Settings live under **Editor Settings > Plugins > GodotVim**.
 | No keys work at all | **Enabled** must be `true`. It is a per-user editor setting, so it applies to every project you open with this installation, and **Project Settings > Plugins** is what turns the plugin off for one project only. **Cursor > Enabled** is a different setting and only affects the cursor overlay. |
 | One key does nothing | Check **Input > Passthrough Keys**. A key listed there is handed straight to Godot on purpose. Passthrough Keys apply only in the script editor, not in docks. |
 | A key works on QWERTY but not for you | Layout matters. In `panelmap` lines the `<physical>` flag matches the US-QWERTY key position; without it the binding follows the character your layout produces. Several past defects reproduced only on Colemak, Dvorak or AZERTY. |
-| A dock or panel key does nothing | Run `:panelmap` with no argument from the editor. It lists every live binding by surface (`dock`, `dock.filesystem`, `panel`, and so on) plus every config line that was rejected and why. Find [the surface your dock is](docs/REFERENCE.md#surfaces-and-why-deeper-wins) and check the key is bound there. `:` only works in the script editor, because the command line is part of it, so `:panelmap {key}` answers for the script editor, not for the dock. |
-| A `panelmap` line looks ignored | `:panelmap` with no argument lists every live binding plus every config line that was rejected and why. If yours is not listed at all the verb is misspelled: `panelmp` is never claimed as a panel line. Set **Log Level** to `Warn` to watch rejections as the file loads. |
-| `.godot-vimrc` is not loading | Only one file is read. If **Mapping > Config File Path** is set it wins, and your `res://.godot-vimrc` is never seen. If **Security > Project Vimrc** is `Disabled`, a project file is skipped entirely, and `:source` says so. After a hand edit, run `:source`. |
+| A dock or panel key does nothing | Panel keys are off until the active vimrc has the line `panelmap preset` (or **Panel keys** is ticked in `:mappings`); `:panelmap` ends with `panel preset: on` or `off`. Ctrl+h/j/k/l move between panels from Normal mode only. Run `:panelmap` with no argument from the editor. It lists every live binding by surface (`dock`, `dock.filesystem`, `panel`, and so on) plus every config line that was rejected and why. Find [the surface your dock is](docs/REFERENCE.md#surfaces-and-why-deeper-wins) and check the key is bound there. `:` only works in the script editor, because the command line is part of it, so `:panelmap {key}` answers for the script editor, not for the dock. |
+| A `panelmap` line looks ignored | `:panelmap` with no argument lists every live binding plus every config line that was rejected and why. If yours is not listed, it was refused at load (Output, `E48`), came from a file other than the active config (counted in the status bar), or its verb is misspelled (`panelmp` is never claimed as a panel line). Set **Log Level** to `Warn` to watch rejections as the file loads. |
+| `.godot-vimrc` is not loading | Only one file is read. If **Mapping > Config File Path** is set it wins, and your `res://.godot-vimrc` is never seen. If **Security > Project Vimrc** is `Disabled`, `res://.godot-vimrc` is skipped and your `user://.godot-vimrc` is read instead; `:source res://.godot-vimrc` says why it refuses. After a hand edit, run `:source`. |
 | Lines in a committed config do nothing | Output lists the first 100 refused commands and errors of a load with their lines and reasons (`E48: Not allowed in sandbox`) and counts the rest. Under the default `Sandbox` policy a `res://.godot-vimrc` runs only commands on its allowlist; the recursive `map`, `nmap`, `vmap`, `imap`, `omap` and `cmap` forms are refused whatever they map to, and so are mappings to GodotVim's own commands such as `:run` or `:save`. Use the `noremap` forms, or put the lines in your own vimrc (Mapping > Config File Path, or `user://.godot-vimrc` when the project has none), or set **Security > Project Vimrc** to `Trusted` for a project you trust. |
 | Lines break by themselves while typing | By default nothing breaks: **Editor > Textwidth** is `0`, as in Vim (filter for `textwidth` in Editor Settings; it shows as **Textwidth** under **Godot Vim > Editor**). With a width set, only comments wrap in GDScript, shaders and C#, with their `#`, `##`, `//` or `///` leader, and code never does; JSON, `.cfg`, YAML and XML values never wrap; Markdown, `.txt` and TOML files wrap as prose, as in Vim, and so does a file with no filetype, such as a `.log`. That comes from the [filetype plugins](docs/REFERENCE.md#filetype-plugins). If code still wraps in one script, it has `t` in its own `formatoptions`: from a `:setlocal fo+=t` or `:set fo+=t` run in it, or from a vimrc `set fo+=t` sourced again (`:source`, or saving key mappings) while it was the current script. `:setlocal fo-=t` fixes that script. Also check whether **Editor > Filetype Plugin** is off. A vimrc `set fo+=t` alone does not make code wrap at startup, because the plugins drop `t` per script. Set Textwidth to `0` to stop all wrapping, or use `:set fo-=t` / `:setlocal fo-=t` the Vim way. `gq` still formats, at 79 columns when the width is `0`. |
 | Clipboard does not sync | Turn on **Editor > Clipboard Enabled**; it is off by default. With it on, plain `y` and `p` use the system clipboard too. `"+y` and `"+p` reach it either way. |
 | The cursor does not render | The overlay uses a GLSL shader. Set **Cursor > Enabled** to `false` to fall back to Godot's native caret. |
 | macOS: held keys do not repeat | macOS's Press and Hold accent picker interferes. Run `defaults write org.godotengine.godot ApplePressAndHoldEnabled -bool false` in Terminal and restart Godot. GodotVim falls back to the physical key when macOS sends no character, but turning Press and Hold off is more reliable. |
-| Vim is active in the shader editor | Intentional. GodotVim attaches to every `CodeEdit` in the editor. `:w`, `:wq`, `:x`, `ZZ`, `:wqa` and `:save` stop there with `E382` instead of saving, because they save the script editor's current script; save a shader with the Shader Editor's own Save. |
+| Vim is active in the shader editor | Intentional. GodotVim attaches to every `CodeEdit` in the editor. `:w`, `:q` and the rest run the Shader Editor's own Save and Close there, as in the script editor. In an editor no File menu of Godot's saves, such as an addon's, `:w` stops with `E382`. |
 | A headless `godot --import` of a fresh checkout crashes on exit (signal 11, exit code 134) | A Godot bug that hits any GDExtension that registers classes ([godotengine/godot#111048](https://github.com/godotengine/godot/issues/111048)). When a project has no `.godot/` folder yet, the first scan loads the extension, and Godot crashes if it quits right after. The import has finished by then. Run it a second time: `.godot/extension_list.cfg` now lists the extension and Godot exits cleanly. |
 
 **Filing a bug.** Set **Log Level** to `Debug`, reproduce the problem, and paste
@@ -343,7 +360,7 @@ is usually faster than reading a long log top to bottom.
 - [docs/DEBUGGING.md](docs/DEBUGGING.md), reading a log and what to attach to a bug report
 - [docs/BUILDING.md](docs/BUILDING.md), compiling the plugin yourself
 - [`.godot-vimrc.example`](.godot-vimrc.example), an annotated starter config that ships with the addon
-- [docs/UPGRADING.md](https://github.com/hmdfrds/godot-vim/blob/main/docs/UPGRADING.md), coming from v0.x or v1.6.x
+- [docs/UPGRADING.md](https://github.com/hmdfrds/godot-vim/blob/main/docs/UPGRADING.md), what changes in each release, newest first, back to v0.x
 
 ## Architecture
 
