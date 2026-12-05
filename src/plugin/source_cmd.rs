@@ -104,8 +104,9 @@ impl GodotVimCore {
     /// Off.
     ///
     /// The active config is loaded from a clean slate, and the panel table
-    /// is built from its panel lines; with no file, or under Project Vimrc
-    /// `Disabled`, the reset and the seeded defaults still run. Another
+    /// is built from its panel lines; with no file the reset and the seeded
+    /// defaults still run. Under Project Vimrc `Disabled` the active config
+    /// is never the project file ([`crate::config::path::resolve`]). Another
     /// file is only sourced on top.
     pub(super) fn load_vimrc(&mut self, target: LoadTarget, caller: &str) -> Loaded {
         let active = self.resolve_config_path();

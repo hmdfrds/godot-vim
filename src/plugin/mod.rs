@@ -1613,7 +1613,7 @@ impl GodotVimCore {
             .settings
             .as_ref()
             .map_or("", |s| s.config_file_path.as_str());
-        crate::config::path::resolve(override_path)
+        crate::config::path::resolve(override_path, self.project_vimrc())
     }
 
     /// Push every Editor Setting into the engine, then source the vimrc on

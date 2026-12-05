@@ -41,6 +41,7 @@ pub(crate) enum FileAccessScope {
 /// execute arbitrary shell commands. `Sandbox` strips `:!` from mappings.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub(crate) enum ProjectVimrc {
+    /// Never reads it; `user://.godot-vimrc` is the active config instead.
     Disabled,
     /// Loads the vimrc but strips shell-invoking mappings (`:!` in RHS).
     #[default]
