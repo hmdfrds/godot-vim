@@ -413,8 +413,8 @@ The following Vim options are supported via `:set`, `:setlocal`, and `.godot-vim
 | `comments` / `com` | `string` | `s1:/*,mb:*,ex:*/,://,b:#,:%,:XCOMM,n:>,fb:-` | Vim's comment leaders, used by `c` and `q` in `formatoptions` and by `gq`. Same syntax as Vim (`b:#`, `s1:/*,mb:*,ex:*/`). Takes `+=`, `-=` and `^=` on whole items. Set per script by the filetype plugins. |
 | `commentstring` / `cms` | `string` | `// %s` | Comment template. Set per script from Godot's comment delimiters (`# %s` in GDScript, `// %s` in shaders and C#) and by the filetype plugins, so a vimrc `set commentstring` reaches only scripts with neither; `:setlocal commentstring` overrides it in one script. |
 | `timeoutlen` / `tm` | `int` | `1000` | Mapping timeout in milliseconds |
-| `number` / `nu` | `bool` | (from **Line Numbers**) | Show line numbers. Kept per editor, see [Line Numbers](#line-numbers). |
-| `relativenumber` / `rnu` | `bool` | (from **Line Numbers**) | Show relative line numbers. Kept per editor, see [Line Numbers](#line-numbers). |
+| `number` / `nu` | `bool` | (from **Line Number Mode**) | Show line numbers. Kept per editor, see [Line Numbers](#line-numbers). |
+| `relativenumber` / `rnu` | `bool` | (from **Line Number Mode**) | Show relative line numbers. Kept per editor, see [Line Numbers](#line-numbers). |
 | `inccommand` / `icm` | `string` | `nosplit` | Highlight substitute match regions as you type |
 | `clipboard` | `string` | `""` | Clipboard integration |
 | `iskeyword` / `isk` | `string` | (default) | Characters considered part of a word |
@@ -543,7 +543,7 @@ multi-line string still counts as a comment.
 
 ## Settings
 
-All settings are in **Editor > Editor Settings > Plugins > GodotVim**.
+All settings are in **Editor > Editor Settings > Plugins > Godot Vim**, shown when **Advanced Settings** is on.
 
 > **Note:** Indent settings (tab size, spaces vs tabs) are read from Godot's CodeEdit, not GodotVim, and `:set` cannot change them (see [Vim Options](#vim-options-set)). Configure them in **Editor > Editor Settings > Text Editor > Behavior > Indent**.
 
@@ -554,19 +554,19 @@ All settings are in **Editor > Editor Settings > Plugins > GodotVim**.
 | Enabled | `plugins/GodotVim/enabled` | `bool` | `true` | **Master switch**: global, per-user editor setting (stored in `editor_settings-*.tres`, not `project.godot`). When `false` the plugin is inert: no keybindings, overlays, input handling, input signal handlers, filesystem-prompt interception, or `.godot-vimrc` sourcing occur. What remains connected while inert: the settings listener (so re-enable is observed), two idle one-shot timers (the mapping timer and the panel timer) whose connections persist but never fire while input is off, filesystem Callables (plain data), the process-global panic hook, and the always-loaded native extension. To disable only one project, turn off the plugin in that project's **Project Settings → Plugins** (writes `project.godot`). |
 | Log Level | `plugins/GodotVim/log_level` | `enum` | `Off` | `Off`, `Error`, `Warn`, `Info`, `Debug`, `Trace`. |
 
-### Editor Behavior
+### Editor
 
 | Setting | Key | Type | Default | Description |
 |---------|-----|------|---------|-------------|
-| Scroll Off | `plugins/GodotVim/editor/scrolloff` | `int` | `5` | Minimum lines above/below cursor (0-20). |
+| Scrolloff | `plugins/GodotVim/editor/scrolloff` | `int` | `5` | Minimum lines above/below cursor (0-20). |
 | Textwidth | `plugins/GodotVim/editor/textwidth` | `int` | `0` | Vim `textwidth`, 0 to 200: the width at which typing breaks lines where `formatoptions` allows it. In GDScript and shaders only comments wrap, JSON never does (see [Filetype Plugins](#filetype-plugins)). `0` never breaks; `gq` formats at 79 when it is `0`. Shown as **Textwidth** under **Godot Vim > Editor**; filter for `textwidth` to find it. |
 | Filetype Plugin | `plugins/GodotVim/editor/filetype_plugin` | `bool` | `true` | Vim's `filetype plugin on`: run the [filetype plugins](#filetype-plugins), and turn detection back on after a vimrc `filetype off`. Off is `filetype plugin off`. A change here wins over the vimrc line until the vimrc is sourced again. |
-| Clipboard | `plugins/GodotVim/editor/clipboard_enabled` | `bool` | `false` | Sync Vim registers with system clipboard. |
-| Ignore Case | `plugins/GodotVim/editor/ignorecase` | `bool` | `false` | Case-insensitive search. |
-| Smart Case | `plugins/GodotVim/editor/smartcase` | `bool` | `false` | Uppercase in pattern overrides Ignore Case. |
-| Line Numbers | `plugins/GodotVim/editor/line_number_mode` | `enum` | `Hybrid` | `None`, `Absolute`, `Relative`, `Hybrid`. Every editor's starting `number` and `relativenumber`; a change resets every editor ([details](#line-numbers)). |
+| Clipboard Enabled | `plugins/GodotVim/editor/clipboard_enabled` | `bool` | `false` | Sync Vim registers with system clipboard. |
+| Ignorecase | `plugins/GodotVim/editor/ignorecase` | `bool` | `false` | Case-insensitive search. |
+| Smartcase | `plugins/GodotVim/editor/smartcase` | `bool` | `false` | Uppercase in pattern overrides Ignorecase. |
+| Line Number Mode | `plugins/GodotVim/editor/line_number_mode` | `enum` | `Hybrid` | `None`, `Absolute`, `Relative`, `Hybrid`. Every editor's starting `number` and `relativenumber`; a change resets every editor ([details](#line-numbers)). |
 | Inccommand | `plugins/GodotVim/editor/inccommand` | `enum` | `nosplit` | Live `:s` preview. `nosplit` = enabled, `off` = disabled. |
-| Highlight Yank | `plugins/GodotVim/editor/highlight_yank_duration` | `int` | `150` | Yank highlight duration in ms, 0 to 5000 (0 = disabled). |
+| Highlight Yank Duration | `plugins/GodotVim/editor/highlight_yank_duration` | `int` | `150` | Yank highlight duration in ms, 0 to 5000 (0 = disabled). |
 
 ### Cursor
 
@@ -575,10 +575,10 @@ All settings are in **Editor > Editor Settings > Plugins > GodotVim**.
 | Enabled | `plugins/GodotVim/cursor/enabled` | `bool` | `true` | Custom cursor overlay (disable for native caret). **NOT the master toggle, see General → Enabled.** |
 | Lerp Speed | `plugins/GodotVim/cursor/lerp_speed` | `float` | `25.0` | Cursor glide speed, on a log-scaled slider from 1 to 500. Higher is snappier; 500 settles within one 60 Hz frame. Values above 500 can be typed in but are not perceptibly faster. |
 | Underline Height | `plugins/GodotVim/cursor/underline_height` | `float` | `4.0` | Replace-mode underline height in pixels. |
-| Normal Color | `plugins/GodotVim/cursor/normal_mode_color` | `Color` | `#FFFFFF` | Cursor color in Normal mode. |
-| Insert Color | `plugins/GodotVim/cursor/insert_mode_color` | `Color` | `#55FF7F` | Cursor color in Insert mode. |
-| Visual Color | `plugins/GodotVim/cursor/visual_mode_color` | `Color` | `#FFB855` | Cursor color in Visual mode. |
-| Replace Color | `plugins/GodotVim/cursor/replace_mode_color` | `Color` | `#FF333399` | Cursor color in Replace mode. |
+| Normal Mode Color | `plugins/GodotVim/cursor/normal_mode_color` | `Color` | `#FFFFFF` | Cursor color in Normal mode. |
+| Insert Mode Color | `plugins/GodotVim/cursor/insert_mode_color` | `Color` | `#55FF7F` | Cursor color in Insert mode. |
+| Visual Mode Color | `plugins/GodotVim/cursor/visual_mode_color` | `Color` | `#FFB855` | Cursor color in Visual mode. |
+| Replace Mode Color | `plugins/GodotVim/cursor/replace_mode_color` | `Color` | `#FF333399` | Cursor color in Replace mode. |
 | Operator Mode Color | `plugins/GodotVim/cursor/operator_mode_color` | `Color` | `#FFB855` | Cursor color in Operator-pending mode. |
 | Command Mode Color | `plugins/GodotVim/cursor/command_mode_color` | `Color` | `#FFFFFF` | Cursor color in Command-line mode. |
 
@@ -598,11 +598,11 @@ frame, so it never trails the text it sits on.
 
 > **Note:** Line highlighting, cursor blink, and beam width are controlled by Godot's native settings under `text_editor/appearance/caret/`.
 
-### Key Mapping
+### Mapping
 
 | Setting | Key | Type | Default | Description |
 |---------|-----|------|---------|-------------|
-| Timeout Length | `plugins/GodotVim/mapping/timeoutlen` | `int` | `1000` | Timeout for ambiguous mappings in ms. |
+| Timeoutlen | `plugins/GodotVim/mapping/timeoutlen` | `int` | `1000` | Timeout for ambiguous mappings in ms. |
 | Config File Path | `plugins/GodotVim/mapping/config_file_path` | `string` | `""` | Path to `.godot-vimrc`. Empty = auto-resolve. |
 
 ### Input
@@ -613,10 +613,10 @@ frame, so it never trails the text it sits on.
 | Back As Escape | `plugins/GodotVim/input/back_as_escape` | `bool` | `true` | Android only, and listed only there: in the script editor the Back key and gesture back act as Esc. Off, Back does what the Android editor does with it. |
 
 Godot builds the settings tree from the key path, so these render under
-**Input**, not under **Key Mapping** where Passthrough Keys' two former
+**Input**, not under **Mapping** where Passthrough Keys' two former
 neighbours sit.
 
-### Security Settings
+### Security
 
 | Setting | Key | Type | Default | Description |
 |---------|-----|------|---------|-------------|
@@ -628,7 +628,7 @@ A project cannot change these three or Config File Path: see [Security](#securit
 
 ### Status Bar Colors
 
-All configurable in **Editor > Editor Settings > Plugins > GodotVim > Status Bar**:
+All configurable in **Editor > Editor Settings > Plugins > Godot Vim > Status Bar**:
 
 | Setting | Key | Type | Default | Description |
 |---------|-----|------|---------|-------------|
@@ -821,7 +821,7 @@ GodotVim 1.10 ignores `panelmap preset` without a message, so a shared vimrc tha
 
 Exactly **one** config file is read, and the first hit wins:
 
-1. **Editor Settings → Plugins → GodotVim → Key Mapping → Config File Path**, if you set it
+1. **Editor Settings → Plugins → Godot Vim → Mapping → Config File Path**, if you set it
 2. `res://.godot-vimrc`, your project root, committed with the project
 3. `user://.godot-vimrc`, yours alone, in the project's user data folder
 
@@ -1084,7 +1084,7 @@ Those colors are all settings; the table lives with the rest of them under
 
 ## Line Numbers
 
-The **Line Numbers** setting picks how the number column counts, and
+The **Line Number Mode** setting picks how the number column counts, and
 `:set nu` and `:set rnu` change it per editor (below). Only the
 numbers change: the breakpoint, fold and signal-connection gutters are
 Godot's in every mode.
@@ -1106,11 +1106,11 @@ direction.
 `:set nu` and `:set rnu` pick the mode for one editor: `nu nornu` is
 Absolute, `nonu rnu` Relative, `nu rnu` Hybrid and `nonu nornu` None. Each
 editor keeps its own pair; other options stay shared. An editor you have
-not visited yet starts from the **Line Numbers** setting (`nonu nornu` while
+not visited yet starts from the **Line Number Mode** setting (`nonu nornu` while
 Godot's Show Line Numbers is off), then the vimrc. A typed `:set nu` stays
 in its editor and shows the column even with Show Line Numbers off, and
 `:source` or saving key mappings changes an editor's pair only when the
-file sets it. Changing **Line Numbers** or Show Line Numbers resets every
+file sets it. Changing **Line Number Mode** or Show Line Numbers resets every
 editor to the setting. `:set nu?` reports the global value, which after a
 tab switch can differ from what the editor shows.
 
