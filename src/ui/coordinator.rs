@@ -583,6 +583,23 @@ impl UiCoordinator {
         });
     }
 
+    /// Put back the caret type and hidden or shown line numbers after Godot
+    /// re-applied its settings to every tab, which resets both
+    /// (`CodeTextEditor::update_editor_settings`).
+    pub(crate) fn reassert_after_godot_settings(
+        &mut self,
+        editor: &mut Gd<CodeEdit>,
+        mode: Mode,
+        cursor_count: usize,
+    ) {
+        if !self.cursor_enabled || cursor_count > 1 {
+            editor.set_caret_type(mode_to_native_caret(mode));
+        }
+        with_valid_overlay!(self.line_numbers, |ln| {
+            ln.bind_mut().reread_settings();
+        });
+    }
+
     pub(crate) fn update_substitute_preview(
         &mut self,
         positions: &[crate::types::MatchRange],

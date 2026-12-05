@@ -198,12 +198,14 @@ impl INode for GodotVimCore {
         panic_guard("process", || self.poll_pending_tooltip(), ());
     }
 
-    /// Godot copies its indent settings into each CodeEdit on
+    /// From Godot 4.6.2 the script editor copies its settings (indent, caret
+    /// type, line numbers) into each CodeEdit on
     /// `NOTIFICATION_EDITOR_SETTINGS_CHANGED`, which `notify_changes`
     /// propagates from the editor root about 1.5 s after `settings_changed`,
-    /// when the Editor Settings dialog saves. The view metrics are measured
-    /// again then. Deferred, because the propagation may reach this node
-    /// before the script editor.
+    /// when the Editor Settings dialog saves; 4.5 to 4.6.1 do it on
+    /// `settings_changed` itself. The view metrics are measured again then.
+    /// Deferred, because the propagation may reach this node before the
+    /// script editor.
     fn on_notification(&mut self, what: NodeNotification) {
         if i32::from(what) == i32::from(EditorSettingsNotification::EDITOR_SETTINGS_CHANGED) {
             self.base_mut()
@@ -1112,18 +1114,20 @@ impl GodotVimCore {
                 }
                 self.refresh_filetype_setup();
 
-                let (mode, line_numbers) = self
-                    .controller
-                    .as_ref()
-                    .map_or((vim_core::primitives::Mode::Normal, None), |c| {
-                        (c.mode(), Some(c.line_number_view()))
-                    });
+                let (mode, cursor_count, line_numbers) = self.controller.as_ref().map_or_else(
+                    || (vim_core::primitives::Mode::Normal, 1, None),
+                    |c| (c.mode(), c.cursor_count(), Some(c.line_number_view())),
+                );
                 if let Some(mut editor) = self.attached_editor.clone() {
                     if editor.is_instance_valid() {
                         self.ui.apply_settings(&snapshot, mode, &mut editor);
                         if let Some(view) = line_numbers {
                             self.ui.set_line_numbers(view);
                         }
+                        // Godot 4.5 to 4.6.1 re-apply every tab's settings on
+                        // this signal (ScriptEditor::_editor_settings_changed).
+                        self.ui
+                            .reassert_after_godot_settings(&mut editor, mode, cursor_count);
                     }
                 }
 
@@ -1150,7 +1154,8 @@ impl GodotVimCore {
     /// Deferred from `NOTIFICATION_EDITOR_SETTINGS_CHANGED`, once every
     /// CodeEdit has applied Godot's settings: the view is measured again.
     /// Godot's indent reaches the engine at the next entry
-    /// (`controller::sync::begin_entry`).
+    /// (`controller::sync::begin_entry`). From Godot 4.6.2 this is also when
+    /// Godot resets the caret type and line numbers, so they are put back.
     #[func]
     fn on_editor_settings_notified(&mut self) {
         if !self.enabled || self.controller.is_none() {
@@ -1159,12 +1164,17 @@ impl GodotVimCore {
         let ok = panic_guard(
             "on_editor_settings_notified",
             || {
-                if let Some(ref editor) = self.attached_editor {
-                    if editor.is_instance_valid() {
-                        if let Some(controller) = &mut self.controller {
-                            controller.invalidate_view_metrics();
-                        }
-                    }
+                let Some(mut editor) = self.attached_editor.clone() else {
+                    return true;
+                };
+                if !editor.is_instance_valid() {
+                    return true;
+                }
+                if let Some(controller) = &mut self.controller {
+                    controller.invalidate_view_metrics();
+                    let (mode, cursor_count) = (controller.mode(), controller.cursor_count());
+                    self.ui
+                        .reassert_after_godot_settings(&mut editor, mode, cursor_count);
                 }
                 true
             },
