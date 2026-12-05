@@ -1510,6 +1510,23 @@ impl VimController {
         process::finish_undo_entry(session);
     }
 
+    /// godot-vim tagged the buffer saved for a discard: no save point.
+    pub(crate) fn note_self_tag(&mut self) {
+        let ControllerPhase::Attached { ref mut session } = self.phase else {
+            return;
+        };
+        sync::note_self_tag(session.host_mut());
+    }
+
+    /// The pull after `:e!` put the disk text in (`sync::pull_reload`).
+    pub(crate) fn pull_reload(&mut self) {
+        let ControllerPhase::Attached { ref mut session } = self.phase else {
+            return;
+        };
+        sync::pull_reload(session);
+        process::finish_undo_entry(session);
+    }
+
     /// A key went to Godot untouched (passthrough, IME commit); the edit it
     /// makes is pulled as Godot typing, or as a completion if the popup was
     /// open.

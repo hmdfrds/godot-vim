@@ -10,7 +10,7 @@
 use vim_core::execution::{HostRequestId, HostResult};
 use vim_core::VimString;
 
-use super::editor_host::EditorHost;
+use super::editor_host::{EditorHost, TabFile};
 use super::error::HostError;
 use super::{host_failure, host_success};
 use crate::settings::FileAccessScope;
@@ -192,10 +192,19 @@ pub(crate) enum FileStep {
     Update,
     /// `:q`, `:tabclose`, `:bd`, `:qa`, `:close`, `<C-w>c`, `<C-w>q`
     Close,
+    /// `:q!`, `:tabclose!`, `:bd!`, `:qa!`: the file's text back into the
+    /// tab's resource, then Close.
+    Discard,
     /// `:x`, `ZZ`, `:wq`, `:wqa`: Save when unsaved, then Close.
     SaveThenClose,
     /// `:wa`
     SaveAll,
+    /// `:saveall`: `EditorInterface.save_all_scenes`.
+    SaveScenes,
+    /// `:savescene`: `EditorInterface.save_scene`.
+    SaveScene,
+    /// `:e!` on the tab's own file.
+    Reload,
     /// A request that changes the visible tab.
     Switch,
 }
@@ -220,7 +229,7 @@ pub(crate) struct FileRequest {
 
 /// The queued step for `request`. `names_own` tells whether a path names
 /// the attached tab's own file. Every other request is answered inside the
-/// key as before; so are `:q!` and the other forced closes.
+/// key as before; so is `:e` without `!` on the tab's own file.
 pub(crate) fn file_step(
     request: &vim_core::execution::HostRequest,
     names_own: impl Fn(&str) -> bool,
@@ -231,11 +240,20 @@ pub(crate) fn file_step(
         R::WriteFile { path: Some(p), .. } if names_own(p) => Some(FileStep::Save),
         R::UpdateFile { path: None, .. } => Some(FileStep::Update),
         R::UpdateFile { path: Some(p), .. } if names_own(p) => Some(FileStep::Update),
-        R::CustomExCommand { command, .. } if command.trim() == "save" => Some(FileStep::Save),
+        R::CustomExCommand { command, .. } => match command.trim() {
+            "save" => Some(FileStep::Save),
+            "saveall" => Some(FileStep::SaveScenes),
+            "savescene" => Some(FileStep::SaveScene),
+            _ => None,
+        },
         R::Quit { force: false, .. }
         | R::TabClose { force: false, .. }
         | R::QuitAll { force: false, .. }
         | R::CloseBuffer { force: false, .. } => Some(FileStep::Close),
+        R::Quit { force: true, .. }
+        | R::TabClose { force: true, .. }
+        | R::QuitAll { force: true, .. }
+        | R::CloseBuffer { force: true, .. } => Some(FileStep::Discard),
         R::WriteQuit { .. } | R::WriteQuitAll { .. } => Some(FileStep::SaveThenClose),
         R::WriteAll { .. } => Some(FileStep::SaveAll),
         R::SwitchBuffer { .. }
@@ -249,6 +267,7 @@ pub(crate) fn file_step(
         | R::JumpToGlobalMark { .. } => Some(FileStep::Switch),
         R::TabNew { path: Some(p), .. } if !names_own(p) => Some(FileStep::Switch),
         R::EditFile { path, .. } if !names_own(path) => Some(FileStep::Switch),
+        R::EditFile { force: true, .. } => Some(FileStep::Reload),
         _ => None,
     }
 }
@@ -325,13 +344,17 @@ pub(crate) enum Disposition {
 }
 
 /// E37 waits for the Close to run whenever an op is pending for the
-/// editor: that op may be the save that makes `:q` valid. A tab switch is
-/// queued only behind other ops, so `:w | bn` saves before it switches.
+/// editor: that op may be the save that makes `:q` valid. A tab switch or a
+/// discard is queued only behind other ops, so `:w | bn` saves before it
+/// switches and `:w | q!` before it discards, as Vim runs a `|` line in
+/// order.
 pub(crate) fn disposition(step: FileStep, facts: StepFacts) -> Disposition {
     match step {
         FileStep::Switch if facts.any_pending => Disposition::Defer,
         FileStep::Switch => Disposition::Inline,
         _ if facts.retarget => Disposition::Defer,
+        FileStep::Discard if facts.any_pending => Disposition::Defer,
+        FileStep::Discard => Disposition::Inline,
         FileStep::Save if facts.unnamed_script => Disposition::Refuse(HostError::NoFileName),
         FileStep::Update | FileStep::SaveThenClose if facts.unnamed_script && facts.modified => {
             Disposition::Refuse(HostError::NoFileName)
@@ -369,21 +392,62 @@ pub(super) fn handle_quit(
     }
 }
 
-/// Puts the disk text into the attached script and tags the buffer saved, so
-/// Godot closes it without asking. A clean buffer that is not a script file
+/// Puts the disk text back into the resource that holds the tab's edits (a
+/// Script, a Shader; a text file has none) and tags the buffer saved, so
+/// Godot closes it without asking. A clean buffer with no file of its own
 /// has nothing to discard.
-fn discard_changes(editor: &mut impl EditorHost) -> Result<(), HostError> {
-    match editor.current_script_path() {
-        Some(path) if !is_built_in(&path) => {
+pub(crate) fn discard_changes(editor: &mut impl EditorHost) -> Result<(), HostError> {
+    match editor.tab_file() {
+        TabFile::Script(path) => {
             let text = editor.read_file(&path)?;
             editor.update_script_source(&text);
-            editor.tag_saved_version();
-            Ok(())
         }
-        _ if !editor.is_modified() => Ok(()),
-        Some(_) => Err(HostError::BuiltInDiscard),
-        None => Err(HostError::NoDiscard),
+        TabFile::Shader(path) => {
+            // The open shader editor copies its own text back into the
+            // Shader whenever the Shader changes (`text_shader_editor.cpp`
+            // `apply_shaders` on `script_changed`), so the buffer goes first.
+            let text = editor.read_file(&path)?;
+            editor.set_text(&text);
+            editor.update_shader_code(&path, &text)?;
+        }
+        TabFile::Text(_) => {}
+        _ if !editor.is_modified() => return Ok(()),
+        TabFile::BuiltIn => return Err(HostError::BuiltInDiscard),
+        TabFile::Unknown => return Err(HostError::NoDiscard),
     }
+    editor.tag_saved_version();
+    Ok(())
+}
+
+/// `:e!`: the disk text into the buffer, with `set_text` (one undoable
+/// operation while Godot keeps its history), and into the resource that
+/// holds the tab's edits, tagged saved. Returns the path and the text, line
+/// endings as the buffer holds them.
+pub(crate) fn reload(editor: &mut impl EditorHost) -> Result<(String, String), HostError> {
+    let file = editor.tab_file();
+    let path = match &file {
+        TabFile::Script(path) | TabFile::Shader(path) | TabFile::Text(path) => path.clone(),
+        TabFile::BuiltIn => return Err(HostError::BuiltInDiscard),
+        TabFile::Unknown => return Err(HostError::NoFileName),
+    };
+    let text = editor.read_file(&path)?.replace("\r\n", "\n");
+    // The buffer first: an open shader editor copies its text back into a
+    // Shader that changes under it.
+    editor.set_text(&text);
+    match file {
+        TabFile::Script(_) => editor.update_script_source(&text),
+        TabFile::Shader(_) => editor.update_shader_code(&path, &text)?,
+        _ => {}
+    }
+    editor.tag_saved_version();
+    editor.notify_name_changed();
+    log::debug!("file::reload: {path}");
+    Ok((path, text))
+}
+
+/// Vim's file message: `"path" 3L, 42B`.
+pub(crate) fn file_info(path: &str, text: &str) -> String {
+    format!("\"{}\" {}L, {}B", path, text.lines().count(), text.len())
 }
 
 /// Godot's `Resource::is_built_in` for a path that is not empty.
@@ -408,7 +472,13 @@ pub(super) fn handle_edit_file(
 
     if is_same_file {
         if force.is_force() {
-            reload_from_disk(id, editor, path)
+            match reload(editor) {
+                Ok((path, text)) => HostResult::Success {
+                    id,
+                    message: Some(VimString::from(file_info(&path, &text))),
+                },
+                Err(e) => host_failure(id, e.to_string()),
+            }
         } else {
             let text = editor.get_text();
             let line_count = text.lines().count();
@@ -429,23 +499,6 @@ pub(super) fn handle_edit_file(
             Err(e) => host_failure(id, e.to_string()),
         }
     }
-}
-
-/// Reload from disk, discarding editor changes. Updates both the Script
-/// resource (in-memory) and the CodeEdit buffer to keep them in sync.
-fn reload_from_disk(id: HostRequestId, editor: &mut impl EditorHost, path: &str) -> HostResult {
-    let text = match editor.read_file(path) {
-        Ok(t) => t,
-        Err(e) => return host_failure(id, e.to_string()),
-    };
-
-    editor.update_script_source(&text);
-    editor.set_text(&text);
-    editor.tag_saved_version();
-    editor.notify_name_changed();
-
-    log::debug!("file::reload: {}", path);
-    host_success(id)
 }
 
 /// `:r [path]` — read file contents into the buffer after a given line.
@@ -578,7 +631,9 @@ mod tests {
             command: c.into(),
         };
         assert_eq!(step(custom("save")), Some(FileStep::Save));
-        assert_eq!(step(custom("saveall")), None);
+        assert_eq!(step(custom("saveall")), Some(FileStep::SaveScenes));
+        assert_eq!(step(custom("savescene")), Some(FileStep::SaveScene));
+        assert_eq!(step(custom("run")), None);
         let up = |path: Option<&str>| R::UpdateFile {
             meta: meta(1),
             path: path.map(Into::into),
@@ -609,8 +664,12 @@ mod tests {
                 },
             ];
             for close in closes {
-                let want = (!force).then_some(FileStep::Close);
-                assert_eq!(step(close), want, "forced closes discard in the key");
+                let want = if force {
+                    FileStep::Discard
+                } else {
+                    FileStep::Close
+                };
+                assert_eq!(step(close), Some(want));
             }
         }
         assert_eq!(
@@ -665,12 +724,23 @@ mod tests {
         ] {
             assert_eq!(step(r.clone()), Some(FileStep::Switch), "{r:?}");
         }
-        let edit_own = R::EditFile {
+        let edit_own = |path: &str, force| R::EditFile {
             meta: meta(1),
-            path: "res://main.gd".into(),
-            force: true,
+            path: path.into(),
+            force,
         };
-        assert_eq!(step(edit_own), None, "the same file stays in the key");
+        assert_eq!(
+            step(edit_own("res://main.gd", false)),
+            None,
+            "the same file stays in the key"
+        );
+        for path in ["res://main.gd", "%", "main.gd"] {
+            assert_eq!(
+                step(edit_own(path, true)),
+                Some(FileStep::Reload),
+                "{path}: :e! runs after the pass"
+            );
+        }
         assert_eq!(
             step(R::TabNew {
                 meta: meta(1),
@@ -762,18 +832,25 @@ mod tests {
     }
 
     #[test]
-    fn a_switch_waits_only_behind_other_ops() {
-        assert!(matches!(
-            disposition(FileStep::Switch, StepFacts::default()),
-            Disposition::Inline
-        ));
+    fn a_switch_or_a_discard_waits_only_behind_other_ops() {
         let busy = StepFacts {
             any_pending: true,
             ..StepFacts::default()
         };
+        let modified = StepFacts {
+            modified: true,
+            ..StepFacts::default()
+        };
+        for step in [FileStep::Switch, FileStep::Discard] {
+            assert!(matches!(
+                disposition(step, StepFacts::default()),
+                Disposition::Inline
+            ));
+            assert!(matches!(disposition(step, busy), Disposition::Defer));
+        }
         assert!(matches!(
-            disposition(FileStep::Switch, busy),
-            Disposition::Defer
+            disposition(FileStep::Discard, modified),
+            Disposition::Inline
         ));
     }
 
@@ -787,7 +864,12 @@ mod tests {
             retarget: true,
             ..StepFacts::default()
         };
-        for step in [FileStep::Save, FileStep::Close, FileStep::SaveThenClose] {
+        for step in [
+            FileStep::Save,
+            FileStep::Close,
+            FileStep::SaveThenClose,
+            FileStep::Discard,
+        ] {
             assert!(matches!(disposition(step, facts), Disposition::Defer));
         }
     }
@@ -1513,6 +1595,125 @@ mod tests {
             "{result:?}"
         );
         assert_kept_open(&editor, MockBufferState::Modified);
+    }
+
+    fn edited_tab(tab: TabFile) -> MockEditorHost {
+        let mut editor = shader_over_main();
+        editor.text = "shader_type canvas_item;\n// edit\n".to_string();
+        editor.buffer_state = MockBufferState::Modified;
+        editor.files.insert(
+            "res://t.gdshader".to_string(),
+            "shader_type canvas_item;\n".to_string(),
+        );
+        editor.tab = Some(tab);
+        editor
+    }
+
+    #[test]
+    fn handle_quit_force_puts_the_disk_text_into_the_shader_then_closes() {
+        let mut editor = edited_tab(TabFile::Shader("res://t.gdshader".into()));
+        let result = handle_quit(test_id(), &mut editor, ForceOverride::Force);
+        assert_success(&result);
+        assert_eq!(
+            editor.shader_code_updated,
+            Some((
+                "res://t.gdshader".to_string(),
+                "shader_type canvas_item;\n".to_string()
+            )),
+            "reopening must show the file, not the discarded code"
+        );
+        assert_eq!(
+            editor.text, "shader_type canvas_item;\n",
+            "the buffer first"
+        );
+        assert_eq!(editor.script_source_updated, None, "main.gd is not touched");
+        assert!(editor.save_called);
+        assert_eq!(editor.buffer_state, MockBufferState::Closed);
+    }
+
+    /// Godot's shader list names no file (a shader made in the inspector
+    /// before its scene is saved): refused, never guessed.
+    #[test]
+    fn handle_quit_force_shader_without_a_path_refuses_and_keeps_tab() {
+        let mut editor = edited_tab(TabFile::Unknown);
+        let result = handle_quit(test_id(), &mut editor, ForceOverride::Force);
+        assert!(
+            failure_msg(&result).starts_with("Cannot discard changes here"),
+            "{result:?}"
+        );
+        assert_kept_open(&editor, MockBufferState::Modified);
+        assert_eq!(editor.shader_code_updated, None);
+    }
+
+    #[test]
+    fn handle_quit_force_shader_with_an_unreadable_file_refuses_and_keeps_tab() {
+        let mut editor = edited_tab(TabFile::Shader("res://t.gdshader".into()));
+        editor.files.clear();
+        let result = handle_quit(test_id(), &mut editor, ForceOverride::Force);
+        assert!(failure_msg(&result).starts_with("E484"), "{result:?}");
+        assert_kept_open(&editor, MockBufferState::Modified);
+        assert_eq!(editor.shader_code_updated, None);
+    }
+
+    #[test]
+    fn handle_quit_force_built_in_shader_refuses_and_keeps_tab() {
+        let mut editor = edited_tab(TabFile::BuiltIn);
+        let result = handle_quit(test_id(), &mut editor, ForceOverride::Force);
+        let msg = failure_msg(&result);
+        assert!(msg.contains("built-in script's or shader's"), "msg={msg}");
+        assert!(msg.contains("Reload Saved Scene"), "msg={msg}");
+        assert_kept_open(&editor, MockBufferState::Modified);
+    }
+
+    /// A text file's edits live only in its buffer, so the tag is the
+    /// discard: closed clean, Godot reads the file again on reopen.
+    #[test]
+    fn handle_quit_force_text_tab_tags_and_closes() {
+        let mut editor = edited_tab(TabFile::Text("res://notes.txt".into()));
+        let result = handle_quit(test_id(), &mut editor, ForceOverride::Force);
+        assert_success(&result);
+        assert!(editor.save_called);
+        assert_eq!(editor.script_source_updated, None);
+        assert_eq!(editor.shader_code_updated, None);
+        assert_eq!(editor.buffer_state, MockBufferState::Closed);
+    }
+
+    #[test]
+    fn reload_puts_the_disk_text_into_the_shader_and_the_buffer() {
+        let mut editor = edited_tab(TabFile::Shader("res://t.gdshader".into()));
+        editor
+            .files
+            .insert("res://t.gdshader".to_string(), "a\r\nb\r\n".to_string());
+        let (path, text) = reload(&mut editor).unwrap();
+        assert_eq!(
+            (path.as_str(), text.as_str()),
+            ("res://t.gdshader", "a\nb\n")
+        );
+        assert_eq!(
+            editor.text, "a\nb\n",
+            "line endings as the buffer holds them"
+        );
+        assert_eq!(
+            editor.shader_code_updated,
+            Some(("res://t.gdshader".to_string(), "a\nb\n".to_string()))
+        );
+        assert!(editor.save_called);
+        assert_eq!(file_info(&path, &text), "\"res://t.gdshader\" 2L, 4B");
+    }
+
+    #[test]
+    fn reload_refuses_a_built_in_tab_and_a_tab_with_no_file() {
+        for (tab, want) in [
+            (TabFile::BuiltIn, "Cannot discard a built-in"),
+            (TabFile::Unknown, "E32"),
+        ] {
+            let mut editor = edited_tab(tab);
+            let before = editor.text.clone();
+            let err = reload(&mut editor).unwrap_err().to_string();
+            assert!(err.starts_with(want), "{err}");
+            assert_eq!(editor.text, before);
+            assert!(!editor.save_called);
+        }
     }
 
     #[test]

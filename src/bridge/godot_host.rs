@@ -393,11 +393,19 @@ impl VimHost for GodotHost {
             if let Some(disposition) = self.defer_file_step(Some(request), step) {
                 return disposition;
             }
-            self.switched = true;
+            if step == crate::host::file::FileStep::Switch {
+                self.switched = true;
+            }
         }
+        let saved_before = self.editor.get_saved_version();
         self.host_request_depth += 1;
         let result = self.handle_request_inner(request);
         self.host_request_depth -= 1;
+        // Inside the key only `:q!` tags the buffer (every save is queued):
+        // a discard, never a save point.
+        if self.editor.is_instance_valid() && self.editor.get_saved_version() != saved_before {
+            crate::controller::sync::note_self_tag(self);
+        }
         RequestDisposition::Completed(result)
     }
 }
@@ -433,7 +441,7 @@ fn parse_panel_command(cmd: &str) -> Option<&str> {
 impl GodotHost {
     /// Queue a file request for the plugin's file-op queue, or answer the
     /// errors decidable now. `None`: run it inside the key (a tab switch
-    /// with nothing queued). `request` is `None` for `:close`, which
+    /// or a discard with nothing queued). `request` is `None` for `:close`, which
     /// vim-core answered itself.
     fn defer_file_step(
         &mut self,

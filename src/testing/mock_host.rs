@@ -324,9 +324,11 @@ impl VimHost for MockHost {
                 if let Some(disposition) = self.defer_file_step(Some(request), step) {
                     return disposition;
                 }
-                self.switched = true;
-                self.inline_switches += 1;
-                return RequestDisposition::Completed(crate::host::host_success(request.id()));
+                if step == crate::host::file::FileStep::Switch {
+                    self.switched = true;
+                    self.inline_switches += 1;
+                    return RequestDisposition::Completed(crate::host::host_success(request.id()));
+                }
             }
         }
         // A no-op in `host::dispatch` too: the command line is read from the engine.

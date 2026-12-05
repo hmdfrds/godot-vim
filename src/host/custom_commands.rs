@@ -293,11 +293,10 @@ fn is_ancestor_of(ancestor: &Gd<Node>, node: &Gd<Node>) -> bool {
 
 // ── Save commands ───────────────────────────────────────────────────────
 
-/// Godot-specific save variants that go beyond Vim's `:w`.
-///
 /// `:save` writes the current script (equivalent to `:w` without a path).
-/// `:saveall` and `:savescene` use Godot's bulk-save APIs that have no Vim
-/// equivalent — they save all open scenes/scripts in a single operation.
+/// `:saveall` and `:savescene` run from the plugin's file-op queue
+/// (`plugin/file_ops.rs`), outside the key: Godot's progress dialog must
+/// not run inside it.
 fn handle_save_command(
     id: HostRequestId,
     cmd: &str,
@@ -315,23 +314,6 @@ fn handle_save_command(
                 ForceOverride::Normal,
                 crate::settings::FileAccessScope::Unrestricted,
             ))
-        }
-        "saveall" => {
-            let mut editor_interface = EditorInterface::singleton();
-            editor_interface.save_all_scenes();
-            Some(host_success(id))
-        }
-        "savescene" => {
-            let mut editor_interface = EditorInterface::singleton();
-            let err = editor_interface.save_scene();
-            if err == godot::global::Error::OK {
-                Some(host_success(id))
-            } else {
-                Some(host_failure(
-                    id,
-                    format!("E514: Failed to save scene: {err:?}"),
-                ))
-            }
         }
         _ => None,
     }

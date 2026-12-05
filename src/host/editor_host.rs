@@ -64,6 +64,29 @@ pub(crate) trait EditorHost {
     /// a reload or a discard also reaches the Script Godot shows on reopen.
     /// Like `save_script`, it touches only the attached CodeEdit's script.
     fn update_script_source(&mut self, text: &str);
+
+    /// The file behind the attached CodeEdit's tab.
+    fn tab_file(&self) -> TabFile;
+
+    /// `Shader.set_code` (or `ShaderInclude`'s) on the shader open at
+    /// `path`: the shader editor keeps its edits there
+    /// (`text_shader_editor.cpp` `apply_shaders`).
+    fn update_shader_code(&mut self, path: &str, text: &str) -> Result<(), HostError>;
+}
+
+/// The file behind a tab, for `:q!` and `:e!`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum TabFile {
+    /// The script editor's current script, saved in its own file.
+    Script(String),
+    /// A shader or shader include, by the path the shader list shows.
+    Shader(String),
+    /// Any other file in a script editor tab: no resource holds its edits.
+    Text(String),
+    /// A built-in script or shader: its text is part of a scene.
+    BuiltIn,
+    /// Godot names no file for the tab (a new script, an addon's editor).
+    Unknown,
 }
 
 /// Whether the attached CodeEdit is `owner`, the base editor of the script
@@ -307,7 +330,7 @@ mod godot_impl {
     use godot::classes::{
         CodeEdit, Control, EditorInterface, EditorSettings, FileAccess, InputEventShortcut,
         ItemList, MenuButton, PopupMenu, ResourceLoader, ResourceSaver, Script, ScriptEditor,
-        ScriptEditorBase, Shortcut, TabContainer, Viewport,
+        ScriptEditorBase, Shader, ShaderInclude, Shortcut, TabContainer, Viewport,
     };
     use godot::prelude::*;
     use vim_core::VimString;
@@ -627,28 +650,32 @@ mod godot_impl {
         std::fs::read_to_string(path).ok()
     }
 
-    /// The files of the script and shader editor tabs Godot shows unsaved.
-    pub(crate) fn unsaved_tabs() -> Vec<String> {
+    /// The CodeEdit of every script, text and shader tab.
+    fn tab_editors() -> Vec<Gd<CodeEdit>> {
         let Some(base) = EditorInterface::singleton().get_base_control() else {
             return Vec::new();
         };
-        let mut names: Vec<String> = Vec::new();
-        let edits = base
-            .find_children_ex("*")
+        base.find_children_ex("*")
             .type_("CodeEdit")
             .recursive(true)
             .owned(false)
-            .done();
-        for edit in edits
+            .done()
             .iter_shared()
             .filter_map(|node| node.try_cast::<CodeEdit>().ok())
-        {
             // A CodeTextEditor holds the CodeEdit of every script, text and
             // shader tab; a visual shader's Expression node has none.
-            let in_tab = edit
-                .get_parent()
-                .is_some_and(|p| p.is_class("CodeTextEditor"));
-            if !in_tab || edit.get_version() == edit.get_saved_version() {
+            .filter(|edit| {
+                edit.get_parent()
+                    .is_some_and(|p| p.is_class("CodeTextEditor"))
+            })
+            .collect()
+    }
+
+    /// The files of the script and shader editor tabs Godot shows unsaved.
+    pub(crate) fn unsaved_tabs() -> Vec<String> {
+        let mut names: Vec<String> = Vec::new();
+        for edit in tab_editors() {
+            if edit.get_version() == edit.get_saved_version() {
                 continue;
             }
             let name = tab_file_path(&edit).unwrap_or_else(|| "[No Name]".to_owned());
@@ -657,6 +684,18 @@ mod godot_impl {
             }
         }
         names
+    }
+
+    /// Every script, text and shader tab: its CodeEdit, its file (built-in
+    /// scripts by their own path) and its saved version.
+    pub(crate) fn open_tabs() -> Vec<(InstanceId, String, u32)> {
+        tab_editors()
+            .into_iter()
+            .map(|edit| {
+                let path = own_file_path(&edit).unwrap_or_else(|| "[No Name]".to_owned());
+                (edit.instance_id(), path, edit.get_saved_version())
+            })
+            .collect()
     }
 
     /// Pushes the File menu's Close for `editor`'s tab at the end of the
@@ -823,17 +862,78 @@ mod godot_impl {
                 script.set_source_code(&GString::from(text));
             }
         }
+
+        fn tab_file(&self) -> super::TabFile {
+            tab_file(self.0)
+        }
+
+        fn update_shader_code(&mut self, path: &str, text: &str) -> Result<(), HostError> {
+            let refused = || HostError::CantOpenFile {
+                path: VimString::from(path),
+                detail: Some(VimString::from("no open shader has this path")),
+            };
+            let resource = open_resource(path).ok_or_else(refused)?;
+            let code = GString::from(text);
+            match resource.try_cast::<Shader>() {
+                Ok(mut shader) => shader.set_code(&code),
+                Err(resource) => resource
+                    .try_cast::<ShaderInclude>()
+                    .map_err(|_| refused())?
+                    .set_code(&code),
+            }
+            Ok(())
+        }
+    }
+
+    /// The resource cached at `path`, the one an open editor edits.
+    fn open_resource(path: &str) -> Option<Gd<godot::classes::Resource>> {
+        let mut loader = ResourceLoader::singleton();
+        let path = GString::from(path);
+        if !loader.has_cached(&path) {
+            return None;
+        }
+        loader.load(&path)
+    }
+
+    /// [`super::TabFile`] for `editor`: the script editor's current script,
+    /// else the file its tab list names, told apart by the resource open
+    /// at that path.
+    fn tab_file(editor: &Gd<CodeEdit>) -> super::TabFile {
+        use super::TabFile;
+        let path = match attached_script(editor) {
+            Ok(script) => {
+                let path = script.get_path().to_string();
+                return if crate::host::file::is_built_in(&path) {
+                    TabFile::BuiltIn
+                } else {
+                    TabFile::Script(path)
+                };
+            }
+            Err(_) => tab_file_path(editor).or_else(|| script_list_path(editor)),
+        };
+        let Some(path) = path else {
+            return TabFile::Unknown;
+        };
+        if crate::host::file::is_built_in(&path) {
+            return TabFile::BuiltIn;
+        }
+        match open_resource(&path) {
+            Some(r) if r.is_class("Shader") || r.is_class("ShaderInclude") => TabFile::Shader(path),
+            // A script tab that is not the current one: not restorable here.
+            Some(r) if r.is_class("Script") => TabFile::Unknown,
+            _ => TabFile::Text(path),
+        }
     }
 }
 
 pub(crate) use godot_impl::{
-    disk_text, file_action, is_unnamed_script, own_file_path, owner_current, save_all_action,
-    unsaved_tabs, GodotEditorHost,
+    disk_text, file_action, is_unnamed_script, open_tabs, own_file_path, owner_current,
+    save_all_action, unsaved_tabs, GodotEditorHost,
 };
 
 #[cfg(test)]
 pub(super) mod mock {
-    use super::EditorHost;
+    use super::{EditorHost, TabFile};
     use crate::host::error::HostError;
     use std::collections::HashMap;
     use vim_core::VimString;
@@ -885,6 +985,10 @@ pub(super) mod mock {
         pub script_source_updated: Option<String>,
         /// No File menu of Godot's would close this editor.
         pub close_refused: bool,
+        /// Overrides the tab file the script fields imply.
+        pub tab: Option<TabFile>,
+        /// Records `update_shader_code()`: the path and the code.
+        pub shader_code_updated: Option<(String, String)>,
     }
 
     impl MockEditorHost {
@@ -901,6 +1005,8 @@ pub(super) mod mock {
                 opened_path: None,
                 script_source_updated: None,
                 close_refused: false,
+                tab: None,
+                shader_code_updated: None,
             }
         }
 
@@ -1021,6 +1127,28 @@ pub(super) mod mock {
             if self.owns_script() {
                 self.script_source_updated = Some(text.to_string());
             }
+        }
+
+        fn tab_file(&self) -> TabFile {
+            if let Some(tab) = &self.tab {
+                return tab.clone();
+            }
+            match self.current_script_path() {
+                Some(path) if crate::host::file::is_built_in(&path) => TabFile::BuiltIn,
+                Some(path) => TabFile::Script(path),
+                None => TabFile::Unknown,
+            }
+        }
+
+        fn update_shader_code(&mut self, path: &str, text: &str) -> Result<(), HostError> {
+            if self.tab != Some(TabFile::Shader(path.to_owned())) {
+                return Err(HostError::CantOpenFile {
+                    path: VimString::from(path),
+                    detail: None,
+                });
+            }
+            self.shader_code_updated = Some((path.to_owned(), text.to_owned()));
+            Ok(())
         }
     }
 }

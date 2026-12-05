@@ -18,7 +18,7 @@ use std::collections::VecDeque;
 
 use godot::classes::object::ConnectFlags;
 use godot::classes::{
-    CodeEdit, Engine, InputEventShortcut, PopupMenu, SceneTree, Shortcut, Viewport,
+    CodeEdit, EditorInterface, Engine, InputEventShortcut, PopupMenu, SceneTree, Shortcut, Viewport,
 };
 use godot::obj::InstanceId;
 use godot::prelude::*;
@@ -203,6 +203,31 @@ pub(crate) struct Before {
     pub(crate) later_edits: bool,
     /// A clean tab whose file another program changed: the text on disk.
     pub(crate) changed_on_disk: Option<String>,
+    /// A built-in script's Save saves its scene and every unsaved open
+    /// script: the other tabs' saved versions before it.
+    pub(crate) others: Option<Vec<TabMark>>,
+}
+
+/// An open script, shader or text tab and its saved version.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct TabMark {
+    pub(crate) editor: InstanceId,
+    pub(crate) path: String,
+    pub(crate) saved_version: u32,
+}
+
+/// The tabs Godot tagged saved since `before`.
+pub(crate) fn written_since(before: &[TabMark], after: &[TabMark]) -> Vec<String> {
+    let mut names: Vec<String> = Vec::new();
+    for tab in after {
+        let moved = before
+            .iter()
+            .any(|b| b.editor == tab.editor && b.saved_version != tab.saved_version);
+        if moved && !names.contains(&tab.path) {
+            names.push(tab.path.clone());
+        }
+    }
+    names
 }
 
 /// How an action ended, for `finish_file_op`.
@@ -218,6 +243,8 @@ pub(crate) enum Outcome {
     },
     /// A Close whose request was answered before the action.
     Closed { activated: bool },
+    /// `:saveall` or `:savescene` ran; `saved` is what Godot returned.
+    Scenes { saved: bool },
     /// Answered before any action; nothing is left to do.
     Done,
 }
@@ -503,19 +530,22 @@ pub(crate) struct Saved {
 }
 
 impl Saved {
-    /// Vim's write message, counted on the saved (formatted) text.
-    fn message(&self, later_edits: bool) -> String {
-        let written = format!(
+    /// Vim's write message, counted on the saved (formatted) text, naming
+    /// the other files Godot wrote with it.
+    fn message(&self, later_edits: bool, others: &[String]) -> String {
+        let mut written = format!(
             "\"{}\" {}L, {}B written",
             self.label,
             self.text.lines().count(),
             self.text.len()
         );
         if later_edits {
-            format!("{written} (includes later edits from the same command)")
-        } else {
-            written
+            written.push_str(" (includes later edits from the same command)");
         }
+        if !others.is_empty() {
+            written.push_str(&format!("; Godot also saved {}", others.join(", ")));
+        }
+        written
     }
 }
 
@@ -587,6 +617,18 @@ pub(crate) trait Port {
     fn saved(&self, evidence: &[String]) -> Option<Saved>;
     /// The files of the tabs Godot still shows unsaved.
     fn unsaved_tabs(&self) -> Vec<String>;
+    /// The attached tab is a built-in script or shader.
+    fn is_built_in(&self) -> bool;
+    /// Every open script, shader and text tab but the attached one.
+    fn other_tabs(&self) -> Vec<TabMark>;
+    /// The action of `:saveall` or `:savescene`.
+    fn scene_action(&mut self, step: FileStep) -> Self::Action;
+    /// `:e!`: the disk text into the tab's resource and its buffer, tagged
+    /// saved, then the Reload pull. `Ok` is the file message.
+    fn reload(&mut self) -> Result<String, String>;
+    /// `:q!` before its Close: the disk text into the tab's resource, the
+    /// buffer tagged saved.
+    fn discard(&mut self) -> Result<(), String>;
     /// An error no request answers.
     fn report(&mut self, error: &str);
 }
@@ -600,6 +642,8 @@ pub(crate) struct Act<A> {
 
 pub(crate) enum Prepared<A> {
     Act(Act<A>),
+    /// `:saveall` or `:savescene`, run by [`run_scenes`].
+    Scenes(A),
     Done(Outcome),
     /// Behind a switch whose tab has not attached yet: try next frame.
     Wait,
@@ -669,6 +713,10 @@ fn fail<P: Port>(port: &mut P, op: &Op, error: &str) {
 pub(crate) fn prepare<P: Port>(port: &mut P, op: &Op) -> Prepared<P::Action> {
     match op.step {
         FileStep::Switch => return prepare_switch(port, op),
+        FileStep::Reload => return prepare_reload(port, op),
+        FileStep::SaveScenes | FileStep::SaveScene => {
+            return Prepared::Scenes(port.scene_action(op.step));
+        }
         FileStep::SaveAll => {
             return match port.route(FileOp::SaveAll) {
                 Ok(action) => Prepared::Act(Act {
@@ -682,7 +730,7 @@ pub(crate) fn prepare<P: Port>(port: &mut P, op: &Op) -> Prepared<P::Action> {
         _ => {}
     }
     let mut menu = match op.step {
-        FileStep::Close => FileOp::Close,
+        FileStep::Close | FileStep::Discard => FileOp::Close,
         _ => FileOp::Save,
     };
     let target = match port.attached() {
@@ -727,6 +775,7 @@ pub(crate) fn prepare<P: Port>(port: &mut P, op: &Op) -> Prepared<P::Action> {
                         later_edits: !op.retarget
                             && port.version().is_some_and(|v| v != op.version),
                         changed_on_disk,
+                        others: port.is_built_in().then(|| port.other_tabs()),
                     },
                 })
             }
@@ -734,6 +783,7 @@ pub(crate) fn prepare<P: Port>(port: &mut P, op: &Op) -> Prepared<P::Action> {
         };
     }
     let action = match routed {
+        Ok(action) if op.step == FileStep::Discard => port.discard().map(|()| action),
         Ok(_) if port.is_modified() => Err(HostError::UnsavedChanges.to_string()),
         other => other,
     };
@@ -755,6 +805,26 @@ pub(crate) fn prepare<P: Port>(port: &mut P, op: &Op) -> Prepared<P::Action> {
             }
         }
     }
+}
+
+/// `:e!` runs here, inside the plugin, as a switch does: it needs the
+/// engine for its pull and no Godot menu.
+fn prepare_reload<P: Port, A>(port: &mut P, op: &Op) -> Prepared<A> {
+    let result = match port.attached() {
+        Some(editor) if editor == op.editor || op.retarget => port.reload(),
+        Some(_) => Err("not reloaded: the tab changed before the reload ran".to_owned()),
+        None => Err("not reloaded: no editor is attached".to_owned()),
+    };
+    match result {
+        Ok(message) => {
+            answer(port, op, |id| HostResult::Success {
+                id,
+                message: Some(message.into()),
+            });
+        }
+        Err(error) => fail(port, op, &error),
+    }
+    Prepared::Done(Outcome::Done)
 }
 
 fn prepare_switch<P: Port, A>(port: &mut P, op: &Op) -> Prepared<A> {
@@ -791,6 +861,16 @@ pub(crate) fn run<A>(act: Act<A>, call: impl FnOnce(A) -> bool) -> Outcome {
     }
 }
 
+/// Run `:saveall` or `:savescene` with the in-flight flag set: the progress
+/// dialog's `Main::iteration` runs input and deferred calls inside it.
+pub(crate) fn run_scenes<A>(action: A, call: impl FnOnce(A) -> bool) -> Outcome {
+    let saved = {
+        let _flag = InFlight::set();
+        call(action)
+    };
+    Outcome::Scenes { saved }
+}
+
 /// `finish_file_op`: confirm and answer op `id`, then pop it. Returns the
 /// op to arm a runner for. A Close was answered before its action and is
 /// only popped here.
@@ -819,9 +899,25 @@ pub(crate) fn finish<P: Port>(port: &mut P, id: u64) -> Option<Op> {
                 fail(port, &op, &format!("not written: {}", unsaved.join(", ")));
             }
         }
+        Outcome::Scenes { saved: true } => {
+            answer(port, &op, |id| HostResult::Success { id, message: None });
+        }
+        Outcome::Scenes { saved: false } => fail(port, &op, "E514: Failed to save scene"),
         Outcome::Ran { before, .. } => match port.saved(&op.evidence) {
             Some(saved) if verdict(&before, &saved, &op.evidence) == Verdict::Written => {
-                let message = VimString::from(saved.message(before.later_edits));
+                let others = match (&before.others, &saved.file) {
+                    (Some(tabs), OwnFile::BuiltIn { scene }) => {
+                        let mut names = vec![scene.clone()];
+                        for name in written_since(tabs, &port.other_tabs()) {
+                            if !names.contains(&name) {
+                                names.push(name);
+                            }
+                        }
+                        names
+                    }
+                    _ => Vec::new(),
+                };
+                let message = VimString::from(saved.message(before.later_edits, &others));
                 if op.step == FileStep::SaveThenClose {
                     then = Some(Op {
                         step: FileStep::Close,
@@ -858,30 +954,52 @@ pub(crate) fn finish<P: Port>(port: &mut P, id: u64) -> Option<Op> {
 
 // ── Godot side ──────────────────────────────────────────────────────────
 
-/// The found File-menu item, ready to activate outside the plugin.
-pub(crate) struct Activation {
-    popup: Gd<PopupMenu>,
-    shortcut: Gd<Shortcut>,
-    viewport: Gd<Viewport>,
-    trigger: Trigger,
+/// A Godot action, ready to run outside the plugin.
+pub(crate) enum Activation {
+    /// The found File-menu item.
+    Menu {
+        popup: Gd<PopupMenu>,
+        shortcut: Gd<Shortcut>,
+        viewport: Gd<Viewport>,
+        trigger: Trigger,
+    },
+    /// `EditorInterface.save_all_scenes`, with its progress dialog.
+    SaveScenes,
+    /// `EditorInterface.save_scene`.
+    SaveScene,
 }
 
 impl Activation {
     fn activate(self) -> bool {
+        let (popup, shortcut, viewport, trigger) = match self {
+            Self::Menu {
+                popup,
+                shortcut,
+                viewport,
+                trigger,
+            } => (popup, shortcut, viewport, trigger),
+            Self::SaveScenes => {
+                EditorInterface::singleton().save_all_scenes();
+                return true;
+            }
+            Self::SaveScene => {
+                return EditorInterface::singleton().save_scene() == godot::global::Error::OK;
+            }
+        };
         // `Shortcut::matches_event` takes an InputEventShortcut carrying the
         // same object, whatever keys the user bound.
         let mut event = InputEventShortcut::new_gd();
-        event.set_shortcut(&self.shortcut);
-        match self.trigger {
+        event.set_shortcut(&shortcut);
+        match trigger {
             Trigger::Menu => {
-                let mut popup = self.popup;
+                let mut popup = popup;
                 popup
                     .activate_item_by_event_ex(&event)
                     .for_global_only(false)
                     .done()
             }
             Trigger::Push => {
-                let mut viewport = self.viewport;
+                let mut viewport = viewport;
                 viewport.push_input_ex(&event).in_local_coords(false).done();
                 // No result: the confirmation decides.
                 true
@@ -915,7 +1033,7 @@ impl Port for GodotPort<'_> {
             let (popup, shortcut) =
                 crate::host::editor_host::save_all_action().ok_or(RouteError::NoMenu)?;
             let viewport = popup.get_viewport().ok_or(RouteError::NoMenu)?;
-            return Ok(Activation {
+            return Ok(Activation::Menu {
                 popup,
                 shortcut,
                 viewport,
@@ -929,7 +1047,7 @@ impl Port for GodotPort<'_> {
             return Err(RouteError::NotCurrent);
         }
         log::debug!("file op: {} through '{}'", op.label(), shortcut.get_name());
-        Ok(Activation {
+        Ok(Activation::Menu {
             popup,
             shortcut,
             viewport,
@@ -1006,10 +1124,8 @@ impl Port for GodotPort<'_> {
             Some(path) => OwnFile::Disk(crate::host::editor_host::disk_text(path)),
             None => OwnFile::Unknown,
         };
-        let label = evidence
-            .last()
-            .cloned()
-            .or(own)
+        let label = own
+            .or_else(|| evidence.last().cloned())
             .unwrap_or_else(|| "[No Name]".to_owned());
         Some(Saved {
             saved: editor.get_version() == editor.get_saved_version(),
@@ -1021,6 +1137,64 @@ impl Port for GodotPort<'_> {
 
     fn unsaved_tabs(&self) -> Vec<String> {
         crate::host::editor_host::unsaved_tabs()
+    }
+
+    fn is_built_in(&self) -> bool {
+        self.editor()
+            .and_then(|e| crate::host::editor_host::own_file_path(&e))
+            .is_some_and(|path| crate::host::file::is_built_in(&path))
+    }
+
+    fn other_tabs(&self) -> Vec<TabMark> {
+        let attached = self.attached();
+        crate::host::editor_host::open_tabs()
+            .into_iter()
+            .filter(|(editor, ..)| Some(*editor) != attached)
+            .map(|(editor, path, saved_version)| TabMark {
+                editor,
+                path,
+                saved_version,
+            })
+            .collect()
+    }
+
+    fn scene_action(&mut self, step: FileStep) -> Activation {
+        if step == FileStep::SaveScene {
+            Activation::SaveScene
+        } else {
+            Activation::SaveScenes
+        }
+    }
+
+    fn reload(&mut self) -> Result<String, String> {
+        let mut editor = self
+            .editor()
+            .ok_or_else(|| "not reloaded: no editor is attached".to_owned())?;
+        let controller = self
+            .core
+            .controller
+            .as_mut()
+            .filter(|c| c.is_attached())
+            .ok_or_else(|| "not reloaded: no editor is attached".to_owned())?;
+        let _guard =
+            super::processing_guard::ProcessingKeyGuard::new(&mut self.core.processing_key);
+        let (path, text) =
+            crate::host::file::reload(&mut crate::host::GodotEditorHost(&mut editor))
+                .map_err(|e| e.to_string())?;
+        controller.pull_reload();
+        Ok(crate::host::file::file_info(&path, &text))
+    }
+
+    fn discard(&mut self) -> Result<(), String> {
+        let mut editor = self
+            .editor()
+            .ok_or_else(|| "not closed: no editor is attached".to_owned())?;
+        crate::host::file::discard_changes(&mut crate::host::GodotEditorHost(&mut editor))
+            .map_err(|e| e.to_string())?;
+        if let Some(controller) = self.core.controller.as_mut() {
+            controller.note_self_tag();
+        }
+        Ok(())
     }
 
     fn report(&mut self, error: &str) {
@@ -1119,6 +1293,7 @@ impl FileOpRunner {
         let prepared = plugin.bind_mut().prepare_file_op(&op);
         let outcome = match prepared {
             Prepared::Act(act) => run(act, Activation::activate),
+            Prepared::Scenes(action) => run_scenes(action, Activation::activate),
             Prepared::Done(outcome) => outcome,
             Prepared::Wait => {
                 log::debug!("file op {}: the switched tab is not attached yet", op.id);

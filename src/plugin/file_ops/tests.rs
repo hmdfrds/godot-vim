@@ -44,6 +44,14 @@ struct MockPort<'h> {
     /// Every call that answers the engine, in order, with the buffer text
     /// at that moment.
     calls: Vec<(String, String)>,
+    /// The attached tab is a built-in script.
+    built_in: bool,
+    /// The other open tabs, as `other_tabs` reads them now.
+    tabs: Vec<TabMark>,
+    /// What `:e!` reads from disk; `None`: the file cannot be read.
+    reload_disk: Option<String>,
+    /// The refusal of a `:q!` discard.
+    discard_error: Option<String>,
 }
 
 impl<'h> MockPort<'h> {
@@ -61,6 +69,10 @@ impl<'h> MockPort<'h> {
             completions: 0,
             reports: Vec::new(),
             calls: Vec::new(),
+            built_in: false,
+            tabs: Vec::new(),
+            reload_disk: None,
+            discard_error: None,
         }
     }
 
@@ -187,6 +199,35 @@ impl Port for MockPort<'_> {
     fn report(&mut self, error: &str) {
         self.reports.push(error.to_owned());
     }
+
+    fn is_built_in(&self) -> bool {
+        self.built_in
+    }
+
+    fn other_tabs(&self) -> Vec<TabMark> {
+        self.tabs.clone()
+    }
+
+    fn scene_action(&mut self, _step: FileStep) {}
+
+    fn reload(&mut self) -> Result<String, String> {
+        let disk = self
+            .reload_disk
+            .clone()
+            .ok_or_else(|| "E484: Can't open file \"res://main.gd\"".to_owned())?;
+        self.log("reload".to_owned());
+        self.h.reload(&disk);
+        Ok(crate::host::file::file_info("res://main.gd", &disk))
+    }
+
+    fn discard(&mut self) -> Result<(), String> {
+        self.log("discard".to_owned());
+        if let Some(error) = self.discard_error.clone() {
+            return Err(error);
+        }
+        self.h.self_tag();
+        Ok(())
+    }
 }
 
 /// One runner turn: fire, prepare, act, end. Returns the outcome.
@@ -196,6 +237,7 @@ fn turn(port: &mut MockPort<'_>, id: u64, act: impl FnOnce(&mut MockPort<'_>) ->
     };
     let outcome = match prepare(port, &op) {
         Prepared::Act(a) => run(a, |()| act(port)),
+        Prepared::Scenes(()) => run_scenes((), |()| act(port)),
         Prepared::Done(outcome) => outcome,
         Prepared::Wait => panic!("op {id} waits"),
     };
@@ -1139,6 +1181,99 @@ fn a_failed_switch_drops_the_rest_of_its_line() {
     assert_eq!(port.attached, Some(editor()), "nothing closed or switched");
 }
 
+// ── :q! behind a write ──────────────────────────────────────────────────
+
+/// `:w | q!`, `:w<CR>:q!<CR>` and a mapping of it: the discard is queued
+/// behind the write, so Godot's Save writes the buffer first and only then
+/// does the discard put the written file back and close, as Vim runs a `|`
+/// line and a mapping in order (`ex_docmd.c` `do_one_cmd`).
+#[test]
+fn a_discard_runs_behind_the_write_before_it() {
+    for keys in [":w | q!<CR>", ":w<CR>:q!<CR>", "gW"] {
+        let mut h = Harness::deferring_files("one\n");
+        h.source_between_entries("nnoremap gW :w<CR>:q!<CR>");
+        h.feed("ix<Esc>");
+        h.feed(keys);
+        let mut port = MockPort::new(&mut h);
+        let save = port.enqueue().unwrap_or_else(|| panic!("{keys}"));
+        assert_eq!(save.step, FileStep::Save, "{keys}");
+        let queued = with_queue(|q| q.queued());
+        assert_eq!(queued.len(), 1, "{keys}");
+        assert_eq!(queued[0].step, FileStep::Discard, "{keys}");
+        let discard = turn_and_finish(&mut port, save.id, godot_saves).unwrap();
+        assert_eq!(discard.id, queued[0].id, "{keys}");
+        assert_eq!(
+            port.file,
+            OwnFile::Disk(Some("xone\n".to_owned())),
+            "{keys}: written before the discard"
+        );
+        let outcome = turn(&mut port, discard.id, |port| {
+            port.tree_exited();
+            true
+        });
+        assert_eq!(outcome, Outcome::Closed { activated: true }, "{keys}");
+        assert!(finish(&mut port, discard.id).is_none(), "{keys}");
+        let calls: Vec<&str> = port.calls.iter().map(|(c, _)| c.as_str()).collect();
+        let saved = format!("complete {:?}", save.request.unwrap());
+        let at = |call: &str| {
+            calls
+                .iter()
+                .position(|c| *c == call)
+                .unwrap_or_else(|| panic!("no {call}: {calls:?}"))
+        };
+        assert!(
+            at(&saved) < at("discard"),
+            "{keys}: the write is answered first: {calls:?}"
+        );
+        assert!(!port.h.has_pending_request(discard.request.unwrap()));
+        assert_eq!(with_queue(|q| q.state()), HeadState::Idle, "{keys}");
+    }
+}
+
+/// `:q!` with nothing queued is answered inside the key, as before.
+#[test]
+fn a_discard_with_nothing_queued_stays_in_the_key() {
+    let mut h = Harness::deferring_files("one\n");
+    h.feed("ix<Esc>:q!<CR>");
+    assert!(h.take_file_requests().is_empty());
+    assert!(h
+        .requests()
+        .iter()
+        .any(|r| matches!(r, HostRequest::Quit { force: true, .. })));
+}
+
+/// A write that fails drops the `:q!` after it: the buffer is kept.
+#[test]
+fn a_failed_write_keeps_the_buffer_from_the_discard_after_it() {
+    let mut h = Harness::deferring_files("one\n");
+    h.feed("ix<Esc>:w | q!<CR>");
+    let mut port = MockPort::new(&mut h);
+    let save = port.enqueue().unwrap();
+    let discard = with_queue(|q| q.queued())[0].request.unwrap();
+    assert!(turn_and_finish(&mut port, save.id, |_| false).is_none());
+    assert!(!port.h.has_pending_request(discard), "cancelled");
+    assert!(port.calls.iter().all(|(c, _)| c != "discard"));
+    assert!(port.is_modified(), "the edit is still there");
+}
+
+/// A discard Godot cannot undo (a built-in script) is refused and closes
+/// nothing.
+#[test]
+fn a_refused_discard_closes_nothing() {
+    let mut h = Harness::deferring_files("one\n");
+    h.feed("ix<Esc>:w | q!<CR>");
+    let mut port = MockPort::new(&mut h);
+    port.discard_error = Some(HostError::BuiltInDiscard.to_string());
+    let save = port.enqueue().unwrap();
+    let discard = turn_and_finish(&mut port, save.id, godot_saves).unwrap();
+    turn_and_finish(&mut port, discard.id, |_| panic!("nothing to close"));
+    assert_eq!(
+        error_text(&port.status()),
+        HostError::BuiltInDiscard.to_string()
+    );
+    assert!(!port.h.has_pending_request(discard.request.unwrap()));
+}
+
 /// The name of every `#[func]` in `src`.
 fn func_names(src: &str) -> Vec<String> {
     let lines: Vec<&str> = src.lines().collect();
@@ -1258,4 +1393,154 @@ fn plugin_handlers_check_the_flag_they_should() {
         !sync.contains("in_flight"),
         "begin_entry never checks the flag"
     );
+}
+
+// ── :e!, :saveall, :savescene, a built-in :w ────────────────────────────
+
+/// `:e!` waits for the queue, then is one undo node: `u` brings the
+/// discarded text back.
+#[test]
+fn e_bang_runs_after_the_pass_as_one_undo_node() {
+    let mut h = Harness::deferring_files("one\ntwo");
+    h.feed("x:e! %<CR>");
+    assert_eq!(h.text(), "ne\ntwo", "nothing reloaded inside the key");
+    let mut port = MockPort::new(&mut h);
+    port.reload_disk = Some("one\ntwo".to_owned());
+    let op = port.enqueue().unwrap();
+    assert_eq!(op.step, FileStep::Reload);
+    turn_and_finish(&mut port, op.id, |_| unreachable!("no Godot action"));
+    assert_eq!(info_text(&port.status()), "\"res://main.gd\" 2L, 7B");
+    assert!(!port.is_modified());
+    assert_eq!(port.calls[0].0, "reload", "reloaded before the answer");
+    port.h.feed("u");
+    assert_eq!(port.h.text(), "ne\ntwo");
+}
+
+#[test]
+fn e_bang_with_an_unreadable_file_changes_nothing() {
+    let mut h = Harness::deferring_files("one\ntwo");
+    h.feed("x:e! %<CR>");
+    let mut port = MockPort::new(&mut h);
+    let op = port.enqueue().unwrap();
+    turn_and_finish(&mut port, op.id, |_| unreachable!());
+    assert_eq!(
+        error_text(&port.status()),
+        "E484: Can't open file \"res://main.gd\""
+    );
+    assert_eq!(port.h.text(), "ne\ntwo");
+    assert!(port.is_modified());
+}
+
+#[test]
+fn e_bang_for_a_tab_no_longer_attached_is_refused() {
+    let mut h = Harness::deferring_files("one\ntwo");
+    h.feed("x:e! %<CR>");
+    let mut port = MockPort::new(&mut h);
+    port.reload_disk = Some("one\ntwo".to_owned());
+    port.attached = Some(other_editor());
+    let op = port.enqueue().unwrap();
+    turn_and_finish(&mut port, op.id, |_| unreachable!());
+    assert!(port.calls.iter().all(|(call, _)| call != "reload"));
+    assert!(!port.h.has_pending_request(op.request.unwrap()));
+}
+
+/// The clean-buffer rule holds after `:e!`: the buffer equals the file, so
+/// a clean `:w` is written; neither the reload nor that `:w` is a save
+/// point.
+#[test]
+fn a_clean_w_after_e_bang_is_confirmed_by_the_disk_text() {
+    let mut h = Harness::deferring_files("one\ntwo");
+    h.feed("x:e! %<CR>");
+    let mut port = MockPort::new(&mut h);
+    port.reload_disk = Some("one\ntwo".to_owned());
+    let op = port.enqueue().unwrap();
+    turn_and_finish(&mut port, op.id, |_| unreachable!());
+    port.h.feed(":w<CR>");
+    port.disk_before = Some("one\ntwo".to_owned());
+    port.file = OwnFile::Disk(Some("one\ntwo".to_owned()));
+    let op = port.enqueue().unwrap();
+    turn_and_finish(&mut port, op.id, |_| true);
+    assert_eq!(
+        info_text(&port.status()),
+        "\"res://main.gd\" 2L, 7B written"
+    );
+    port.h.feed("x");
+    assert_eq!(port.h.steps_to_save(1), None);
+}
+
+#[test]
+fn saveall_runs_from_the_queue_with_the_flag_set() {
+    let mut h = Harness::deferring_files("one\n");
+    h.feed(":saveall<CR>");
+    let mut port = MockPort::new(&mut h);
+    let op = port.enqueue().unwrap();
+    assert_eq!(op.step, FileStep::SaveScenes);
+    let outcome = turn(&mut port, op.id, |_| {
+        assert!(gated(Handler::Key), "keys wait while the dialog shows");
+        assert!(!gated(Handler::Evidence));
+        true
+    });
+    assert_eq!(outcome, Outcome::Scenes { saved: true });
+    finish(&mut port, op.id);
+    assert!(!port.h.has_pending_request(op.request.unwrap()));
+    assert!(!matches!(port.status(), StatusMessage::Error(_)));
+}
+
+#[test]
+fn a_failed_savescene_says_so() {
+    let mut h = Harness::deferring_files("one\n");
+    h.feed(":savescene<CR>");
+    let mut port = MockPort::new(&mut h);
+    let op = port.enqueue().unwrap();
+    assert_eq!(op.step, FileStep::SaveScene);
+    turn_and_finish(&mut port, op.id, |_| false);
+    assert_eq!(error_text(&port.status()), "E514: Failed to save scene");
+}
+
+fn tab(id: i64, path: &str, saved_version: u32) -> TabMark {
+    TabMark {
+        editor: InstanceId::from_i64(id),
+        path: path.to_owned(),
+        saved_version,
+    }
+}
+
+/// A built-in script's Save saves its scene and every unsaved open script:
+/// the message names each file Godot wrote besides the script.
+#[test]
+fn a_built_in_w_names_every_other_file_godot_wrote() {
+    let mut h = Harness::deferring_files("one\n");
+    h.feed("x:w<CR>");
+    let mut port = MockPort::new(&mut h);
+    port.built_in = true;
+    port.tabs = vec![tab(2, "res://other.gd", 3), tab(3, "res://b.gd", 5)];
+    let op = port.enqueue().unwrap();
+    turn_and_finish(&mut port, op.id, |port| {
+        port.h.godot_save();
+        port.file = OwnFile::BuiltIn {
+            scene: "res://main.tscn".to_owned(),
+        };
+        port.tabs[0].saved_version = 4;
+        true
+    });
+    assert_eq!(
+        info_text(&port.status()),
+        "\"res://main.gd\" 1L, 3B written; Godot also saved res://main.tscn, res://other.gd"
+    );
+}
+
+#[test]
+fn written_since_names_each_moved_tab_once() {
+    let before = [
+        tab(2, "res://a.gd", 1),
+        tab(3, "res://b.gd", 1),
+        tab(4, "res://a.gd", 2),
+    ];
+    let after = [
+        tab(2, "res://a.gd", 2),
+        tab(3, "res://b.gd", 1),
+        tab(4, "res://a.gd", 3),
+        tab(5, "res://new.gd", 1),
+    ];
+    assert_eq!(written_since(&before, &after), ["res://a.gd"]);
 }
