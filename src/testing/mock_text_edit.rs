@@ -159,6 +159,8 @@ pub(crate) struct MockTextEdit {
     pub(crate) left_button_held: bool,
     /// Godot's indent for this editor: Tabs, size 4, as Godot's defaults.
     pub(crate) indent: crate::controller::indent::Indent,
+    /// Godot's `selection_mode`: `select` and `deselect` leave it alone.
+    pub(crate) selection_mode: crate::controller::sync::SelectionMode,
 }
 
 impl MockTextEdit {
@@ -204,6 +206,7 @@ impl MockTextEdit {
                 shiftwidth: 4,
                 tabstop: 4,
             },
+            selection_mode: crate::controller::sync::SelectionMode::None,
         }
     }
 
