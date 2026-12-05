@@ -17,6 +17,7 @@
 //! file the same way, or sources another file on top (see [`source`]).
 
 pub(crate) mod cmdline_judge;
+pub(crate) mod indent_lines;
 pub(crate) mod mapping_service;
 pub(crate) mod panelmap;
 pub(crate) mod parser;

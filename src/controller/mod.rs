@@ -71,8 +71,8 @@ const SEEDED_DEFAULTS: &str = "nmap <C-S-Down> :addcursor below<CR>\n\
 /// 20,000 refusals of a hostile 1 MB project vimrc.
 pub(crate) const MAX_REPORT_LINES: usize = 100;
 
-/// What loading a config showed: the first errors and refusals where they
-/// were raised, and how many of each.
+/// What loading a config showed: the first errors, refusals and warnings
+/// where they were raised, and how many of each.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub(crate) struct LoadReport {
     /// `{file}:{line}: {message}`, as Vim names the place of an error; the
@@ -82,6 +82,9 @@ pub(crate) struct LoadReport {
     pub(crate) errors: u32,
     /// Commands the Sandbox refused.
     pub(crate) refused: u32,
+    /// Lines that ran but did not take effect, such as an indent option
+    /// Godot sets.
+    pub(crate) warnings: u32,
 }
 
 impl LoadReport {
@@ -104,18 +107,31 @@ impl LoadReport {
         }
     }
 
+    /// A line that ran without effect, already `{file}:{line}: {message}`.
+    pub(crate) fn warn(&mut self, line: String) {
+        self.warnings += 1;
+        if self.lines.len() < MAX_REPORT_LINES {
+            self.lines.push(line);
+        }
+    }
+
     fn add(&mut self, other: Self) {
         let room = MAX_REPORT_LINES - self.lines.len();
         self.lines.extend(other.lines.into_iter().take(room));
         self.errors += other.errors;
         self.refused += other.refused;
+        self.warnings += other.warnings;
     }
 
     /// The lines to print, then how many more there were.
     pub(crate) fn output(&self) -> impl Iterator<Item = String> + '_ {
-        let more = ((self.errors + self.refused) as usize).saturating_sub(self.lines.len());
+        let shown = (self.errors + self.refused + self.warnings) as usize;
+        let more = shown.saturating_sub(self.lines.len());
         let summary = (more > 0).then(|| {
-            format!("{more} more not shown; the status bar counts every error and refused command")
+            format!(
+                "{more} more not shown; the status bar counts every error, refused command \
+                 and ignored option"
+            )
         });
         self.lines.iter().cloned().chain(summary)
     }

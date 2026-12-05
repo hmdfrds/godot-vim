@@ -140,6 +140,8 @@ pub(crate) enum Loaded {
         /// `panelmap` lines in a file other than the active config, which
         /// alone builds the panel binding table.
         ignored_panel_lines: usize,
+        /// Options set that do not take effect: indent options Godot sets.
+        ignored_options: u32,
     },
 }
 
@@ -148,15 +150,15 @@ impl Loaded {
     pub(crate) const fn has_problems(self) -> bool {
         matches!(
             self,
-            Self::Sourced { errors, refused, ignored_panel_lines }
-                if errors > 0 || refused > 0 || ignored_panel_lines > 0
+            Self::Sourced { errors, refused, ignored_panel_lines, ignored_options }
+                if errors > 0 || refused > 0 || ignored_panel_lines > 0 || ignored_options > 0
         )
     }
 }
 
 /// The status line after loading `path`.
 pub(crate) fn status(path: &str, loaded: Loaded) -> StatusMessage {
-    let (errors, refused, ignored) = match loaded {
+    let (errors, refused, ignored, options) = match loaded {
         Loaded::Missing => {
             return StatusMessage::Error(format_vim!("E484: Can't open file {path}"));
         }
@@ -169,7 +171,8 @@ pub(crate) fn status(path: &str, loaded: Loaded) -> StatusMessage {
             errors,
             refused,
             ignored_panel_lines,
-        } => (errors, refused, ignored_panel_lines),
+            ignored_options,
+        } => (errors, refused, ignored_panel_lines, ignored_options),
     };
     if !loaded.has_problems() {
         return StatusMessage::Info("Config file sourced".into());
@@ -184,10 +187,22 @@ pub(crate) fn status(path: &str, loaded: Loaded) -> StatusMessage {
             plural(refused, "command", "commands")
         ));
     }
+    // Only errors reach `:messages`.
+    let see = if counts.is_empty() {
+        "see Output"
+    } else {
+        "see Output or :messages"
+    };
+    if options > 0 {
+        counts.push(format!(
+            "{} ignored: Godot sets indentation",
+            plural(options, "option", "options")
+        ));
+    }
     let mut text = if counts.is_empty() {
         VimString::from("Config file sourced")
     } else {
-        format_vim!("{path}: {}; see Output or :messages", counts.join(", "))
+        format_vim!("{path}: {}; {see}", counts.join(", "))
     };
     if ignored > 0 {
         let _ = write!(
@@ -403,6 +418,7 @@ mod tests {
             errors: 0,
             refused: 0,
             ignored_panel_lines: 0,
+            ignored_options: 0,
         };
         assert_eq!(
             status("user://.godot-vimrc", clean),
@@ -417,6 +433,7 @@ mod tests {
             errors,
             refused,
             ignored_panel_lines,
+            ignored_options: 0,
         };
         assert_eq!(
             status(path, Loaded::Missing),
@@ -461,6 +478,31 @@ mod tests {
             StatusMessage::Error(
                 "res://.godot-vimrc: 1 error; see Output or :messages, \
                  2 panelmap line(s) ignored: panel keys come from the active config only"
+                    .into()
+            )
+        );
+    }
+
+    #[test]
+    fn ignored_options_are_counted() {
+        let sourced = |errors, ignored_options| Loaded::Sourced {
+            errors,
+            refused: 0,
+            ignored_panel_lines: 0,
+            ignored_options,
+        };
+        assert!(sourced(0, 1).has_problems());
+        assert_eq!(
+            status("user://.godot-vimrc", sourced(0, 1)),
+            StatusMessage::Error(
+                "user://.godot-vimrc: 1 option ignored: Godot sets indentation; see Output".into()
+            )
+        );
+        assert_eq!(
+            status("user://.godot-vimrc", sourced(2, 3)),
+            StatusMessage::Error(
+                "user://.godot-vimrc: 2 errors, 3 options ignored: Godot sets indentation; \
+                 see Output or :messages"
                     .into()
             )
         );

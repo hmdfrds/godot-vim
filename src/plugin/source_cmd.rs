@@ -1,16 +1,19 @@
 //! Loading a vimrc: the active config from a clean slate, or another file
 //! on top, for every path that loads one.
 
-use godot::classes::{Os, ProjectSettings};
+use godot::classes::{EditorInterface, Os, ProjectSettings};
 use godot::prelude::*;
 use vim_core::execution::ConfigText;
 
 use super::GodotVimCore;
+use crate::config::indent_lines::{self, IndentSet};
 use crate::config::path::ResolvedConfig;
 use crate::config::policy::{LoadPolicy, SourceAccess, Tier};
 use crate::config::source::{self, Loaded, SourceEnv, SourceTarget};
+use crate::controller::indent::Indent;
+use crate::controller::sync::SyncPort;
 use crate::controller::LoadReport;
-use crate::settings::FileAccessScope;
+use crate::settings::{notices, FileAccessScope};
 use crate::types::StatusMessage;
 
 /// What [`GodotVimCore::load_vimrc`] loads.
@@ -144,13 +147,17 @@ impl GodotVimCore {
             .as_deref()
             .zip(tier)
             .map(|(text, tier)| ConfigText::new(&path, text).with_trust(tier.tag()));
-        let report = match &mut self.controller {
+        let mut report = match &mut self.controller {
             None => LoadReport::default(),
             Some(controller) if reload => controller.reload_config(config, &mut policy),
             Some(controller) => config.map_or_else(LoadReport::default, |config| {
                 controller.load_config(config, &mut policy)
             }),
         };
+        if let Some(text) = &text {
+            let sets = policy.take_indent_sets();
+            self.warn_ignored_indent(&mut report, &sets, text);
+        }
         for line in report.output() {
             godot_print!("{line}");
         }
@@ -171,7 +178,54 @@ impl GodotVimCore {
                 errors: report.errors,
                 refused: report.refused,
                 ignored_panel_lines,
+                ignored_options: report.warnings,
             },
+        }
+    }
+
+    /// Name each indent option the load set to a value other than Godot's,
+    /// once per content of the loaded file in this project. An export run
+    /// skips it, so its unread Output does not spend the once.
+    fn warn_ignored_indent(&self, report: &mut LoadReport, sets: &[IndentSet], text: &str) {
+        let lines = indent_lines::ignored_lines(sets, self.godot_indent());
+        if lines.is_empty() || notices::started_to_export() {
+            return;
+        }
+        let project = globalize("res://");
+        let hash = indent_lines::content_hash(text);
+        let stored = notices::get(indent_lines::NOTICE_SECTION, &project).map(|v| v.to_string());
+        let (lines, store) = indent_lines::once_per_content(lines, &hash, stored.as_deref());
+        if let Some(hash) = store {
+            notices::set(indent_lines::NOTICE_SECTION, &project, &hash.to_variant());
+        }
+        for line in lines {
+            report.warn(line);
+        }
+    }
+
+    /// The attached CodeEdit's indent, or Godot's Editor Settings when no
+    /// script is open (`code_editor.cpp` `update_editor_settings` copies
+    /// them into each CodeEdit).
+    fn godot_indent(&self) -> Indent {
+        if let Some(editor) = self
+            .attached_editor
+            .as_ref()
+            .filter(|e| e.is_instance_valid())
+        {
+            return SyncPort::indent(editor);
+        }
+        let setting = |name: &str, default: i64| {
+            EditorInterface::singleton()
+                .get_editor_settings()
+                .and_then(|settings| settings.get_setting(name).try_to::<i64>().ok())
+                .unwrap_or(default)
+        };
+        let size =
+            usize::try_from(setting("text_editor/behavior/indent/size", 4).max(1)).unwrap_or(4);
+        Indent {
+            expandtab: setting("text_editor/behavior/indent/type", 0) == 1,
+            shiftwidth: size,
+            tabstop: size,
         }
     }
 }
