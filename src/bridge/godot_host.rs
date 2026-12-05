@@ -93,7 +93,8 @@ pub(crate) struct GodotHost {
     text_cache: String,
     line_index: LineIndex,
     cache_editor_id: InstanceId,
-    cached_generation: u64,
+    /// The editor version the text cache was read at.
+    cached_version: u32,
 
     // ── VimHost state ───────────────────────────────────────────────────
     cursor_offset: usize,
@@ -129,6 +130,9 @@ pub(crate) struct GodotHost {
     // ── Vimdebug support ───────────────────────────────────────────────
     /// Whether vimdebug needs the effects summary captured this cycle.
     vimdebug_enabled: bool,
+
+    /// The entry guard and the drift counter (`controller::sync`).
+    sync: crate::state::sync::HostSync,
 }
 
 // ═══════════════════════════════════════════════════════════════════════════════
@@ -255,7 +259,7 @@ impl VimHost for GodotHost {
             clipboard,
             text_cache,
             line_index,
-            cached_generation,
+            cached_version,
             cursor_offset,
             pending_ui_actions,
             ..
@@ -291,7 +295,7 @@ impl VimHost for GodotHost {
         if has_text_mutation {
             *text_cache = editor.get_text().to_string();
             *line_index = LineIndex::new(text_cache);
-            *cached_generation = editor.get_version() as u64;
+            *cached_version = editor.get_version();
         }
 
         // Update cursor offset from editor.
@@ -313,6 +317,14 @@ impl VimHost for GodotHost {
             text_before,
             &self.text_cache,
         );
+        if self.sync.drift.record() {
+            godot_warn!(
+                "godot-vim: the engine found text it had not seen (a Godot edit it was \
+                 not told about, or a macro replaying an accepted completion) and gave that \
+                 change an undo step of its own, so undo may take one step more than \
+                 expected. :perf counts these."
+            );
+        }
     }
 
     fn handle_request(&mut self, request: &HostRequest) -> RequestDisposition {
@@ -447,7 +459,7 @@ impl GodotHost {
         let cursor_offset =
             line_index.line_col_to_byte(&text, editor.get_caret_line(), editor.get_caret_column());
         let editor_id = editor.instance_id();
-        let generation = editor.get_version() as u64;
+        let version = editor.get_version();
         let pass_start = (Caret::of(&text, cursor_offset), editor.get_version());
         Self {
             fold_provider: OwnedGodotFoldProvider::new(editor.clone()),
@@ -456,7 +468,7 @@ impl GodotHost {
             text_cache: text,
             line_index,
             cache_editor_id: editor_id,
-            cached_generation: generation,
+            cached_version: version,
             cursor_offset,
             viewport: ViewportInfo::new(0, 0, 0),
             state: ShellState::default(),
@@ -476,47 +488,71 @@ impl GodotHost {
             brace_pair_cache: None,
             pending_ui_actions: Vec::new(),
             vimdebug_enabled: false,
+            sync: crate::state::sync::HostSync::default(),
         }
     }
 
     // ── Sync from editor ────────────────────────────────────────────────
 
-    /// Sync text cache, cursor, and viewport from the live CodeEdit.
-    ///
-    /// Called before every engine pass to ensure the host's document snapshot
-    /// matches the editor's authoritative state, and the start of the pass
-    /// [`Self::follow_completion`] compares against.
+    /// Caret and viewport from the live CodeEdit. The text cache is
+    /// `controller::sync::pull`'s: an entry pulls first, so it is current.
     pub(crate) fn refresh_from_editor(&mut self) {
-        let editor_id = self.editor.instance_id();
-        let live_generation_raw = self.editor.get_version();
-        let live_generation = u64::from(live_generation_raw);
-        if editor_id != self.cache_editor_id {
-            // Buffer switch — full refresh.
-            self.text_cache = self.editor.get_text().to_string();
-            self.line_index = LineIndex::new(&self.text_cache);
-            self.cache_editor_id = editor_id;
-            self.cached_generation = live_generation;
-        } else if live_generation != self.cached_generation {
-            // Text mutated externally (completion, IME, formatter, etc.)
-            self.text_cache = self.editor.get_text().to_string();
-            self.line_index = LineIndex::new(&self.text_cache);
-            self.cached_generation = live_generation;
-        }
         self.cursor_offset = self.line_index.line_col_to_byte(
             &self.text_cache,
             self.editor.get_caret_line(),
             self.editor.get_caret_column(),
         );
-        self.pass_start = (
-            Caret::of(&self.text_cache, self.cursor_offset),
-            live_generation_raw,
-        );
-        // Viewport.
         self.viewport = ViewportInfo::new(
             codec::i32_to_usize(self.editor.get_first_visible_line()),
             self.editor.safe_visible_line_count(),
             approximate_viewport_width(&self.editor),
         );
+    }
+
+    /// The start of the pass [`Self::follow_completion`] compares against.
+    pub(crate) fn take_pass_start(&mut self) {
+        self.pass_start = (
+            Caret::of(&self.text_cache, self.cursor_offset),
+            self.editor.get_version(),
+        );
+    }
+
+    pub(crate) fn cached_version(&self) -> u32 {
+        self.cached_version
+    }
+
+    pub(crate) fn set_cached_version(&mut self, version: u32) {
+        self.cached_version = version;
+    }
+
+    pub(crate) fn adopt_text_cache(&mut self, text: String, version: u32) {
+        self.line_index = LineIndex::new(&text);
+        self.text_cache = text;
+        self.cached_version = version;
+    }
+
+    /// Keep the agreed text in the buffer while the tab is not attached.
+    pub(crate) fn park_agreed_text(&mut self) {
+        let editor_id = self.cache_editor_id;
+        let parked = (self.text_cache.clone(), self.cached_version);
+        self.state.buffer(editor_id).sync_mut().parked = Some(parked);
+    }
+
+    /// Take the agreed text parked at the last detach as the text cache, so
+    /// the next pull records what Godot changed meanwhile.
+    pub(crate) fn restore_parked_text(&mut self) {
+        let editor_id = self.cache_editor_id;
+        if let Some((text, version)) = self.state.buffer(editor_id).sync_mut().parked.take() {
+            self.adopt_text_cache(text, version);
+        }
+    }
+
+    pub(crate) fn host_sync_mut(&mut self) -> &mut crate::state::sync::HostSync {
+        &mut self.sync
+    }
+
+    pub(crate) fn drift_nodes(&self) -> u64 {
+        self.sync.drift.drift_nodes
     }
 
     /// Re-derive Godot's completion popup from what this engine pass did.
@@ -544,7 +580,7 @@ impl GodotHost {
     pub(crate) fn invalidate_cache(&mut self) {
         self.text_cache = self.editor.get_text().to_string();
         self.line_index = LineIndex::new(&self.text_cache);
-        self.cached_generation = self.editor.get_version() as u64;
+        self.cached_version = self.editor.get_version();
     }
 
     // ── Configuration setters ───────────────────────────────────────────
@@ -664,8 +700,7 @@ impl GodotHost {
         &self.line_index
     }
 
-    /// Mutable access to the editor for multi-cursor sync operations.
-    #[allow(dead_code)]
+    /// Mutable access to the editor.
     pub(crate) fn editor_mut(&mut self) -> &mut Gd<CodeEdit> {
         &mut self.editor
     }

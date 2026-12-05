@@ -73,15 +73,15 @@ impl GodotVimCore {
         let caret_callable = self.base().callable("on_caret_changed");
         connect_deferred(&mut editor, SIG_CARET_CHANGED, &caret_callable);
 
-        // Godot requires the connected handler to exist; the handler is a
-        // no-op (engine-handled insert keeps state in sync via effects).
+        // Godot's own edits between keys (Find and Replace, a completion row
+        // clicked); a key in the same frame pulls them first instead.
         let text_changed_callable = self.base().callable("on_text_changed");
         connect_deferred(&mut editor, SIG_TEXT_CHANGED, &text_changed_callable);
 
         // text_set fires when CodeEdit.set_text() is called programmatically
-        // (e.g. external script reload, VCS revert). Uses a dedicated handler
-        // because set_text() has different semantics: Godot destroys its undo
-        // stack, resets the caret to (0,0), and clears selections.
+        // (e.g. external script reload, VCS revert). Its handler notes the
+        // version so the reload is classified as one, and restores the caret
+        // when Godot has also cleared its history.
         let text_set_callable = self.base().callable("on_text_set");
         connect_deferred(&mut editor, SIG_TEXT_SET, &text_set_callable);
 
@@ -106,6 +106,12 @@ impl GodotVimCore {
         // normal execution and shadow macro replay.
         if let Some(controller) = &mut self.controller {
             controller.sync_auto_pairs(&editor);
+        }
+
+        // After the restore, filetype, indent and auto-pairs, so the edit is
+        // recorded with this buffer's own state.
+        if let Some(controller) = &mut self.controller {
+            controller.pull_on_attach();
         }
 
         self.ui.attach(&mut editor);

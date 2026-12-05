@@ -617,7 +617,7 @@ impl GodotVimCore {
         // composition so the user can always exit — even if the IME framework
         // doesn't cancel on Escape by itself.
         if editor.has_ime_text() {
-            if let Some(controller) = &self.controller {
+            if let Some(controller) = &mut self.controller {
                 let mode = controller.mode();
                 if matches!(
                     mode,
@@ -640,6 +640,9 @@ impl GodotVimCore {
                             mode,
                             key
                         );
+                        let popup_open =
+                            bridge::code_edit_ext::CodeEditExt::completion_popup_open(editor);
+                        controller.note_host_key(popup_open);
                         return;
                     }
                 } else {
@@ -1003,18 +1006,28 @@ fn apply_mouse_selection(
     reconciler: &mut super::caret_reconcile::CaretReconciler,
     ui: &mut UiCoordinator,
 ) {
-    let from = (ed.get_selection_from_line(), ed.get_selection_from_column());
-    let to = (ed.get_selection_to_line(), ed.get_selection_to_column());
-    // Godot leaves the caret at the drag endpoint, so a caret on `from`
-    // means the user dragged backward.
-    let backward = (ed.get_caret_line(), ed.get_caret_column()) == from;
+    use crate::controller::sync::SyncPort;
+    let Some(selection) = SyncPort::selection(ed) else {
+        return;
+    };
+    // Godot leaves the caret at the drag endpoint, so a caret before the
+    // origin means the user dragged backward.
+    let backward = selection.caret < selection.origin;
+    let (from, to) = if backward {
+        (selection.caret, selection.origin)
+    } else {
+        (selection.origin, selection.caret)
+    };
     let VisualExtents {
         shape,
         anchor,
         head,
     } = visual_extents(from, to, backward);
 
-    log::debug!("apply_mouse_selection: shape={shape:?} anchor={anchor:?} head={head:?}");
+    log::debug!(
+        "apply_mouse_selection: mode={:?} shape={shape:?} anchor={anchor:?} head={head:?}",
+        selection.mode
+    );
 
     let did_change =
         controller.process_mouse_selection(ed, anchor.0, anchor.1, head.0, head.1, shape);

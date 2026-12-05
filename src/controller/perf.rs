@@ -2,7 +2,8 @@
 //!
 //! Records a four-phase timing breakdown (context build, engine process,
 //! effects dispatch, UI update) per keystroke and computes percentile
-//! statistics over a rolling window.
+//! statistics over a rolling window, with the time `begin_entry` took and
+//! the drift node count.
 
 /// Newtype preventing confusion between microsecond values and other `u64`s.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Default)]
@@ -21,6 +22,8 @@ pub(crate) struct FrameMetrics {
     pub(crate) effects_dispatch_us: Microseconds,
     pub(crate) ui_update_us: Microseconds,
     pub(crate) total_us: Microseconds,
+    /// The catch-up with Godot before the key reached the engine.
+    pub(crate) begin_entry_us: Microseconds,
 }
 
 #[derive(Debug)]
@@ -62,6 +65,20 @@ impl PerfTracker {
         }
     }
 
+    /// The median `begin_entry` time over the window.
+    #[must_use]
+    pub(crate) fn begin_entry_p50(&self) -> Microseconds {
+        let mut times: Vec<Microseconds> = self.frames[..self.count]
+            .iter()
+            .map(|f| f.begin_entry_us)
+            .collect();
+        if times.is_empty() {
+            return Microseconds(0);
+        }
+        times.sort_unstable();
+        times[(times.len() - 1) / 2]
+    }
+
     #[must_use]
     pub(crate) fn percentiles(&self) -> (Microseconds, Microseconds, Microseconds, Microseconds) {
         if self.count == 0 {
@@ -92,12 +109,21 @@ impl PerfTracker {
         self.cursor = 0;
     }
 
+    /// `drift_nodes` is the attached editor's count (`HostSync`).
     #[must_use]
-    pub(crate) fn format_report(&self) -> String {
+    pub(crate) fn format_report(&self, drift_nodes: u64) -> String {
         let (p50, p95, p99, max) = self.percentiles();
         format!(
-            ":perf ({} frames)\n  p50: {}\n  p95: {}\n  p99: {}\n  max: {}\n  budget: {}",
-            self.count, p50, p95, p99, max, self.budget_us
+            ":perf ({} frames)\n  p50: {}\n  p95: {}\n  p99: {}\n  max: {}\n  budget: {}\n  \
+             begin_entry p50: {}\n  drift nodes: {}",
+            self.count,
+            p50,
+            p95,
+            p99,
+            max,
+            self.budget_us,
+            self.begin_entry_p50(),
+            drift_nodes
         )
     }
 }
@@ -171,9 +197,24 @@ mod tests {
             total_us: us(500),
             ..Default::default()
         });
-        let report = tracker.format_report();
+        let report = tracker.format_report(0);
         assert!(report.contains(":perf"));
         assert!(report.contains("500us"));
+    }
+
+    #[test]
+    fn format_report_shows_the_begin_entry_median_and_drift() {
+        let mut tracker = PerfTracker::new(100, us(2000));
+        for t in [9, 30, 12] {
+            tracker.record(FrameMetrics {
+                total_us: us(500),
+                begin_entry_us: us(t),
+                ..Default::default()
+            });
+        }
+        let report = tracker.format_report(2);
+        assert!(report.contains("\n  begin_entry p50: 12us"), "{report}");
+        assert!(report.contains("\n  drift nodes: 2"), "{report}");
     }
 
     #[test]

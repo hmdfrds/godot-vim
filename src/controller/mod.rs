@@ -21,9 +21,12 @@ pub(crate) mod perf;
 mod pipeline_outcome;
 mod process;
 pub(crate) mod reconcile;
+pub(crate) mod sync;
 pub(crate) mod vimdebug;
 
 pub(crate) use pipeline_outcome::PipelineOutcome;
+#[cfg(test)]
+pub(crate) use process::drain_timeout;
 
 use std::collections::HashSet;
 
@@ -323,6 +326,9 @@ impl VimController {
         };
         let mut host = GodotHost::new(editor);
         host.set_state(state);
+        // The engine's restored history ends at the text agreed at the last
+        // detach; `pull_on_attach` then records what Godot changed since.
+        host.restore_parked_text();
         host.set_security_policy(self.ctx.security_policy);
         host.set_highlight_yank_duration_ms(self.ctx.highlight_yank_duration_ms);
         host.set_code_complete_enabled(self.ctx.code_complete_enabled);
@@ -349,6 +355,7 @@ impl VimController {
         let host = match old_phase {
             ControllerPhase::Attached { session } => {
                 let (engine, mut host) = session.into_parts();
+                host.park_agreed_text();
                 let state = host.take_state();
                 self.phase = ControllerPhase::Detached { engine, state };
                 Some(host)
@@ -946,40 +953,26 @@ impl VimController {
         }
         const MAX_ESC: usize = 5;
 
-        // Pre-process setup for session.process_key().
-        if let ControllerPhase::Attached { ref mut session } = self.phase {
-            let engine_mode = session.engine().mode();
-            let auto_pairs_active = session.engine().options().auto_pairs().is_some();
-            let scrolloff =
-                crate::bridge::codec::usize_to_i32(session.engine().options().scrolloff());
-            session.host_mut().refresh_from_editor();
-            session
-                .host_mut()
-                .set_auto_brace_eligible(engine_mode.is_insert());
-            session
-                .host_mut()
-                .set_engine_auto_pairs_active(auto_pairs_active);
-            session.host_mut().set_scrolloff(scrolloff);
-            session.host_mut().set_current_mode(engine_mode);
-        }
+        let ControllerPhase::Attached { ref mut session } = self.phase else {
+            return true;
+        };
+        let mut entry = sync::begin_entry(session, sync::Reason::Escape);
 
         for i in 0..MAX_ESC {
-            if self.engine().mode().is_normal() {
+            if entry.engine().mode().is_normal() {
                 break;
             }
             log::debug!(
                 "exit_mode_via_pipeline: pass {}, mode={}",
                 i + 1,
-                self.engine().mode()
+                entry.engine().mode()
             );
-            if let ControllerPhase::Attached { ref mut session } = self.phase {
-                let _ = session.process_key(KeyEvent::escape());
-            }
+            let _ = entry.process_key(KeyEvent::escape());
         }
-        if !self.engine().mode().is_normal() {
+        if !entry.engine().mode().is_normal() {
             log::error!(
                 "exit_mode_via_pipeline: still in {} after {} Escapes",
-                self.engine().mode(),
+                entry.engine().mode(),
                 MAX_ESC
             );
         }
@@ -987,10 +980,8 @@ impl VimController {
         // Sync multi-cursor positions and ensure undo balance after
         // pipeline-driven mode exit. Without this, multi-cursor Godot
         // carets can be stale and orphaned undo groups can leak.
-        if let ControllerPhase::Attached { ref mut session } = self.phase {
-            process::finish_engine_pass(session, None);
-            process::finish_undo_entry(session);
-        }
+        process::finish_engine_pass(&mut entry, None);
+        process::finish_undo_entry(&mut entry);
 
         true
     }
@@ -1187,9 +1178,9 @@ impl VimController {
     /// Reconcile a `text_set` signal: `CodeEdit.set_text()` replaced the
     /// buffer wholesale (file reload, VCS revert).
     ///
-    /// Semantics differ from `reconcile_external_edit`:
-    /// - Godot destroys its own undo stack on `set_text()`.
-    /// - The caret is reset to (0,0) by Godot.
+    /// While Godot keeps its history, the reload is pulled as one undoable
+    /// edit. Once Godot has cleared its history:
+    /// - The caret is reset to (0,0) by Godot (`TextEdit::set_text`).
     /// - We fence (reset) the engine undo tree and clear the UndoStore,
     ///   since old undo entries reference pre-reload text.
     /// - Positions (marks, jumplist) are remapped through the diff so they
@@ -1202,6 +1193,12 @@ impl VimController {
             ControllerPhase::Attached { session } => session,
             ControllerPhase::Detached { .. } => return false,
         };
+
+        // With Godot's history kept, `set_text` is one undoable operation:
+        // the reload is an external edit like any other.
+        if editor.has_undo() || editor.has_redo() {
+            return sync::pull_text_set(session).edit.is_some();
+        }
 
         let new_text = editor.get_text().to_string();
         let old_text = session.host().text();
@@ -1313,123 +1310,41 @@ impl VimController {
         true
     }
 
-    /// Detect and reconcile an external text change (e.g. Find-and-Replace,
-    /// external formatter, Godot refactoring) by diffing the host's cached
-    /// text against the live editor text.
-    ///
-    /// Returns `true` if a change was detected and reconciled.
-    /// No-ops when detached (no session).
-    pub(crate) fn reconcile_external_edit(&mut self, editor: &Gd<CodeEdit>) -> bool {
-        let session = match &mut self.phase {
-            ControllerPhase::Attached { session } => session,
-            ControllerPhase::Detached { .. } => return false,
-        };
-
-        let new_text = editor.get_text().to_string();
-        let old_text = session.host().text();
-
-        if old_text == new_text {
+    /// Catch up with an edit Godot reported through `text_changed` (Find
+    /// and Replace, refactoring, a click on a completion row). Returns
+    /// `true` if there was one to record. No-ops when detached.
+    pub(crate) fn pull_signal(&mut self) -> bool {
+        let ControllerPhase::Attached { ref mut session } = self.phase else {
             return false;
-        }
-
-        // Compute cursor byte offset in the new text.
-        // When multi-cursor is active, use usize::MAX so decompose_multi_site_diff
-        // doesn't clamp the common-prefix at a single caret position — the diff
-        // envelope must cover all replacement sites.
-        let new_index = crate::bridge::codec::LineIndex::new(&new_text);
-        let cursor_byte = if session.engine().state().multi_cursor().is_active() {
-            usize::MAX
-        } else {
-            new_index.line_col_to_byte(
-                &new_text,
-                editor.get_caret_line(),
-                editor.get_caret_column(),
-            )
         };
+        sync::pull(session, sync::Reason::Signal).edit.is_some()
+    }
 
-        // Clone old text before mutably borrowing the session for the engine.
-        let old_text_owned = old_text.to_owned();
+    /// Record what Godot changed in this buffer while it was not attached
+    /// (Save All formatting, final newlines, Find in Files, reloads) as one
+    /// undo node.
+    pub(crate) fn pull_on_attach(&mut self) {
+        let ControllerPhase::Attached { ref mut session } = self.phase else {
+            return;
+        };
+        sync::pull(session, sync::Reason::Attach);
+        process::finish_undo_entry(session);
+    }
 
-        reconcile::reconcile_external_text_change(
-            session.engine_mut(),
-            &old_text_owned,
-            &new_text,
-            cursor_byte,
-            vim_core::execution::ExternalEditKind::HostNotified,
-        );
-
-        // Refresh text_cache BEFORE syncing undo nodes — record_internal_undo_node
-        // reads text_cache for the post-edit text (T1). Without this, text_cache
-        // still holds the pre-edit text, producing an identity changeset.
-        session.host_mut().invalidate_cache();
-        sync_undo_nodes_after_external_edit(session, &old_text_owned);
-
-        // H1: Clear secondary cursors on external edit. External text changes
-        // (Find-Replace, formatter, etc.) invalidate secondary cursor positions
-        // because reconciliation only syncs the primary cursor, so an external
-        // edit collapses multi-cursor.
-        if session.engine().state().multi_cursor().is_active() {
-            use vim_core::state::MultiCursorCommand;
-            let ctx = vim_core::execution::MultiCursorContext {
-                text: &new_text,
-                search_pattern: None,
-                line_count: 0,
-            };
-            let _ = session
-                .engine_mut()
-                .execute_multi_cursor(&MultiCursorCommand::ClearSecondary, &ctx);
-            editor.clone().remove_secondary_carets();
-        }
-
-        true
+    /// A key went to Godot untouched (passthrough, IME commit); the edit it
+    /// makes is pulled as Godot typing, or as a completion if the popup was
+    /// open.
+    pub(crate) fn note_host_key(&mut self, popup_open: bool) {
+        let ControllerPhase::Attached { ref mut session } = self.phase else {
+            return;
+        };
+        let mode = session.engine().mode();
+        let insert_like = mode.is_insert() || mode.is_replace();
+        sync::note_host_key(session, insert_like, popup_open);
     }
 }
 
-/// Sync internal undo nodes created by engine operations that bypass the
-/// effect pipeline (force-committed groups, external-edit nodes). Must be
-/// called after any reconciliation that invokes apply_external_edit.
-pub(crate) fn sync_undo_nodes_after_external_edit(
-    session: &mut vim_core::execution::VimSession<GodotHost>,
-    pre_edit_text: &str,
-) {
-    use vim_core::effects::Effect;
-    let fc_node = session.engine_mut().take_last_force_committed_node();
-    let ext_node = session.engine_mut().take_last_external_edit_node();
-    if let Some(fc_id) = fc_node {
-        let editor_id = session.host().editor().instance_id();
-        let has_pending = session
-            .host()
-            .state()
-            .buffer_ref(editor_id)
-            .is_some_and(|b| b.undo_store().has_pending());
-        if has_pending {
-            session.host_mut().apply_effects(&[Effect::EndUndoGroup {
-                node_id: Some(fc_id),
-            }]);
-        }
-    }
-    if let Some(ext_id) = ext_node {
-        session
-            .host_mut()
-            .record_internal_undo_node(ext_id, pre_edit_text);
-    }
-    if fc_node.is_some() && session.engine().mode().is_insert() {
-        session.host_mut().apply_effects(&[Effect::BeginUndoGroup {
-            cursor_strategy: vim_core::primitives::UndoCursorStrategy::FirstEdit,
-        }]);
-    }
-
-    #[cfg(debug_assertions)]
-    {
-        if let Some(shadow_text) = session.engine().shadow_text() {
-            let host_text = session.host().text();
-            debug_assert_eq!(
-                shadow_text, host_text,
-                "shadow document out of sync after undo node sync"
-            );
-        }
-    }
-}
+pub(crate) use sync::sync_undo_nodes_after_external_edit;
 
 impl VimController {
     // ── Processing entry points ────────────────────────────────────────
@@ -1451,7 +1366,25 @@ impl VimController {
             log::warn!("process_cycle: not attached");
             return PipelineOutcome::Passthrough;
         };
-        process::process_cycle_impl(session, &mut self.ctx, key, editor, plan)
+        let started = std::time::Instant::now();
+        let mut entry = sync::begin_entry(session, sync::Reason::Key);
+        let begin_entry_us =
+            perf::Microseconds(u64::try_from(started.elapsed().as_micros()).unwrap_or(u64::MAX));
+        let outcome = process::process_cycle_impl(
+            &mut entry,
+            &mut self.ctx,
+            key,
+            editor,
+            plan,
+            begin_entry_us,
+        );
+        if matches!(outcome, PipelineOutcome::Passthrough) {
+            use crate::bridge::code_edit_ext::CodeEditExt;
+            let mode = entry.engine().mode();
+            let insert_like = mode.is_insert() || mode.is_replace();
+            sync::note_host_key(&mut entry, insert_like, editor.completion_popup_open());
+        }
+        outcome
     }
 
     /// Force-resolve a pending mapping after timeout, then drain expanded keys.
@@ -1460,7 +1393,8 @@ impl VimController {
             log::warn!("resolve_mapping_timeout: not attached");
             return;
         };
-        process::resolve_mapping_timeout_impl(session, &mut self.ctx, editor);
+        let mut entry = sync::begin_entry(session, sync::Reason::Timeout);
+        process::resolve_mapping_timeout_impl(&mut entry, &mut self.ctx, editor);
     }
 
     /// Process a mouse drag selection detected by `on_caret_changed`.
@@ -1478,18 +1412,19 @@ impl VimController {
             return false; // Not attached — nothing to process
         };
 
-        // Compute byte offsets from line/col using the host's document.
-        let text = editor.get_text().to_string();
-        let li = crate::bridge::codec::LineIndex::new(&text);
-        let anchor_offset = li.line_col_to_byte(&text, anchor_line, anchor_col);
-        let head_offset = li.line_col_to_byte(&text, head_line, head_col);
+        let mut entry = sync::begin_entry(session, sync::Reason::Caret);
 
-        // Sync host state before processing.
-        let current_mode = session.engine().mode();
-        session.host_mut().refresh_from_editor();
-        session.host_mut().set_current_mode(current_mode);
+        // Byte offsets from line/col in the text cache, current after the pull.
+        let (anchor_offset, head_offset) = {
+            let host = entry.host();
+            let (text, li) = (host.text_cache(), host.line_index());
+            (
+                li.line_col_to_byte(text, anchor_line, anchor_col),
+                li.line_col_to_byte(text, head_line, head_col),
+            )
+        };
 
-        let result = session.process_mouse_selection(anchor_offset, head_offset, shape);
+        let result = entry.process_mouse_selection(anchor_offset, head_offset, shape);
 
         // Handle any deferred actions (window nav from mouse selection is unlikely but safe).
         for action in &result.deferred_actions {
@@ -1510,7 +1445,7 @@ impl VimController {
         }
 
         // Ensure undo groups are balanced after mouse selection processing.
-        process::finish_undo_entry(session);
+        process::finish_undo_entry(&mut entry);
 
         result.consumed
     }

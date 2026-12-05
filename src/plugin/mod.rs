@@ -882,10 +882,10 @@ impl GodotVimCore {
     }
 
     /// Signal handler for `text_set`. Fired when `CodeEdit.set_text()` is
-    /// called programmatically (file reload, VCS revert). Differs from
-    /// `text_changed`: Godot destroys its undo stack, resets the caret to
-    /// (0,0), and clears selections. We fence our undo tree, clear the
-    /// UndoStore, remap marks through the diff, and restore the cursor.
+    /// called programmatically (file reload, VCS revert). `set_text` is one
+    /// undoable operation, so the reload is pulled as an edit; only when
+    /// Godot has also cleared its history are our undo tree and UndoStore
+    /// fenced, marks remapped through the diff and the cursor restored.
     #[func]
     fn on_text_set(&mut self) {
         if self.processing_key {
@@ -940,7 +940,7 @@ impl GodotVimCore {
                     return true;
                 }
                 let controller = self.controller.as_mut().unwrap();
-                if controller.reconcile_external_edit(editor) {
+                if controller.pull_signal() {
                     log::debug!("on_text_changed: reconciled external text change");
                     self.caret_reconciler
                         .expect_vim_move(editor.get_caret_line(), editor.get_caret_column());

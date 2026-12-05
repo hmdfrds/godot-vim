@@ -5,13 +5,14 @@
 //! Key flow:
 //! ```text
 //! gui_input -> process_cycle
+//!   +- begin_entry: catch up with Godot (controller::sync)
 //!   +- clear transient messages
 //!   +- vimdebug step-mode intercept
 //!   +- a pending mapping prefix: the mapping's key, or flushed first
 //!   +- completion overlay dispatch (pre-engine)
 //!   +- Godot's own completion keys, for a key no overlay row claimed
 //!   +- passthrough check
-//!   +- pre-processing: refresh_from_editor, set config
+//!   +- pre-processing: import carets, set config
 //!   +- session.process_key(key) -> ProcessResult
 //!   +- finish_engine_pass: carets, then the completion popup
 //!   +- post-processing: deferred actions, pending UI, undo balance
@@ -30,16 +31,18 @@ use crate::bridge::port::TextEditorPort;
 
 use super::completion;
 use super::perf;
+use super::sync::{Entry, SyncHost};
 use super::{ControllerContext, PipelineOutcome};
 use crate::bridge::codec::usize_to_i32;
 use crate::bridge::godot_host::GodotHost;
 
 pub(super) fn process_cycle_impl(
-    session: &mut vim_core::execution::VimSession<GodotHost>,
+    session: &mut Entry<'_, GodotHost>,
     ctx: &mut ControllerContext,
     key: KeyEvent,
     editor: &mut Gd<CodeEdit>,
     plan: crate::actions::resolve::OverlayPlan,
+    begin_entry_us: perf::Microseconds,
 ) -> PipelineOutcome {
     ctx.transient.operations_this_cycle = 0;
 
@@ -132,10 +135,11 @@ pub(super) fn process_cycle_impl(
     let total_start = std::time::Instant::now();
 
     // ── Pre-processing setup ────────────────────────────────────────
+    // `begin_entry` set these too; a flushed mapping prefix may have
+    // changed the mode since.
     let engine_mode = session.engine().mode();
     let auto_pairs_active = session.engine().options().auto_pairs().is_some();
     let scrolloff = usize_to_i32(session.engine().options().scrolloff());
-    session.host_mut().refresh_from_editor();
 
     // ── Gap 2: Import mouse-added Ctrl+Click carets before process_key ──
     import_godot_carets_into_engine(session);
@@ -224,6 +228,7 @@ pub(super) fn process_cycle_impl(
         effects_dispatch_us: perf::Microseconds(0),
         ui_update_us: perf::Microseconds(0),
         total_us: perf::Microseconds(u64::try_from(total_elapsed.as_micros()).unwrap_or(u64::MAX)),
+        begin_entry_us,
     });
 
     // ── Per-keystroke DEBUG summary ──────────────────────────────────
@@ -296,7 +301,7 @@ fn handle_host_pending_ui_action(
             );
         }
         PendingUiAction::PerfReport => {
-            let msg = ctx.perf.format_report();
+            let msg = ctx.perf.format_report(session.host().drift_nodes());
             crate::effects::messages::handle_show_message(
                 session.host_mut().state_mut().globals_mut(),
                 &msg,
@@ -344,37 +349,22 @@ fn handle_vimdebug_command(
 }
 
 /// Force-resolve a pending mapping after timeout, then drain expanded keys.
+/// Runs inside an open entry: the timer's, detach's, or mid-pass for a popup
+/// key with a pending Insert prefix.
 pub(super) fn resolve_mapping_timeout_impl(
-    session: &mut vim_core::execution::VimSession<GodotHost>,
+    session: &mut Entry<'_, GodotHost>,
     ctx: &mut ControllerContext,
     editor: &mut Gd<CodeEdit>,
 ) {
     log::debug!("resolve_mapping_timeout: resolving pending mapping");
     ctx.transient.operations_this_cycle = 0;
 
-    let engine_mode = session.engine().mode();
-    let auto_pairs_active = session.engine().options().auto_pairs().is_some();
-    let scrolloff = usize_to_i32(session.engine().options().scrolloff());
-    session.host_mut().refresh_from_editor();
-
     // Gap 2: Import mouse-added carets before processing.
     import_godot_carets_into_engine(session);
 
-    session
-        .host_mut()
-        .set_auto_brace_eligible(engine_mode.is_insert());
-    session
-        .host_mut()
-        .set_engine_auto_pairs_active(auto_pairs_active);
-    session.host_mut().set_scrolloff(scrolloff);
-    session.host_mut().set_current_mode(engine_mode);
-
-    session.engine_mut().resolve_timeout();
-    // drain_and_process_one calls build_context -> process -> deliver_effects
-    // for each pending key, so effects are applied by GodotHost.
-    while session.drain_and_process_one() {
-        ctx.transient.operations_this_cycle = ctx.transient.operations_this_cycle.saturating_add(1);
-    }
+    let drained = drain_timeout(session);
+    ctx.transient.operations_this_cycle =
+        ctx.transient.operations_this_cycle.saturating_add(drained);
 
     finish_engine_pass(session, None);
 
@@ -385,6 +375,18 @@ pub(super) fn resolve_mapping_timeout_impl(
     }
 
     finish_undo_entry(session);
+}
+
+/// The engine side of a mapping timeout: resolve, then drain the expanded
+/// keys, each through `build_context -> process -> deliver_effects`. Returns
+/// how many keys ran.
+pub(crate) fn drain_timeout<H: SyncHost>(session: &mut Entry<'_, H>) -> u32 {
+    session.engine_mut().resolve_timeout();
+    let mut drained = 0u32;
+    while session.drain_and_process_one() {
+        drained = drained.saturating_add(1);
+    }
+    drained
 }
 
 // ── Key passthrough ──────────────────────────────────────────────

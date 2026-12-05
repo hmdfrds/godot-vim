@@ -52,6 +52,9 @@ pub(crate) struct BufferState {
     /// list hides a file its filter does not match, so a later attach may
     /// read no path; detection then falls back to this one.
     file_path: Option<String>,
+
+    /// The agreed text, the highest version seen and the pokes `pull` reads.
+    sync: super::sync::SyncRecord,
 }
 
 impl Default for BufferState {
@@ -64,6 +67,7 @@ impl Default for BufferState {
             saved_selections: None,
             ftplugin: None,
             file_path: None,
+            sync: super::sync::SyncRecord::default(),
         }
     }
 }
@@ -105,6 +109,10 @@ impl BufferState {
     /// The engine state saved when this buffer was left, if any.
     pub(crate) fn engine_state_mut(&mut self) -> Option<&mut BufferLocalState> {
         self.engine_state.as_mut()
+    }
+
+    pub(crate) fn sync_mut(&mut self) -> &mut super::sync::SyncRecord {
+        &mut self.sync
     }
 
     pub(crate) fn undo_store(&self) -> &UndoStore {

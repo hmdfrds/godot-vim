@@ -236,6 +236,7 @@ fn undo_takes_a_reported_completion_with_its_insert_session() {
         h.feed("<C-r>");
         assert_eq!(h.line(1), "\tprint(x)", "{route:?}");
         assert_eq!(h.orphaned_undo_groups(), 0, "{route:?}");
+        assert_eq!(h.drift_nodes(), 0, "{route:?}");
     }
 }
 

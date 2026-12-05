@@ -13,6 +13,7 @@
 pub(crate) mod buffer;
 pub(crate) mod globals;
 mod shell;
+pub(crate) mod sync;
 pub(crate) mod undo_format;
 pub(crate) mod undo_store;
 
