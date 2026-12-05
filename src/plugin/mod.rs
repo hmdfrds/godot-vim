@@ -201,9 +201,9 @@ impl INode for GodotVimCore {
     /// Godot copies its indent settings into each CodeEdit on
     /// `NOTIFICATION_EDITOR_SETTINGS_CHANGED`, which `notify_changes`
     /// propagates from the editor root about 1.5 s after `settings_changed`,
-    /// when the Editor Settings dialog saves. That is when the CodeEdit's
-    /// indent can move, so that is when the engine follows it. Deferred,
-    /// because the propagation may reach this node before the script editor.
+    /// when the Editor Settings dialog saves. The view metrics are measured
+    /// again then. Deferred, because the propagation may reach this node
+    /// before the script editor.
     fn on_notification(&mut self, what: NodeNotification) {
         if i32::from(what) == i32::from(EditorSettingsNotification::EDITOR_SETTINGS_CHANGED) {
             self.base_mut()
@@ -1112,21 +1112,6 @@ impl GodotVimCore {
                 }
                 self.refresh_filetype_setup();
 
-                // Re-sync indent from the attached CodeEdit, but only when
-                // its values moved: this signal fires for every EditorSettings
-                // write, and an unconditional sync reverted a user's `:set ts`
-                // on any unrelated click. Godot's own indent settings reach
-                // the CodeEdit later (see on_notification), so this catches
-                // only a CodeEdit changed some other way, such as the script
-                // editor's Convert Indent commands.
-                if let Some(ref editor) = self.attached_editor {
-                    if editor.is_instance_valid() {
-                        if let Some(controller) = &mut self.controller {
-                            attach::resync_indent_from_editor(editor, controller);
-                        }
-                    }
-                }
-
                 let mode = self
                     .controller
                     .as_ref()
@@ -1158,11 +1143,9 @@ impl GodotVimCore {
     }
 
     /// Deferred from `NOTIFICATION_EDITOR_SETTINGS_CHANGED`, once every
-    /// CodeEdit has applied Godot's indent settings. Writes the engine only
-    /// when the attached CodeEdit's indent moved, so a user's `:set ts`, `sw`
-    /// or `et` survives a notification about anything else, and a change to
-    /// Godot's indent settings reaches the engine when it happens rather than
-    /// at some later, unrelated settings event.
+    /// CodeEdit has applied Godot's settings: the view is measured again.
+    /// Godot's indent reaches the engine at the next entry
+    /// (`controller::sync::begin_entry`).
     #[func]
     fn on_editor_settings_notified(&mut self) {
         if !self.enabled || self.controller.is_none() {
@@ -1174,7 +1157,6 @@ impl GodotVimCore {
                 if let Some(ref editor) = self.attached_editor {
                     if editor.is_instance_valid() {
                         if let Some(controller) = &mut self.controller {
-                            attach::resync_indent_from_editor(editor, controller);
                             controller.invalidate_view_metrics();
                         }
                     }

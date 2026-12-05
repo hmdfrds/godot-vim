@@ -18,9 +18,12 @@ use vim_core::execution::{ExternalEditKind, MultiCursorContext, VimHost, VimSess
 use vim_core::primitives::{Mode, NodeId, UndoCursorStrategy};
 use vim_core::state::MultiCursorCommand;
 
+use super::indent::{self, Indent};
+use crate::bridge::code_edit_ext::CodeEditExt;
 use crate::bridge::codec::{self, LineIndex};
 use crate::bridge::godot_host::GodotHost;
 use crate::state::sync::{HostNote, HostSync, SyncRecord};
+use crate::state::ShellState;
 
 /// Godot's `TextEdit::SelectionMode`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -58,6 +61,8 @@ pub(crate) trait SyncPort {
     fn set_caret(&mut self, caret: (i32, i32));
     /// The left mouse button is down now, wherever its press went.
     fn left_button_held(&self) -> bool;
+    /// Godot's indent for this editor.
+    fn indent(&self) -> Indent;
 }
 
 /// The host side of the agreement: `GodotHost`, and `MockHost` under test.
@@ -82,6 +87,7 @@ pub(crate) trait SyncHost: VimHost + Document {
     fn refresh_view(&mut self);
     /// What the end of the pass compares against (completion follow).
     fn snapshot_pass_start(&mut self);
+    fn shell_state(&mut self) -> &mut ShellState;
 }
 
 /// Why an entry or a pull runs.
@@ -170,7 +176,9 @@ impl<H: SyncHost> Drop for Entry<'_, H> {
         if self.nested {
             return;
         }
-        end_compare(self.session);
+        if !std::thread::panicking() {
+            end_compare(self.session);
+        }
         self.session.host_mut().host_sync().entry_open = false;
     }
 }
@@ -208,6 +216,9 @@ pub(crate) fn begin_entry<H: SyncHost>(
             );
         }
     }
+    let host = entry.host_mut();
+    let version = host.port().version();
+    host.host_sync().pass_version = version;
     let mode = entry.engine().mode();
     let auto_pairs_active = entry.engine().options().auto_pairs().is_some();
     let scrolloff = codec::usize_to_i32(entry.engine().options().scrolloff());
@@ -228,11 +239,31 @@ pub(crate) fn begin_entry<H: SyncHost>(
     entry
 }
 
-/// The indent compare at the start of an entry.
-fn begin_compare<H: SyncHost>(_session: &mut VimSession<H>) {}
+/// The engine takes Godot's indent, silently: Godot moved it, or a config
+/// sourced between entries did.
+fn begin_compare<H: SyncHost>(session: &mut VimSession<H>) {
+    let live = session.host().port().indent();
+    let (engine, host) = session.engine_and_host_mut();
+    let followed = indent::follow(engine, host.shell_state(), live);
+    if followed != indent::Followed::Same {
+        log::debug!("begin_entry: indent {live:?} ({followed:?} moved)");
+    }
+}
 
-/// The indent compare at the end of an entry.
-fn end_compare<H: SyncHost>(_session: &mut VimSession<H>) {}
+/// A command of this entry changed the indent: Godot's goes back, with one
+/// message on this entry's key.
+fn end_compare<H: SyncHost>(session: &mut VimSession<H>) {
+    let live = session.host().port().indent();
+    let (engine, host) = session.engine_and_host_mut();
+    let Some(names) = indent::refuse(engine, host.shell_state(), live) else {
+        return;
+    };
+    let edited = host.port().version() != host.host_sync().pass_version;
+    log::debug!("end of entry: {names:?} restored to {live:?}, edited={edited}");
+    host.shell_state()
+        .globals_mut()
+        .set_error(indent::refusal_message(&names, edited));
+}
 
 /// Godot's save point moved: Ctrl+S, autosave and Save All move only the
 /// saved version (`text_edit.cpp` `tag_saved_version`).
@@ -574,6 +605,14 @@ impl SyncPort for Gd<CodeEdit> {
     fn left_button_held(&self) -> bool {
         godot::classes::Input::singleton().is_mouse_button_pressed(godot::global::MouseButton::LEFT)
     }
+
+    fn indent(&self) -> Indent {
+        Indent {
+            expandtab: self.is_indent_using_spaces(),
+            shiftwidth: self.safe_indent_size(),
+            tabstop: self.safe_tab_size(),
+        }
+    }
 }
 
 impl SyncHost for GodotHost {
@@ -632,5 +671,9 @@ impl SyncHost for GodotHost {
 
     fn snapshot_pass_start(&mut self) {
         self.take_pass_start();
+    }
+
+    fn shell_state(&mut self) -> &mut ShellState {
+        self.state_mut()
     }
 }

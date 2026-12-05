@@ -9,6 +9,7 @@ use vim_core::primitives::CursorStyle;
 
 use super::buffer::BufferState;
 use super::globals::GlobalState;
+use crate::controller::indent::Indent;
 use crate::types::{HighlightYank, MatchRange};
 
 /// Top-level shell state. Keyed by Godot `InstanceId` rather than an abstract
@@ -25,6 +26,8 @@ pub(crate) struct ShellState {
     highlight_yank: Option<HighlightYank>,
     /// Current cursor style from the engine's `SetCursorStyle` effect.
     cursor_style: CursorStyle,
+    /// Godot's indent as last written into the engine.
+    synced_indent: Option<Indent>,
 }
 
 impl Default for ShellState {
@@ -38,6 +41,7 @@ impl Default for ShellState {
                 shape: vim_core::primitives::CursorShape::Block,
                 blink: false,
             },
+            synced_indent: None,
         }
     }
 }
@@ -90,6 +94,14 @@ impl ShellState {
 
     pub(crate) fn globals_mut(&mut self) -> &mut GlobalState {
         &mut self.globals
+    }
+
+    pub(crate) fn synced_indent(&self) -> Option<Indent> {
+        self.synced_indent
+    }
+
+    pub(crate) fn set_synced_indent(&mut self, indent: Option<Indent>) {
+        self.synced_indent = indent;
     }
 
     // ── Substitute preview ─────────────────────────────────────────────

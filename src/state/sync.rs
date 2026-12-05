@@ -114,4 +114,6 @@ pub(crate) struct HostSync {
     /// Pulls run, for tests and logs.
     pub(crate) pulls: u64,
     pub(crate) gesture: PointerGesture,
+    /// Godot's version when the open entry's pull ended.
+    pub(crate) pass_version: u32,
 }

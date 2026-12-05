@@ -319,6 +319,10 @@ impl SyncPort for MockTextEdit {
     fn left_button_held(&self) -> bool {
         self.left_button_held
     }
+
+    fn indent(&self) -> crate::controller::indent::Indent {
+        self.indent
+    }
 }
 
 impl SyncHost for MockHost {
@@ -381,6 +385,10 @@ impl SyncHost for MockHost {
     }
 
     fn snapshot_pass_start(&mut self) {}
+
+    fn shell_state(&mut self) -> &mut ShellState {
+        &mut self.state
+    }
 }
 
 /// One attached editor: keys go through the same steps as a key that reaches
@@ -502,6 +510,32 @@ impl Harness {
     /// `VimController::note_host_key`.
     pub(crate) fn note_host_key(&mut self, insert_like: bool, popup_open: bool) {
         sync::note_host_key(&mut self.session, insert_like, popup_open);
+    }
+
+    /// The mapping timer fired: `VimController::resolve_mapping_timeout`,
+    /// which leaves the status line as the last key left it.
+    pub(crate) fn timeout(&mut self) {
+        let mut entry = begin_entry(&mut self.session, Reason::Timeout);
+        crate::controller::drain_timeout(&mut entry);
+        drop(entry);
+        self.finish_entry();
+    }
+
+    /// Godot's indent for this editor changed (Editor Settings, or Edit >
+    /// Indentation): the CodeEdit's getters return `indent` from now on.
+    pub(crate) fn set_godot_indent(&mut self, indent: crate::controller::indent::Indent) {
+        self.session.host_mut().editor.indent = indent;
+    }
+
+    /// A config sourced between entries, as `:source` and a Mapping Dialog
+    /// save run it (`VimController::load_config`, no entry open).
+    pub(crate) fn source_between_entries(&mut self, text: &str) {
+        let _ = crate::config::source_text(self.session.engine_mut(), text);
+    }
+
+    /// The engine's effective indent.
+    pub(crate) fn engine_indent(&self) -> crate::controller::indent::Indent {
+        crate::controller::indent::Indent::of_engine(self.session.engine())
     }
 
     /// An entry opened while another is open.

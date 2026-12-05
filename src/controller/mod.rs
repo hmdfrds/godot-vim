@@ -16,6 +16,7 @@
 //! - [`vimdebug`] -- effect inspector (`:vimdebug watch/step`)
 
 pub(crate) mod completion;
+pub(crate) mod indent;
 mod passthrough;
 pub(crate) mod perf;
 mod pipeline_outcome;
@@ -189,10 +190,6 @@ pub(crate) struct ControllerContext {
     /// The snapshot last pushed into the engine's options, so the next push
     /// writes only what changed. `None` makes the next push write everything.
     pub(crate) last_applied: Option<crate::settings::SettingsSnapshot>,
-    /// The CodeEdit indent (expandtab, shiftwidth, tabstop) last written into
-    /// the engine's options, so a settings refresh rewrites them only when
-    /// the CodeEdit's own values moved.
-    pub(crate) synced_indent: Option<(bool, usize, usize)>,
     /// Set while [`VimController::attach_session`] or
     /// [`VimController::detach_session`] has its placeholder engine in
     /// `phase`, and cleared when the swap completes. Still set afterwards
@@ -249,7 +246,6 @@ impl VimController {
                 .unwrap_or(150),
                 code_complete_enabled: true,
                 last_applied: None,
-                synced_indent: None,
                 swap_in_flight: false,
                 filetype: crate::ftplugin::Switches::default(),
             },
@@ -479,7 +475,7 @@ impl VimController {
 
     /// Forget what was pushed into the engine's options, so the next
     /// [`apply_settings`](Self::apply_settings) writes every field and the
-    /// next indent resync writes unconditionally.
+    /// next indent follow writes unconditionally.
     ///
     /// Called wherever the engine's options may no longer hold what was last
     /// pushed: a delta against a stale record would skip fields the engine
@@ -487,7 +483,7 @@ impl VimController {
     /// a user's `:set` makes the next unrelated settings event revert it.
     pub(crate) fn forget_applied_settings(&mut self) {
         self.ctx.last_applied = None;
-        self.ctx.synced_indent = None;
+        self.shell_state_mut().set_synced_indent(None);
     }
 
     // ── Public accessors ─────────────────────────────────────────────
@@ -630,58 +626,17 @@ impl VimController {
     // Narrow, purpose-specific operations that limit the surface area
     // external callers can touch (vs. raw engine_mut()/state_mut()).
 
-    /// Sync indent settings from CodeEdit on attach. CodeEdit is the source
-    /// of truth for tab/space and indent widths — not plugin settings.
-    pub(crate) fn sync_indent(&mut self, expandtab: bool, shiftwidth: usize, tabstop: usize) {
-        let opts = self.engine_mut().options_mut();
-        opts.set_expandtab(expandtab);
-        opts.set_shiftwidth(shiftwidth);
-        opts.set_tabstop(tabstop);
-        self.ctx.synced_indent = Some((expandtab, shiftwidth, tabstop));
-    }
-
-    /// [`sync_indent`](Self::sync_indent), but only when the CodeEdit's
-    /// values differ from the ones last synced. Returns whether it wrote.
-    ///
-    /// For the settings events, which fire for every EditorSettings change:
-    /// rewriting unconditionally there reverted a `:set ts`, `sw` or `et` on
-    /// any unrelated click. Comparing against the CodeEdit, not against
-    /// Godot's indent settings, is deliberate. The CodeEdit is the source of
-    /// truth, and Godot updates it from those settings on
-    /// `NOTIFICATION_EDITOR_SETTINGS_CHANGED`, after `settings_changed`, so
-    /// the plugin resyncs on both.
-    ///
-    /// A value that moved is written the way `:set` writes it, in every
-    /// buffer (see [`set_option_everywhere`](Self::set_option_everywhere)):
-    /// the user changed Godot's indent after any `:set ts` they made, so the
-    /// newer change wins. With nothing synced yet (after
-    /// [`forget_applied_settings`](Self::forget_applied_settings)) it only
-    /// seeds the global values, as on attach.
-    pub(crate) fn sync_indent_if_changed(
-        &mut self,
-        expandtab: bool,
-        shiftwidth: usize,
-        tabstop: usize,
-    ) -> bool {
-        use vim_core::primitives::{OptionId, OptionValue};
-        let Some((old_et, old_sw, old_ts)) = self.ctx.synced_indent else {
-            self.sync_indent(expandtab, shiftwidth, tabstop);
-            return true;
-        };
-        if (old_et, old_sw, old_ts) == (expandtab, shiftwidth, tabstop) {
-            return false;
+    /// Make the engine's `expandtab`, `shiftwidth` and `tabstop` Godot's
+    /// `live` values, in every buffer: Godot owns indentation. Every engine
+    /// entry does this first (`sync::begin_entry`); attach does it too.
+    pub(crate) fn follow_godot_indent(&mut self, live: indent::Indent) -> indent::Followed {
+        match &mut self.phase {
+            ControllerPhase::Attached { session } => {
+                let (engine, host) = session.engine_and_host_mut();
+                indent::follow(engine, host.state_mut(), live)
+            }
+            ControllerPhase::Detached { engine, state } => indent::follow(engine, state, live),
         }
-        if old_et != expandtab {
-            self.set_option_everywhere(OptionId::ExpandTab, &OptionValue::Bool(expandtab));
-        }
-        if old_sw != shiftwidth {
-            self.set_option_everywhere(OptionId::ShiftWidth, &OptionValue::Unsigned(shiftwidth));
-        }
-        if old_ts != tabstop {
-            self.set_option_everywhere(OptionId::TabStop, &OptionValue::Unsigned(tabstop));
-        }
-        self.ctx.synced_indent = Some((expandtab, shiftwidth, tabstop));
-        true
     }
 
     /// Detect the attached buffer's filetype and bring its own options up to
@@ -1517,7 +1472,6 @@ mod tests {
                 highlight_yank_duration_ms: _, // config
                 code_complete_enabled: _,      // config
                 last_applied: _,               // push record
-                synced_indent: _,              // push record
                 swap_in_flight: _,             // swap guard
                 filetype: _,                   // config
             } = ctx;
@@ -1615,23 +1569,56 @@ mod tests {
         assert_eq!(effective_tw(&c), OptionValue::Unsigned(20));
     }
 
+    fn godot_indent(expandtab: bool, shiftwidth: usize, tabstop: usize) -> indent::Indent {
+        indent::Indent {
+            expandtab,
+            shiftwidth,
+            tabstop,
+        }
+    }
+
+    fn engine_indent(c: &VimController) -> indent::Indent {
+        indent::Indent::of_engine(c.engine())
+    }
+
     #[test]
     fn a_changed_code_edit_indent_wins_over_set() {
-        use vim_core::primitives::{OptionId, OptionValue};
         let mut c = VimController::new();
-        c.sync_indent(true, 4, 4);
+        c.follow_godot_indent(godot_indent(true, 4, 4));
         let _ = crate::config::source_text(c.engine_mut(), "set ts=8 sw=8");
-        assert!(c.sync_indent_if_changed(true, 4, 2));
-        let e = c.engine();
         assert_eq!(
-            e.effective_option(OptionId::TabStop),
-            OptionValue::Unsigned(2)
+            c.follow_godot_indent(godot_indent(true, 4, 2)),
+            indent::Followed::Godot
         );
-        assert_eq!(
-            e.effective_option(OptionId::ShiftWidth),
-            OptionValue::Unsigned(8),
-            "only the value that moved is written"
-        );
+        assert_eq!(engine_indent(&c), godot_indent(true, 4, 2));
+    }
+
+    /// `engine.set_option` drops the current buffer's own value too
+    /// (vim-core `public_api.rs` `set_option`), so a local value cannot keep
+    /// an indent Godot does not have.
+    #[test]
+    fn following_godot_clears_local_values_here_and_in_saved_buffers() {
+        use vim_core::primitives::{OptionId, OptionValue};
+        let set_local = |c: &mut VimController, id, value| {
+            let mut overrides = c.engine_mut().take_buffer_overrides();
+            overrides.set(id, value);
+            c.engine_mut().set_buffer_overrides(overrides);
+        };
+        let mut c = VimController::new();
+        c.follow_godot_indent(godot_indent(false, 4, 4));
+        set_local(&mut c, OptionId::ShiftWidth, OptionValue::Unsigned(2));
+        let id = InstanceId::from_i64(7);
+        let saved = c.engine_mut().on_buffer_leave(0);
+        c.shell_state_mut().buffer(id).set_engine_state(saved);
+        c.engine_mut().on_buffer_enter(Default::default());
+        set_local(&mut c, OptionId::TabStop, OptionValue::Unsigned(3));
+        assert_eq!(engine_indent(&c), godot_indent(false, 4, 3));
+
+        c.follow_godot_indent(godot_indent(false, 8, 8));
+        assert_eq!(engine_indent(&c), godot_indent(false, 8, 8), "current");
+        let saved = c.shell_state_mut().buffer(id).take_engine_state();
+        c.engine_mut().on_buffer_enter(saved.unwrap_or_default());
+        assert_eq!(engine_indent(&c), godot_indent(false, 8, 8), "saved");
     }
 
     // ── Filetype setup ────────────────────────────────────────────────
@@ -2101,18 +2088,15 @@ mod tests {
         let mut c = VimController::new();
         let snap = SettingsSnapshot::for_tests(5, 100, 1000);
         c.apply_settings(&snap);
-        c.sync_indent(true, 4, 4);
-        let _ = crate::config::source_text(c.engine_mut(), "set tw=0 ts=8");
+        let _ = crate::config::source_text(c.engine_mut(), "set tw=0");
 
         // What recover_controller_from_panic does with no editor attached.
         assert!(!c.take_replaced_engine());
         c.force_cleanup_without_editor();
         // An unrelated settings event afterwards.
         c.apply_settings(&snap);
-        c.sync_indent_if_changed(true, 4, 4);
 
         assert_eq!(c.engine().options().textwidth(), 0);
-        assert_eq!(c.engine().options().tabstop(), 8);
     }
 
     #[test]
@@ -2137,58 +2121,65 @@ mod tests {
         assert!(!c.take_replaced_engine());
     }
 
+    /// A config sourced between entries (`:source`, a Mapping Dialog save)
+    /// is not a change Godot made, but the engine follows Godot anyway.
     #[test]
-    fn indent_resync_skips_an_unchanged_code_edit() {
+    fn following_restores_a_set_made_between_entries() {
         let mut c = VimController::new();
-        c.sync_indent(true, 4, 4);
+        c.follow_godot_indent(godot_indent(true, 4, 4));
         let _ = crate::config::source_text(c.engine_mut(), "set ts=8 sw=2 noet");
 
-        assert!(!c.sync_indent_if_changed(true, 4, 4));
-        let opts = c.engine().options();
         assert_eq!(
-            (opts.expandtab(), opts.shiftwidth(), opts.tabstop()),
-            (false, 2, 8),
-            "an unrelated settings event reverted :set"
+            c.follow_godot_indent(godot_indent(true, 4, 4)),
+            indent::Followed::Engine
+        );
+        assert_eq!(engine_indent(&c), godot_indent(true, 4, 4));
+        assert_eq!(
+            c.follow_godot_indent(godot_indent(true, 4, 4)),
+            indent::Followed::Same
         );
     }
 
     #[test]
-    fn indent_resync_follows_a_changed_code_edit() {
+    fn following_takes_a_changed_code_edit() {
         let mut c = VimController::new();
-        c.sync_indent(true, 4, 4);
+        c.follow_godot_indent(godot_indent(true, 4, 4));
         let _ = crate::config::source_text(c.engine_mut(), "set ts=8");
 
-        assert!(c.sync_indent_if_changed(false, 2, 2));
-        let opts = c.engine().options();
         assert_eq!(
-            (opts.expandtab(), opts.shiftwidth(), opts.tabstop()),
-            (false, 2, 2)
+            c.follow_godot_indent(godot_indent(false, 2, 2)),
+            indent::Followed::Godot
         );
-    }
-
-    /// The order the plugin relies on: Godot's indent change reaches the
-    /// engine at the notification that updates the CodeEdit, so a later
-    /// `:set sw` is not overwritten by the next unrelated settings event.
-    #[test]
-    fn indent_change_then_user_set_then_unrelated_event() {
-        let mut c = VimController::new();
-        c.sync_indent(true, 4, 4);
-        // NOTIFICATION_EDITOR_SETTINGS_CHANGED: the CodeEdit now reports 2.
-        assert!(c.sync_indent_if_changed(true, 2, 4));
-        let _ = crate::config::source_text(c.engine_mut(), "set sw=8");
-        // settings_changed for an Output filter toggle.
-        assert!(!c.sync_indent_if_changed(true, 2, 4));
-        assert_eq!(c.engine().options().shiftwidth(), 8);
+        assert_eq!(engine_indent(&c), godot_indent(false, 2, 2));
     }
 
     #[test]
-    fn indent_resync_writes_after_forget() {
+    fn following_writes_after_forget() {
         let mut c = VimController::new();
-        c.sync_indent(true, 4, 4);
+        c.follow_godot_indent(godot_indent(true, 4, 4));
         c.forget_applied_settings();
         let _ = crate::config::source_text(c.engine_mut(), "set ts=8");
 
-        assert!(c.sync_indent_if_changed(true, 4, 4));
+        assert_eq!(
+            c.follow_godot_indent(godot_indent(true, 4, 4)),
+            indent::Followed::Godot
+        );
         assert_eq!(c.engine().options().tabstop(), 4);
+    }
+
+    #[test]
+    fn refusal_messages_name_every_option_and_godots_control() {
+        let control = "Editor Settings > Text Editor > Behavior > Indent, or Edit > Indentation";
+        assert_eq!(
+            indent::refusal_message(&["shiftwidth"], false),
+            format!("'shiftwidth' follows Godot: {control}")
+        );
+        assert_eq!(
+            indent::refusal_message(&["expandtab", "shiftwidth", "tabstop"], true),
+            format!(
+                "'expandtab', 'shiftwidth' and 'tabstop' follow Godot: {control}; \
+                 the text was changed before it was restored, u undoes that"
+            )
+        );
     }
 }
