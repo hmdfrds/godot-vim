@@ -389,10 +389,30 @@ fn saved_point_step<H: SyncHost>(
 
 /// A fence leaves only the root: the saved point is the root when Godot
 /// reads clean, otherwise no node holds the saved text.
-pub(crate) fn fence_saved_point<H: SyncHost>(host: &mut H, text: &str) {
+fn fence_saved_point<H: SyncHost>(host: &mut H, text: &str) {
     let port = host.port();
     let clean = port.version() == port.saved_version();
     host.sync_record().saved_point = clean.then(|| SavedPoint::new(0, text));
+}
+
+/// `set_text` with Godot's history cleared after it (`reconcile_text_set`
+/// without history): a reload, never a save. The next pull finds the saved
+/// version already seen. Godot reading clean makes the current node (the
+/// root after a fence) the saved point; a fence while dirty clears it, since
+/// the old tree's sequences are gone.
+pub(crate) fn note_reload_without_history<H: SyncHost>(session: &mut VimSession<H>, fenced: bool) {
+    let seq = session.engine().undo_tree().current_info().sequence();
+    let host = session.host_mut();
+    let port = host.port();
+    let saved = port.saved_version();
+    let text = (port.version() == saved).then(|| port.text());
+    let record = host.sync_record();
+    record.saved_version = Some(saved);
+    match text {
+        Some(text) => record.saved_point = Some(SavedPoint::new(seq, &text)),
+        None if fenced => record.saved_point = None,
+        None => {}
+    }
 }
 
 /// After a Vim undo command moved the tree: back on the last write's node
@@ -469,7 +489,9 @@ fn pull<H: SyncHost>(session: &mut Entry<'_, H>, reason: Reason) -> Pulled {
     } else {
         None
     };
-    let reload = reason == Reason::Reload || edit.is_some_and(|e| e.class == EditClass::Reload);
+    // Godot's own saves keep its history, so a fence is a reload too.
+    let reload =
+        reason == Reason::Reload || edit.is_some_and(|e| e.class == EditClass::Reload || e.fenced);
     let saved = save_point_step(session, save_point, reload);
     saved_point_step(session, saved, reload, reason == Reason::Attach);
     if edit.is_some_and(|e| matches!(e.class, EditClass::GodotUndo | EditClass::GodotRedo)) {

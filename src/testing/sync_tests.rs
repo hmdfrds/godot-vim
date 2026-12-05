@@ -548,3 +548,48 @@ fn godot_undo_onto_the_saved_version_writes_the_resource_only() {
     assert_eq!(h.resource_writes(), ["ne\ntwo"]);
     assert_eq!(h.name_changes(), 0);
 }
+
+/// Opening a resource clears Godot's history after `set_text`
+/// (`set_edited_resource`): a reload, never a save, so `:earlier 1f` has
+/// no write to go back to.
+#[test]
+fn a_reload_that_clears_the_history_is_no_save() {
+    let mut h = Harness::new("one\ntwo");
+    h.feed("x");
+    h.godot_edit(reload_without_history("three\nfour", true));
+    h.text_set_without_history();
+    h.feed("xx");
+    assert_eq!(h.steps_to_save(1), None, "the reload is no save");
+    h.feed("uu");
+    assert_eq!(h.text(), "three\nfour");
+    assert!(!h.modified(), "the reloaded text is the saved point");
+}
+
+#[test]
+fn a_reload_that_clears_the_history_with_the_same_text_is_no_save() {
+    let mut h = Harness::new("one\ntwo");
+    h.feed("x");
+    h.godot_edit(reload_without_history("ne\ntwo", true));
+    h.text_set_without_history();
+    h.feed("x");
+    assert_eq!(h.steps_to_save(1), None, "the reload is no save");
+    h.feed("u");
+    assert!(!h.modified(), "the reloaded text is the saved point");
+}
+
+/// The same reload pulled by a key before its deferred `text_set`.
+#[test]
+fn a_fence_pulled_before_its_text_set_is_no_save() {
+    let mut h = Harness::new("one\ntwo");
+    h.feed("x");
+    h.godot_edit(reload_without_history("three\nfour", true));
+    h.feed("xx");
+    h.text_set_without_history();
+    assert_eq!(h.steps_to_save(1), None, "the fence is no save");
+    h.feed("uu");
+    assert_eq!(h.text(), "three\nfour");
+    assert!(
+        !h.modified(),
+        "the late text_set keeps the fence's saved point"
+    );
+}

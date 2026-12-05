@@ -1069,6 +1069,44 @@ impl Harness {
         self.session.host().name_changes
     }
 
+    /// The deferred `text_set` after Godot's history went with the text
+    /// (`set_text`, `clear_undo_history`, `tag_saved_version` in one frame,
+    /// as `set_edited_resource` does): `VimController::reconcile_text_set`
+    /// without history.
+    pub(crate) fn text_set_without_history(&mut self) {
+        let live = self.session.host().editor.get_text();
+        if live != self.session.host().text_cache {
+            let old = self.session.host().text_cache.clone();
+            let old_cursor = self.session.host().cursor_offset;
+            let engine = self.session.engine_mut();
+            if !engine.mode().is_normal() {
+                engine.emergency_reset();
+            }
+            crate::controller::reconcile::reconcile_external_text_change(
+                engine,
+                &old,
+                &live,
+                old_cursor,
+                ExternalEditKind::HostNotified,
+            );
+            engine.changelist_mut().clear();
+            engine.undo_tree_mut().fence();
+            let _ = engine.take_last_force_committed_node();
+            let _ = engine.take_last_external_edit_node();
+            engine.set_shadow_text(&live);
+            sync::note_reload_without_history(&mut self.session, true);
+            self.session
+                .host_mut()
+                .state
+                .buffer(MockHost::editor_id())
+                .undo_store_mut()
+                .clear();
+            self.session.host_mut().invalidate_cache();
+        } else {
+            sync::note_reload_without_history(&mut self.session, false);
+        }
+    }
+
     /// Godot shows the tab unsaved, as `:q` reads it for E37.
     pub(crate) fn modified(&self) -> bool {
         let editor = &self.session.host().editor;
