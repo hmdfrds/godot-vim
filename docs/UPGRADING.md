@@ -3,6 +3,23 @@
 Notes for people arriving from an older release. Nothing here applies to a
 fresh install.
 
+## From v1.11.0
+
+**`u` back to the saved text clears the modified marker.** After `x :w x
+u` the tab no longer shows `(*)`, and `:q` closes it without E37. The
+same holds for `<C-r>`, `:undo N`, `:earlier` and `:later` when they land
+on the saved text, and the text goes into Godot's Script or Shader too, so
+closing the tab and reopening shows that text. Only the last
+write counts: after `x :w x :w u` the buffer is still modified, and an edit
+that happens to restore the saved text (`ia<BS><Esc>`) stays modified, as
+in Vim.
+
+**A reload is no longer counted as a write.** When Godot (or a plugin)
+replaced a tab's text and dropped its undo history, `:earlier 1f` used to go
+back to that reloaded text as if it had been saved. It now counts only
+real writes, and answers "Already at oldest change" when there are none.
+`u` back to the reloaded text still clears the modified marker.
+
 ## From v1.10.0
 
 **Panel keys are off unless your vimrc turns them on.** With no config,
