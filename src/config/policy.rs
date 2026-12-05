@@ -255,7 +255,7 @@ impl<'a> LoadPolicy<'a> {
         let (path, is_project_level) = match super::source::resolve(request.path, &files.env)? {
             SourceTarget::ActiveConfig => (
                 files.env.active.path.clone(),
-                files.env.active.is_project_level,
+                files.env.active.is_project_level(),
             ),
             SourceTarget::File {
                 path,

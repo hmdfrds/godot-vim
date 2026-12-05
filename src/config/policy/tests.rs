@@ -496,7 +496,7 @@ fn two_words_after_preset_stay_a_panel_line_as_on_1_10() {
 fn a_preset_line_in_a_nested_source_leaves_the_preset_off() {
     let active = ResolvedConfig {
         path: USER.into(),
-        is_project_level: false,
+        origin: crate::config::path::Origin::User,
     };
     let files: HashMap<String, String> = [(
         "user://b.vim".to_owned(),
@@ -615,7 +615,7 @@ fn load_with_files(
 ) -> (VimController, LoadReport) {
     let active = ResolvedConfig {
         path: USER.into(),
-        is_project_level: false,
+        origin: crate::config::path::Origin::User,
     };
     let files: HashMap<String, String> = files
         .iter()

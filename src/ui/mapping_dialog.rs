@@ -17,6 +17,8 @@
 //! │       │   │   ├── HBox: [LineEdit(from) | LineEdit(to) | OptionButton(type) | Button(Add)]
 //! │       │   │   └── HBox: [Button(Delete) | spacer | Button(Reload)]
 //! │       │   └── "Presets" tab
+//! │       │       ├── CheckBox("Panel keys")
+//! │       │       ├── Label (the file it writes and its scope)
 //! │       │       ├── Label (description)
 //! │       │       └── Tree (5 cols: Enabled✓, LHS, RHS, Modes, Category)
 //! │       ├── HSeparator
@@ -26,14 +28,15 @@
 use godot::builtin::PackedInt64Array;
 use godot::classes::tree::SelectMode;
 use godot::classes::{
-    Button, Control, HBoxContainer, HSeparator, IWindow, Label, LineEdit, MarginContainer,
-    OptionButton, SpinBox, TabContainer, Tree, VBoxContainer, Window,
+    Button, CheckBox, Control, HBoxContainer, HSeparator, IWindow, Label, LineEdit,
+    MarginContainer, OptionButton, SpinBox, TabContainer, Tree, VBoxContainer, Window,
 };
 use godot::prelude::*;
 
 use crate::config::mapping_service::{
     row_passes_mode_filter, MappingGroupId, MappingService, PresetId, UserMappingRow,
 };
+use crate::config::path::ResolvedConfig;
 use crate::config::types::ModeSet;
 use crate::config::writer;
 use crate::safety::panic_guard;
@@ -58,6 +61,11 @@ const PCOL_RHS: i32 = 2;
 const PCOL_MODES: i32 = 3;
 const PCOL_CATEGORY: i32 = 4;
 
+const PANEL_KEYS_TIP: &str = "Ctrl+H/J/K/L between docks, and Vim keys such as j and k \
+     inside docks: the line \"panelmap preset\" in the file below.";
+const PANEL_KEYS_LOCKED_TIP: &str = "The file turns panel keys on in a line this dialog \
+     cannot change, such as one joined to another command with |. Edit the file to turn them off.";
+
 // ─── GodotClass ──────────────────────────────────────────────────────────
 
 /// Floating dialog for mapping management.
@@ -80,6 +88,8 @@ pub(crate) struct MappingDialog {
     search_input: Option<Gd<LineEdit>>,
     timeout_spinbox: Option<Gd<SpinBox>>,
     config_path_label: Option<Gd<Label>>,
+    panel_keys_check: Option<Gd<CheckBox>>,
+    scope_label: Option<Gd<Label>>,
 
     /// In-memory representation of `.godot-vimrc`; kept in sync with disk.
     service: Option<MappingService>,
@@ -100,6 +110,8 @@ impl IWindow for MappingDialog {
             search_input: None,
             timeout_spinbox: None,
             config_path_label: None,
+            panel_keys_check: None,
+            scope_label: None,
             service: None,
             config_path: String::new(),
         }
@@ -322,6 +334,20 @@ impl MappingDialog {
     }
 
     #[func]
+    fn on_panel_keys_toggled(&mut self, pressed: bool) {
+        panic_guard(
+            "mapping_dialog::on_panel_keys_toggled",
+            || {
+                if let Some(svc) = &mut self.service {
+                    svc.set_panel_keys(pressed);
+                    self.save_and_reload();
+                }
+            },
+            (),
+        );
+    }
+
+    #[func]
     fn on_close_button_pressed(&mut self) {
         panic_guard(
             "mapping_dialog::on_close_button_pressed",
@@ -513,6 +539,20 @@ impl MappingDialog {
         let mut vbox = VBoxContainer::new_alloc();
         vbox.set_name(&StringName::from("Presets"));
 
+        let mut panel_keys = CheckBox::new_alloc();
+        panel_keys.set_name(&StringName::from("PanelKeys"));
+        panel_keys.set_text(&GString::from("Panel keys"));
+        let callable = self.base().callable("on_panel_keys_toggled");
+        panel_keys.connect("toggled", &callable);
+        vbox.add_child(&panel_keys);
+        self.panel_keys_check = Some(panel_keys);
+
+        let scope = Label::new_alloc();
+        vbox.add_child(&scope);
+        self.scope_label = Some(scope);
+
+        vbox.add_child(&HSeparator::new_alloc());
+
         let mut desc = Label::new_alloc();
         desc.set_text(&GString::from(
             "Toggle recommended mappings. Changes are saved to your config file.",
@@ -589,15 +629,21 @@ impl MappingDialog {
 impl MappingDialog {
     /// Load the config and show the dialog. A missing file is not created
     /// here: the first edit writes it.
-    pub(crate) fn open_with_config(&mut self, config_path: &str) {
-        self.config_path = config_path.to_string();
+    pub(crate) fn open_with_config(&mut self, config: &ResolvedConfig) {
+        self.config_path.clone_from(&config.path);
+        if let Some(label) = &mut self.scope_label {
+            label.set_text(&GString::from(
+                format!("Writes {}", config.scope()).as_str(),
+            ));
+        }
 
-        let svc = MappingService::open(config_path, writer::read_file);
+        let svc = MappingService::open(&config.path, writer::read_file);
 
         self.update_timeout_spinbox(&svc);
         self.service = Some(svc);
         self.refresh_user_tree();
         self.refresh_preset_tree();
+        self.refresh_panel_keys();
         self.update_config_path_label();
 
         self.base_mut().popup_centered();
@@ -633,6 +679,7 @@ impl MappingDialog {
             self.service = Some(svc);
             self.refresh_user_tree();
             self.refresh_preset_tree();
+            self.refresh_panel_keys();
             log::debug!("MappingDialog: reloaded from '{}'", self.config_path);
         }
     }
@@ -657,6 +704,7 @@ impl MappingDialog {
 
         self.refresh_user_tree();
         self.refresh_preset_tree();
+        self.refresh_panel_keys();
         self.base_mut().emit_signal("config_saved", &[]);
 
         log::debug!("MappingDialog: saved config to '{}'", self.config_path);
@@ -675,6 +723,20 @@ impl MappingDialog {
         spinbox.set_block_signals(true);
         spinbox.set_value(ms as f64);
         spinbox.set_block_signals(false);
+    }
+
+    fn refresh_panel_keys(&mut self) {
+        let (Some(check), Some(svc)) = (&mut self.panel_keys_check, &self.service) else {
+            return;
+        };
+        let keys = svc.panel_keys();
+        check.set_pressed_no_signal(keys.on);
+        check.set_disabled(!keys.editable);
+        check.set_tooltip_text(&GString::from(if keys.editable {
+            PANEL_KEYS_TIP
+        } else {
+            PANEL_KEYS_LOCKED_TIP
+        }));
     }
 
     fn update_config_path_label(&mut self) {

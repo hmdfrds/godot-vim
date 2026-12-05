@@ -111,7 +111,7 @@ impl GodotVimCore {
         let active = self.resolve_config_path();
         let project_vimrc = self.project_vimrc();
         let (path, is_project_level, reload) = match target {
-            LoadTarget::Active => (active.path.clone(), active.is_project_level, true),
+            LoadTarget::Active => (active.path.clone(), active.is_project_level(), true),
             LoadTarget::File {
                 path,
                 is_project_level,

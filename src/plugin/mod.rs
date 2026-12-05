@@ -1307,7 +1307,7 @@ impl GodotVimCore {
                 }
 
                 if let Some(mut dialog) = self.mapping_dialog.clone() {
-                    dialog.bind_mut().open_with_config(&resolved.path);
+                    dialog.bind_mut().open_with_config(&resolved);
                     log::debug!("pending_ui_action: opened MappingDialog");
                 }
             }

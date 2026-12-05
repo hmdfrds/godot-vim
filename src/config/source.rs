@@ -244,7 +244,7 @@ mod tests {
     fn user_config() -> ResolvedConfig {
         ResolvedConfig {
             path: "user://.godot-vimrc".into(),
-            is_project_level: false,
+            origin: crate::config::path::Origin::User,
         }
     }
 
@@ -290,7 +290,7 @@ mod tests {
     fn a_project_active_config_is_reloaded_not_added() {
         let active = ResolvedConfig {
             path: "res://.godot-vimrc".into(),
-            is_project_level: true,
+            origin: crate::config::path::Origin::Project,
         };
         for raw in [
             "$MYVIMRC",

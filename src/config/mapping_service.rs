@@ -10,11 +10,12 @@ use std::collections::HashMap;
 use vim_core::grammar::MapModePrefix;
 use vim_core::keymap::MappingKind;
 
+use super::panelmap::{has_live_preset_line, PanelLine};
 use super::parser;
 use super::presets::{PresetDefinition, PRESETS};
 use super::types::{
     mode_prefix_display, mode_prefixes_from_set, mode_set_from_prefix, ConfigDocument, ConfigLine,
-    MappingPayload, ModeSet, ParsedMapping,
+    MappingPayload, ModeSet, PanelPayload, ParsedMapping,
 };
 use super::writer::{self, PRESET_BLOCK_TITLE};
 
@@ -369,6 +370,68 @@ impl MappingService {
     pub fn set_timeoutlen(&mut self, ms: u32) {
         self.doc.set_timeoutlen(ms);
     }
+
+    /// The Panel keys checkbox: on when the file has a live `panelmap
+    /// preset`, judged on the text as the upgrade notice judges it.
+    pub fn panel_keys(&self) -> PanelKeys {
+        let on = has_live_preset_line(&self.to_text());
+        let mut without = Self {
+            doc: self.doc.clone(),
+        };
+        without.remove_preset_lines();
+        PanelKeys {
+            on,
+            // A form the dialog does not parse, such as `set so=5 | panelmap
+            // preset`, keeps the preset on after the dialog's lines go.
+            editable: !has_live_preset_line(&without.to_text()),
+        }
+    }
+
+    /// Add or remove the `panelmap preset` line. Adding turns on a disabled
+    /// one or the template's commented one in place, else appends it.
+    pub fn set_panel_keys(&mut self, on: bool) {
+        if !on {
+            self.remove_preset_lines();
+            return;
+        }
+        if self.panel_keys().on {
+            return;
+        }
+        let lines = &mut self.doc.lines;
+        let disabled = lines.iter().position(
+            |l| matches!(l, ConfigLine::PanelMap(p) if !p.enabled && p.parsed == PanelLine::Preset),
+        );
+        let template = || {
+            lines.iter().position(
+                |l| matches!(l, ConfigLine::Comment(c) if c.trim() == TEMPLATE_PRESET_COMMENT),
+            )
+        };
+        let line = ConfigLine::PanelMap(Box::new(PanelPayload {
+            enabled: true,
+            parsed: PanelLine::Preset,
+        }));
+        match disabled.or_else(template) {
+            Some(index) => lines[index] = line,
+            None => lines.push(line),
+        }
+    }
+
+    fn remove_preset_lines(&mut self) {
+        self.doc.lines.retain(
+            |l| !matches!(l, ConfigLine::PanelMap(p) if p.enabled && p.parsed == PanelLine::Preset),
+        );
+    }
+}
+
+/// The commented line `:mkvimrc`'s template carries.
+const TEMPLATE_PRESET_COMMENT: &str = "\" panelmap preset";
+
+/// What the Panel keys checkbox shows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct PanelKeys {
+    pub on: bool,
+    /// False when unticking could not turn the preset off.
+    pub editable: bool,
 }
 
 // ─── Helpers ─────────────────────────────────────────────────────────────
@@ -615,6 +678,90 @@ nnoremap <Space>w :save<CR>
         let svc = store.open(USER);
         assert_eq!(svc.to_text(), sample_config());
         assert_eq!(svc.timeoutlen(), Some(500));
+    }
+
+    fn tick(store: &Store, path: &str, on: bool) -> String {
+        let mut svc = store.open(path);
+        svc.set_panel_keys(on);
+        store.save(path, &svc);
+        assert_eq!(store.open(path).panel_keys().on, on);
+        store.get(path).unwrap()
+    }
+
+    #[test]
+    fn ticking_panel_keys_on_a_missing_file_writes_the_header_and_the_line_only() {
+        let store = Store::default();
+        assert!(!store.open(USER).panel_keys().on);
+        let text = tick(&store, USER, true);
+        assert_eq!(
+            text,
+            format!("{}panelmap preset\n", writer::generate_header())
+        );
+        assert!(!has_leader_or_timeout(&text), "{text}");
+        assert!(!text.contains(PRESET_BLOCK_TITLE), "{text}");
+        let text = tick(&store, USER, false);
+        assert_eq!(text, writer::generate_header());
+    }
+
+    #[test]
+    fn panel_keys_round_trip_on_an_existing_file_touches_only_the_line() {
+        let store = Store::default();
+        store
+            .0
+            .borrow_mut()
+            .insert(USER.into(), sample_config().into());
+        let on = tick(&store, USER, true);
+        assert_eq!(on, format!("{}panelmap preset\n", sample_config()));
+        // Ticking again adds no second line.
+        assert_eq!(tick(&store, USER, true), on);
+        assert_eq!(tick(&store, USER, false), sample_config());
+    }
+
+    #[test]
+    fn ticking_panel_keys_uses_the_templates_commented_line_in_place() {
+        let template = writer::generate_default_config(PRESETS);
+        let store = Store::default();
+        store.0.borrow_mut().insert(USER.into(), template.clone());
+        let on = tick(&store, USER, true);
+        assert_eq!(
+            on,
+            template.replace("\n\" panelmap preset\n", "\npanelmap preset\n")
+        );
+        let off = tick(&store, USER, false);
+        assert_eq!(off, template.replace("\n\" panelmap preset\n", "\n"));
+    }
+
+    #[test]
+    fn ticking_panel_keys_turns_a_disabled_line_back_on() {
+        let mut svc = MappingService::from_text("\" disabled: panelmap preset\nset so=5\n");
+        assert!(!svc.panel_keys().on);
+        svc.set_panel_keys(true);
+        assert_eq!(svc.to_text(), "panelmap preset\nset so=5\n");
+    }
+
+    #[test]
+    fn a_preset_line_the_dialog_cannot_remove_greys_the_checkbox() {
+        for text in ["set so=5 | panelmap preset\n", ":panelmap preset\n"] {
+            let mut svc = MappingService::from_text(text);
+            assert_eq!(
+                svc.panel_keys(),
+                PanelKeys {
+                    on: true,
+                    editable: false
+                },
+                "{text}"
+            );
+            svc.set_panel_keys(true);
+            assert_eq!(svc.to_text(), text);
+        }
+        let svc = MappingService::from_text("panelmap preset\n");
+        assert_eq!(
+            svc.panel_keys(),
+            PanelKeys {
+                on: true,
+                editable: true
+            }
+        );
     }
 
     #[test]
