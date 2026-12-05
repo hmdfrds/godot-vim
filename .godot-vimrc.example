@@ -1,6 +1,6 @@
-" GodotVim — Quick Start & Reference
+" GodotVim: Quick Start & Reference
 " Copy to your project root as .godot-vimrc (or use :mappings for a GUI).
-" The plugin works with zero config — everything below is opt-in.
+" The plugin works with zero config; everything below is opt-in.
 
 " ══ Godot Commands ════════════════════════════════════════════════════════
 " :save :saveall :savescene          Save file / all / current scene
@@ -15,15 +15,16 @@
 " :actionlist [filter]               Discover all available commands
 " :panelmap [keys]                   List / explain panel key bindings
 "
-" ── Navigation (defaults — rebindable, see Panel Bindings) ────────────────
-" Ctrl-h/j/k/l                       Move focus between panels (spatial)
+" ── Navigation ────────────────────────────────────────────────────────────
 " Ctrl-W w / Ctrl-W W                Cycle focus (from the script editor)
+" gd                                 Go to definition (LSP)
+" K                                  Hover documentation (LSP)
+"    These need "panelmap preset" (see Panel Bindings):
+" Ctrl-h/j/k/l                       Move focus between panels (spatial)
 " h/j/k/l in docks                   Navigate Tree/ItemList items
 " / in docks                         Jump to search box
 " a/d/r/y/R in FileSystem            Create / delete / rename / yank path / refresh
 " J/K/G/y in Debugger                Next / prev / deepest stack frame, yank row
-" gd                                 Go to definition (LSP)
-" K                                  Hover documentation (LSP)
 
 " ══ Configuration ═════════════════════════════════════════════════════════
 " Leader must come before any <Leader> mappings.
@@ -36,6 +37,9 @@ set timeoutlen=1000
 " Run :panelmap to list every live binding and every line that was rejected.
 " Full grammar: docs/REFERENCE.md#panel-key-bindings-panelmap
 "
+" Uncomment to turn on the shipped panel keys (Ctrl-h/j/k/l, dock keys):
+" panelmap preset
+"
 "   panelmap   [<flag> ...] <surface> <keys> <target> [key=value ...]
 "   panelunmap <surface> <keys>
 "
@@ -47,7 +51,7 @@ set timeoutlen=1000
 "            A deeper surface wins: a rule on dock.filesystem beats the same
 "            key on dock, which beats the same key on panel.
 " Targets    a godotvim.* action id, or `native` to hand the key to Godot.
-" Flags      <physical> also match the US-QWERTY key POSITION — drop it and
+" Flags      <physical> also match the US-QWERTY key POSITION; drop it and
 "                       the key dies on Colemak / Dvorak / AZERTY
 "            <void>     consume even when the action declines; on the panel
 "                       chords, dropping it leaks them to Godot at the
@@ -83,11 +87,6 @@ set timeoutlen=1000
 " ── Require dd to delete in the FileSystem dock ───────────────────────────
 " panelunmap dock.filesystem d
 " panelmap <physical> dock.filesystem dd godotvim.fs.delete
-"
-" ── Completion: Tab and Enter accept even an unchosen candidate ───────────
-"    (Ctrl-Y and Ctrl-E ship as defaults; this restores the pre-1.8 accept.)
-" panelmap editor.completion <Tab> godotvim.completion.confirm require_selection=0
-" panelmap editor.completion <CR> godotvim.completion.confirm require_selection=0
 "
 " ── Completion: two-stage Escape ──────────────────────────────────────────
 "    First press closes the popup and stays in Insert; second press leaves.
