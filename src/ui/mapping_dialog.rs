@@ -306,16 +306,12 @@ impl MappingDialog {
                 }
 
                 let metadata = item.get_metadata(0);
-                let Ok(doc_idx) = metadata.try_to::<i64>() else {
+                let Ok(meta) = metadata.try_to::<i64>() else {
                     return;
                 };
-                if doc_idx < 0 {
-                    return;
-                }
-                let doc_idx = doc_idx.max(0) as usize;
 
                 if let Some(svc) = &mut self.service {
-                    let id = PresetId(doc_idx);
+                    let id = PresetId::from_meta(meta);
                     svc.toggle_preset(&id, item.is_checked(PCOL_ENABLED));
                 }
 
@@ -591,24 +587,12 @@ impl MappingDialog {
 // ─── Data operations ─────────────────────────────────────────────────────
 
 impl MappingDialog {
-    /// Load (or create default) the config and show the dialog.
-    ///
-    /// If the config file doesn't exist, a default `.godot-vimrc` is written
-    /// to disk so the user has a starting point to edit.
+    /// Load the config and show the dialog. A missing file is not created
+    /// here: the first edit writes it.
     pub(crate) fn open_with_config(&mut self, config_path: &str) {
         self.config_path = config_path.to_string();
 
-        let svc = match writer::read_file(config_path) {
-            Some(text) => MappingService::from_text(&text),
-            None => {
-                let svc = MappingService::default_config();
-                let text = svc.to_text();
-                if let Err(e) = writer::write_text_to_file(config_path, &text) {
-                    log::warn!("Failed to create default config: {}", e);
-                }
-                svc
-            }
-        };
+        let svc = MappingService::open(config_path, writer::read_file);
 
         self.update_timeout_spinbox(&svc);
         self.service = Some(svc);
@@ -789,7 +773,7 @@ impl MappingDialog {
                 continue;
             };
 
-            item.set_metadata(0, &Variant::from(preset_row.id.0 as i64));
+            item.set_metadata(0, &Variant::from(preset_row.id.to_meta()));
 
             item.set_cell_mode(PCOL_ENABLED, godot::classes::tree_item::TreeCellMode::CHECK);
             item.set_checked(PCOL_ENABLED, preset_row.enabled);
