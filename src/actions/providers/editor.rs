@@ -90,6 +90,7 @@ pub(crate) const PROVIDER: Provider = Provider {
     // the surface forest makes unrepresentable rather than merely discouraged.
     // `editor.insert` is a Barrier and cannot take a rule at all.
     defaults: "",
+    preset: "",
 };
 
 #[cfg(test)]

@@ -247,7 +247,6 @@ const RELAXED: &[(u32, &str)] = &[
     (15, ":echo of a string"),
     (16, ":noh"),
     (17, "the | is in the comment of :set"),
-    (18, "a later version's opt-in, claimed without a word"),
 ];
 
 const NEW_REFUSALS: &[(u32, &str)] = &[

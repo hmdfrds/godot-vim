@@ -76,7 +76,7 @@ pub(crate) static DOCK_FILESYSTEM: SurfaceSpec = SurfaceSpec {
 /// first refusal while `j`/`k` still fall through to the parent. That depth is
 /// the entire replacement for the hardcoded branch at
 /// `src/plugin/input.rs`.
-const DEFAULTS: &str = "\
+const PRESET: &str = "\
 panelmap <physical> dock.filesystem a godotvim.fs.create
 panelmap <physical> dock.filesystem d godotvim.fs.delete
 panelmap <physical> dock.filesystem r godotvim.fs.rename
@@ -89,7 +89,8 @@ pub(crate) const PROVIDER: Provider = Provider {
     surfaces: &[&DOCK_FILESYSTEM],
     // Verbs stayed in `specs::SHIPPED` when P2 extracted them; see `Provider`.
     actions: &[],
-    defaults: DEFAULTS,
+    defaults: "",
+    preset: PRESET,
 };
 
 #[cfg(test)]

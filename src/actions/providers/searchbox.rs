@@ -48,7 +48,7 @@ pub(crate) static SEARCHBOX: SurfaceSpec = SurfaceSpec {
 /// does **not** clear the filter, it leaves the box with the text intact.
 /// Neither takes `<physical>`: a named key never receives a positional probe,
 /// so the flag would be inert.
-const DEFAULTS: &str = "\
+const PRESET: &str = "\
 panelmap <shift> searchbox <CR> godotvim.search.accept
 panelmap <shift> searchbox <Esc> godotvim.search.accept
 ";
@@ -58,7 +58,8 @@ pub(crate) const PROVIDER: Provider = Provider {
     surfaces: &[&SEARCHBOX],
     // Verbs stayed in `specs::SHIPPED` when P2 extracted them; see `Provider`.
     actions: &[],
-    defaults: DEFAULTS,
+    defaults: "",
+    preset: PRESET,
 };
 
 #[cfg(test)]

@@ -46,7 +46,7 @@ pub(crate) static PANEL: SurfaceSpec = SurfaceSpec {
 /// question rather than a denylist: `panel` is `editor.nav`'s parent, so every
 /// line here is validated against vim-core's own parser, and all four must
 /// come back clean.
-const DEFAULTS: &str = "\
+const PRESET: &str = "\
 panelmap <physical> <void> <norepeat> panel <C-h> godotvim.focus.left
 panelmap <physical> <void> <norepeat> panel <C-j> godotvim.focus.down
 panelmap <physical> <void> <norepeat> panel <C-k> godotvim.focus.up
@@ -58,7 +58,8 @@ pub(crate) const PROVIDER: Provider = Provider {
     surfaces: &[&PANEL],
     // Verbs stayed in `specs::SHIPPED` when P2 extracted them; see `Provider`.
     actions: &[],
-    defaults: DEFAULTS,
+    defaults: "",
+    preset: PRESET,
 };
 
 #[cfg(test)]

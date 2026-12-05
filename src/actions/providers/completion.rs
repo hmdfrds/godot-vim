@@ -322,6 +322,7 @@ pub(crate) const PROVIDER: Provider = Provider {
     surfaces: &[&EDITOR_COMPLETION],
     actions: ACTIONS,
     defaults: DEFAULTS,
+    preset: "",
 };
 
 #[cfg(test)]
@@ -566,7 +567,7 @@ mod tests {
         // the newline. Deciding BEFORE the body runs is what makes the
         // precondition safe under a user's `<void>`.
         use crate::actions::resolve::{Resolution, Stop};
-        let index = crate::actions::bind::builtin_index(&crate::actions::specs::registry());
+        let index = crate::actions::bind::index_with_preset(&crate::actions::specs::registry());
         let rows = [
             ("<C-y>", "godotvim.completion.confirm"),
             ("<C-e>", "godotvim.completion.dismiss"),
@@ -781,7 +782,7 @@ mod tests {
     /// The shipped defaults plus `lines`, applied as a user vimrc.
     fn index_with(lines: &str) -> crate::actions::bind::BindingIndex {
         let reg = crate::actions::specs::registry();
-        let mut index = crate::actions::bind::builtin_index(&reg);
+        let mut index = crate::actions::bind::index_with_preset(&reg);
         let mut diagnostics = Vec::new();
         crate::actions::bind::apply_text(
             &mut index,

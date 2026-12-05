@@ -65,6 +65,7 @@ pub(crate) const PROVIDER: Provider = Provider {
     // `try_insert` rejects them. Keys here belong to whatever text input has
     // focus, which is the entire point of the surface.
     defaults: "",
+    preset: "",
 };
 
 #[cfg(test)]

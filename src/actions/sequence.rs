@@ -442,7 +442,7 @@ pub(crate) fn timeoutlen_ms(from_engine: Option<u32>, from_settings: Option<i64>
 mod tests {
     use super::*;
     use crate::actions::action::{Params, RuleTarget};
-    use crate::actions::bind::{builtin_index, Consumption, Repeat, Rule};
+    use crate::actions::bind::{index_with_preset, Consumption, Repeat, Rule};
     use crate::actions::keys::Probes;
     use crate::actions::outcome::Outcome;
     use crate::actions::providers;
@@ -489,7 +489,7 @@ mod tests {
     /// An index carrying the shipped defaults plus `lines`, which are written
     /// in exactly the syntax a user would type into a vimrc.
     fn index_with(lines: &str) -> BindingIndex {
-        let mut index = builtin_index(&registry());
+        let mut index = index_with_preset(&registry());
         let mut diagnostics = Vec::new();
         crate::actions::bind::apply_text(
             &mut index,
@@ -594,7 +594,7 @@ mod tests {
         // THE anti-speculation test. `g` is bound nowhere in the shipped
         // keyset, so pressing it must create no state and must reach Godot —
         // which is what keeps a `Tree`'s incremental type-to-search alive.
-        let index = builtin_index(&registry());
+        let index = index_with_preset(&registry());
         let reg = registry();
         let p = path("dock", TREE);
         let mut pending = Pending::default();
@@ -613,7 +613,7 @@ mod tests {
     fn the_shipped_keyset_reserves_nothing_anywhere() {
         // Zero-config users must never lose type-to-search, and must never
         // meet a pending buffer at all.
-        let index = builtin_index(&registry());
+        let index = index_with_preset(&registry());
         for surface in providers::forest().ids() {
             assert!(
                 !index.reserves_any(surface),
@@ -779,7 +779,7 @@ mod tests {
         // not on the searchbox path, and said so in its own comment: it
         // asserted that an absent rule does not fire, and passed with the seal
         // removed entirely.
-        let mut index = builtin_index(&registry());
+        let mut index = index_with_preset(&registry());
         index.upsert(seq_rule(
             "panel",
             &[ch('g'), ch('g')],
@@ -1067,7 +1067,7 @@ mod tests {
 
     #[test]
     fn timeout_with_nothing_buffered_is_a_no_op() {
-        let index = builtin_index(&registry());
+        let index = index_with_preset(&registry());
         let reg = registry();
         let mut pending = Pending::default();
         assert!(pending.on_timeout(&index, &reg).is_none());
@@ -1129,7 +1129,7 @@ mod tests {
         // Reached by hand rather than through the parser, which rejects a
         // 9-key LHS: what this pins is that the buffer cannot grow without
         // bound at the OS key-repeat rate.
-        let mut index = builtin_index(&registry());
+        let mut index = index_with_preset(&registry());
         let long: Vec<KeyEvent> = (0..MAX_KEY_SEQUENCE_LEN).map(|_| ch('g')).collect();
         index.upsert(Rule {
             surface: "dock",
@@ -1167,7 +1167,7 @@ mod tests {
         // THE `set_allow_search` scope. A path with no multi-key rule anywhere
         // on it must answer `None`, or every user who never bound a sequence
         // loses Godot's incremental type-to-search.
-        let bare = builtin_index(&registry());
+        let bare = index_with_preset(&registry());
         for leaf in ["dock", "dock.filesystem", "searchbox", "unknown", "panel"] {
             assert_eq!(
                 path_reserves(&bare, &path(leaf, Caps::all())),
@@ -1291,7 +1291,7 @@ mod tests {
         // could hold `<C-w>s`, a pending buffer could be open while the script
         // editor has focus and `s` would be destroyed on the way to a bare
         // delete-char.
-        let mut index = builtin_index(&registry());
+        let mut index = index_with_preset(&registry());
         let mut diagnostics = Vec::new();
         crate::actions::bind::apply_text(
             &mut index,

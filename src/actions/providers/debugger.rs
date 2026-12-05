@@ -293,7 +293,7 @@ const ACTIONS: &[&ActionSpec] = &[&FRAME_NEXT, &FRAME_PREV, &FRAME_LAST, &YANK_F
 /// (it is not editor-reachable, so V8 does not apply), but it would reserve `g`
 /// on `dock.debugger` and arm P8's pending-prefix timer for a keyset this small
 /// — cost with no payoff.
-const DEFAULTS: &str = "\
+const PRESET: &str = "\
 panelmap dock.debugger J godotvim.debugger.frame_next
 panelmap dock.debugger K godotvim.debugger.frame_prev
 panelmap dock.debugger G godotvim.debugger.frame_last
@@ -304,7 +304,8 @@ pub(crate) const PROVIDER: Provider = Provider {
     tag: "godotvim.debugger",
     surfaces: &[&DOCK_DEBUGGER],
     actions: ACTIONS,
-    defaults: DEFAULTS,
+    defaults: "",
+    preset: PRESET,
 };
 
 #[cfg(test)]
@@ -626,18 +627,18 @@ mod tests {
     }
 
     #[test]
-    fn the_defaults_name_only_verbs_this_provider_declares() {
+    fn the_preset_names_only_verbs_this_provider_declares() {
         // The anti-drift check that does not need the whole plane built: every
         // action id mentioned in the default text must be one of ours, so a
         // rename that misses the string fails here rather than at load.
-        for line in DEFAULTS.lines().filter(|l| !l.is_empty()) {
+        for line in PRESET.lines().filter(|l| !l.is_empty()) {
             let id = line.rsplit(' ').next().expect("a target");
             assert!(
                 ACTIONS.iter().any(|s| s.id == id),
                 "'{id}' is not declared by this provider"
             );
         }
-        assert_eq!(DEFAULTS.lines().count(), ACTIONS.len());
+        assert_eq!(PRESET.lines().count(), ACTIONS.len());
     }
 
     #[test]

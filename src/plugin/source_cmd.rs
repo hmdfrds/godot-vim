@@ -163,13 +163,18 @@ impl GodotVimCore {
         }
         let panel_lines = policy.panel_lines().to_vec();
         let ignored_panel_lines = policy.ignored_panel_lines();
+        let preset = crate::actions::introspect::PresetStatus {
+            on: policy.preset(),
+            unknown: policy.unknown_presets().to_vec(),
+            source: active.path.clone(),
+        };
         drop(policy);
         log::info!("{caller}: loaded config from '{path}'");
 
         self.refresh_filetype_setup();
         self.rebuild_langmap();
         if reload {
-            self.rebuild_bindings(&panel_lines, &active.path);
+            self.rebuild_bindings(&panel_lines, preset);
         }
         match (tier, text) {
             (None, _) => Loaded::Disabled,

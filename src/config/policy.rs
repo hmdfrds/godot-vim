@@ -86,6 +86,10 @@ pub(crate) struct LoadPolicy<'a> {
     panel_lines: Vec<(u32, String)>,
     ignored_panel_lines: usize,
     indent_sets: Vec<IndentSet>,
+    /// A live `panelmap preset` in the top file.
+    preset: bool,
+    /// `panelmap preset <word>` lines of the top file, with the word.
+    unknown_presets: Vec<(u32, String)>,
 }
 
 impl<'a> LoadPolicy<'a> {
@@ -101,6 +105,8 @@ impl<'a> LoadPolicy<'a> {
             panel_lines: Vec::new(),
             ignored_panel_lines: 0,
             indent_sets: Vec::new(),
+            preset: false,
+            unknown_presets: Vec::new(),
         }
     }
 
@@ -145,6 +151,16 @@ impl<'a> LoadPolicy<'a> {
     /// commands set, in order, with their file and line.
     pub(crate) fn take_indent_sets(&mut self) -> Vec<IndentSet> {
         std::mem::take(&mut self.indent_sets)
+    }
+
+    /// Whether the top file turned the panel preset on.
+    pub(crate) const fn preset(&self) -> bool {
+        self.preset
+    }
+
+    /// The top file's `panelmap preset <word>` lines.
+    pub(crate) fn unknown_presets(&self) -> &[(u32, String)] {
+        &self.unknown_presets
     }
 
     fn decide(&self, command: &ConfigCommand<'_>, tier: Tier) -> Decision {
@@ -271,6 +287,17 @@ impl ConfigHost for LoadPolicy<'_> {
             }
             Decision::Refuse(error) => Verdict::Refuse(error.into()),
             Decision::Ignore => Verdict::Claim,
+            Decision::Preset(name) => {
+                // Same rule as panel lines: only the active config's own
+                // lines count, never a nested or `:source other` file's.
+                if self.collect_panels && command.depth == 1 {
+                    match name {
+                        None => self.preset = true,
+                        Some(name) => self.unknown_presets.push((command.line, name)),
+                    }
+                }
+                Verdict::Claim
+            }
             Decision::Filetype(filetype) => {
                 self.filetype.push(filetype);
                 Verdict::Claim
@@ -303,6 +330,9 @@ enum Decision {
     Refuse(String),
     /// Claimed and dropped without a word.
     Ignore,
+    /// `panelmap preset`, or with one more word, the name of a preset this
+    /// version does not have. Claimed without a word either way.
+    Preset(Option<String>),
     Filetype(FiletypeCommand),
     /// A panel line, as the panel parser reads it.
     Panel(String),
@@ -350,11 +380,14 @@ fn host_line(name: &str, args: &str, tier: Tier) -> Option<Decision> {
     if name != super::panelmap::MAP && name != super::panelmap::UNMAP {
         return None;
     }
-    // The opt-in line of later versions, so a vimrc shared with them loads
-    // here without a word.
+    // Any one word after `preset` is claimed too, so a vimrc naming a later
+    // version's preset loads here without a word.
     let mut words = args.split_whitespace();
-    if name == super::panelmap::MAP && words.next() == Some("preset") && words.nth(1).is_none() {
-        return Some(Decision::Ignore);
+    if name == super::panelmap::MAP && words.next() == Some(super::panelmap::PRESET) {
+        let word = words.next();
+        if words.next().is_none() {
+            return Some(Decision::Preset(word.map(str::to_owned)));
+        }
     }
     let line = format!("{name} {args}");
     if tier == Tier::Sandbox && !panel_line_is_safe(&line) {
@@ -572,7 +605,7 @@ pub(crate) fn is_blocked_option(token: &str) -> bool {
 pub(crate) fn panel_line_is_safe(trimmed: &str) -> bool {
     use crate::config::panelmap::{parse_panel_line, PanelLine, TargetSpec};
     match parse_panel_line(trimmed) {
-        Ok(Some(PanelLine::Unmap { .. })) => true,
+        Ok(Some(PanelLine::Unmap { .. } | PanelLine::Preset)) => true,
         Ok(Some(PanelLine::Map(ref m))) => {
             !matches!(m.target, TargetSpec::Shortcut(_))
                 // An `editor.*` surface is live while the VIM ENGINE owns the

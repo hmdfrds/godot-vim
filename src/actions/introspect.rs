@@ -167,6 +167,51 @@ pub(crate) fn list_report(
     out
 }
 
+/// What the active config said about `panelmap preset` at its last load.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct PresetStatus {
+    pub(crate) on: bool,
+    /// `panelmap preset <word>` lines, with their line numbers: claimed and
+    /// ignored at load without a message, so this is where a user finds them.
+    pub(crate) unknown: Vec<(u32, String)>,
+    /// The active config's path.
+    pub(crate) source: String,
+}
+
+/// The lines `:panelmap` ends with: whether the preset is on, and every
+/// preset line that named an unknown preset.
+pub(crate) fn preset_footer(status: &PresetStatus) -> String {
+    let mut out = if status.on {
+        String::from("panel preset: on\n")
+    } else {
+        format!(
+            "panel preset: off (add \"panelmap preset\" to {})\n",
+            status.source
+        )
+    };
+    for (line, name) in &status.unknown {
+        let _ = writeln!(
+            out,
+            "  {}:{line}: ignored: unknown preset name '{name}'",
+            status.source
+        );
+    }
+    out
+}
+
+/// `:panelmap preset`: the rows `panelmap preset` adds, then the footer.
+pub(crate) fn preset_report(registry: &ActionRegistry, status: &PresetStatus) -> String {
+    let mut index = BindingIndex::new(super::providers::forest());
+    super::bind::apply_preset(&mut index, registry);
+    let mut out = String::from("--- panelmap preset ---\n");
+    for rule in index.rules() {
+        let _ = writeln!(out, "  {}", render_rule(rule, registry));
+    }
+    let _ = writeln!(out, "--- {} binding(s) ---", index.len());
+    out.push_str(&preset_footer(status));
+    out
+}
+
 /// `:panelmap <lhs>` — resolve one key against the live chain and explain it.
 ///
 /// The report answers the five questions the model can silently fail on, in
@@ -510,7 +555,7 @@ fn explain_stop(stop: Stop) -> String {
 mod tests {
     use super::*;
     use crate::actions::action::Params;
-    use crate::actions::bind::builtin_index;
+    use crate::actions::bind::index_with_preset;
     use crate::actions::caps::Caps;
     use crate::actions::providers;
     use crate::actions::specs;
@@ -532,7 +577,7 @@ mod tests {
 
     fn explain(lhs: &str, chain: &FocusChain, claims: &dyn Fn(KeyEvent) -> bool) -> String {
         let reg = registry();
-        let index = builtin_index(&reg);
+        let index = index_with_preset(&reg);
         let path = providers::forest().classify(chain).expect("total probe");
         explain_report(lhs, chain, &path, None, &index, &reg, claims)
     }
@@ -541,7 +586,7 @@ mod tests {
     /// plus the counterfactual overlay, popup open.
     fn explain_counterfactual(lhs: &str, chain: &FocusChain) -> String {
         let reg = registry();
-        let index = builtin_index(&reg);
+        let index = index_with_preset(&reg);
         let path = providers::forest().classify(chain).expect("total probe");
         let overlay = index
             .forest()
@@ -615,7 +660,7 @@ mod tests {
             RuleTarget::Shortcut("filesystem_dock/rename".into()),
         ];
         for target in targets {
-            let mut index = builtin_index(&reg);
+            let mut index = index_with_preset(&reg);
             index.upsert(Rule {
                 surface: "dock",
                 lhs: vec![KeyEvent::new(VimKey::Char('q'), Modifiers::NONE)],
@@ -652,7 +697,7 @@ mod tests {
     #[test]
     fn the_listing_is_a_golden_snapshot_of_the_shipped_keyset() {
         let reg = registry();
-        let report = list_report(&builtin_index(&reg), &reg, &[]);
+        let report = list_report(&index_with_preset(&reg), &reg, &[]);
         insta_like(&report);
     }
 
@@ -676,34 +721,34 @@ editor.completion  (overlay: while the script editor is in an insert-like mode, 
   panelmap editor.completion <C-e> godotvim.completion.dismiss    [godotvim.completion]
 prompt  (no bindings)
 searchbox  (parent: panel, seal: Sealed)
-  panelmap <shift> searchbox <CR> godotvim.search.accept    [godotvim.searchbox]
-  panelmap <shift> searchbox <Esc> godotvim.search.accept    [godotvim.searchbox]
+  panelmap <shift> searchbox <CR> godotvim.search.accept    [preset]
+  panelmap <shift> searchbox <Esc> godotvim.search.accept    [preset]
 dock.filesystem  (parent: dock, seal: Open)
-  panelmap <physical> dock.filesystem a godotvim.fs.create    [godotvim.filesystem]
-  panelmap <physical> dock.filesystem d godotvim.fs.delete    [godotvim.filesystem]
-  panelmap <physical> dock.filesystem r godotvim.fs.rename    [godotvim.filesystem]
-  panelmap <physical> dock.filesystem y godotvim.fs.yank_path    [godotvim.filesystem]
-  panelmap <physical> dock.filesystem R godotvim.fs.refresh    [godotvim.filesystem]
+  panelmap <physical> dock.filesystem a godotvim.fs.create    [preset]
+  panelmap <physical> dock.filesystem d godotvim.fs.delete    [preset]
+  panelmap <physical> dock.filesystem r godotvim.fs.rename    [preset]
+  panelmap <physical> dock.filesystem y godotvim.fs.yank_path    [preset]
+  panelmap <physical> dock.filesystem R godotvim.fs.refresh    [preset]
 dock.debugger  (parent: dock, seal: Open)
-  panelmap dock.debugger J godotvim.debugger.frame_next    [godotvim.debugger]
-  panelmap dock.debugger K godotvim.debugger.frame_prev    [godotvim.debugger]
-  panelmap dock.debugger G godotvim.debugger.frame_last    [godotvim.debugger]
-  panelmap dock.debugger y godotvim.debugger.yank_frame    [godotvim.debugger]
+  panelmap dock.debugger J godotvim.debugger.frame_next    [preset]
+  panelmap dock.debugger K godotvim.debugger.frame_prev    [preset]
+  panelmap dock.debugger G godotvim.debugger.frame_last    [preset]
+  panelmap dock.debugger y godotvim.debugger.yank_frame    [preset]
 dock  (parent: panel, seal: Open)
-  panelmap <physical> dock h godotvim.item.collapse    [godotvim.dock]
-  panelmap <physical> dock j godotvim.item.next    [godotvim.dock]
-  panelmap <physical> dock k godotvim.item.prev    [godotvim.dock]
-  panelmap <physical> dock l godotvim.item.expand    [godotvim.dock]
-  panelmap <physical> dock / godotvim.dock.search    [godotvim.dock]
-  panelmap dock <CR> godotvim.item.activate    [godotvim.dock]
-  panelmap dock <Esc> godotvim.focus.editor    [godotvim.dock]
+  panelmap <physical> dock h godotvim.item.collapse    [preset]
+  panelmap <physical> dock j godotvim.item.next    [preset]
+  panelmap <physical> dock k godotvim.item.prev    [preset]
+  panelmap <physical> dock l godotvim.item.expand    [preset]
+  panelmap <physical> dock / godotvim.dock.search    [preset]
+  panelmap dock <CR> godotvim.item.activate    [preset]
+  panelmap dock <Esc> godotvim.focus.editor    [preset]
 foreign  (barrier — takes no bindings)
 unknown  (no bindings)
 panel  (parent: -, seal: Open)
-  panelmap <physical> <void> <norepeat> panel <C-h> godotvim.focus.left    [godotvim.panel]
-  panelmap <physical> <void> <norepeat> panel <C-j> godotvim.focus.down    [godotvim.panel]
-  panelmap <physical> <void> <norepeat> panel <C-k> godotvim.focus.up    [godotvim.panel]
-  panelmap <physical> <void> <norepeat> panel <C-l> godotvim.focus.right    [godotvim.panel]
+  panelmap <physical> <void> <norepeat> panel <C-h> godotvim.focus.left    [preset]
+  panelmap <physical> <void> <norepeat> panel <C-j> godotvim.focus.down    [preset]
+  panelmap <physical> <void> <norepeat> panel <C-k> godotvim.focus.up    [preset]
+  panelmap <physical> <void> <norepeat> panel <C-l> godotvim.focus.right    [preset]
 --- 26 binding(s) ---
 ";
         assert_eq!(report, expected);
@@ -715,7 +760,7 @@ panel  (parent: -, seal: Open)
         // ever fails, `:panelmap` is telling users to write something the
         // parser rejects.
         let reg = registry();
-        let index = builtin_index(&reg);
+        let index = index_with_preset(&reg);
         for rule in index.rules() {
             let line = render_rule(rule, &reg);
             let parsed = crate::config::panelmap::parse_panel_line(&line);
@@ -955,7 +1000,7 @@ panel  (parent: -, seal: Open)
         // The golden snapshot is the shipped keyset's contract and a caveat in
         // it would be re-asserted thirty times for no gain.
         let reg = registry();
-        let report = list_report(&builtin_index(&reg), &reg, &[]);
+        let report = list_report(&index_with_preset(&reg), &reg, &[]);
         assert!(!report.contains("as typed only"), "{report}");
         assert!(!report.contains("reachable positionally"), "{report}");
     }
@@ -1054,7 +1099,7 @@ panel  (parent: -, seal: Open)
     #[test]
     fn the_counterfactual_reports_a_handoff_rule_honestly() {
         let reg = registry();
-        let mut index = builtin_index(&reg);
+        let mut index = index_with_preset(&reg);
         let mut diagnostics = Vec::new();
         crate::actions::bind::apply_text(
             &mut index,
@@ -1104,7 +1149,7 @@ panel  (parent: -, seal: Open)
         // the good one must still install (warn-and-skip is per line) and the
         // bad one must be visible to a user who types `:panelmap`.
         let reg = registry();
-        let mut index = builtin_index(&reg);
+        let mut index = index_with_preset(&reg);
         let mut diagnostics = Vec::new();
         crate::actions::bind::apply_text(
             &mut index,
@@ -1134,7 +1179,7 @@ panel  (parent: -, seal: Open)
     #[test]
     fn a_clean_config_prints_no_rejection_section_at_all() {
         let reg = registry();
-        let report = list_report(&builtin_index(&reg), &reg, &[]);
+        let report = list_report(&index_with_preset(&reg), &reg, &[]);
         assert!(!report.contains("rejected"), "{report}");
     }
 
@@ -1144,7 +1189,7 @@ panel  (parent: -, seal: Open)
         // listing rendered `<S-r>` the user would copy back a binding that
         // can never fire.
         let reg = registry();
-        let report = list_report(&builtin_index(&reg), &reg, &[]);
+        let report = list_report(&index_with_preset(&reg), &reg, &[]);
         assert!(report.contains("dock.filesystem R godotvim.fs.refresh"));
         assert!(!report.contains("<S-r>"));
         assert!(!report.contains("<S-R>"));
@@ -1155,7 +1200,7 @@ panel  (parent: -, seal: Open)
     /// The shipped defaults plus `lines`, in the syntax a user would type.
     fn index_with(lines: &str) -> BindingIndex {
         let reg = registry();
-        let mut index = builtin_index(&reg);
+        let mut index = index_with_preset(&reg);
         let mut diagnostics = Vec::new();
         crate::actions::bind::apply_text(
             &mut index,
@@ -1196,7 +1241,7 @@ panel  (parent: -, seal: Open)
         // reservations means no `set_allow_search(false)` and no pending
         // buffer for a user who never bound a sequence.
         let reg = registry();
-        let report = list_report(&builtin_index(&reg), &reg, &[]);
+        let report = list_report(&index_with_preset(&reg), &reg, &[]);
         assert!(!report.contains("reserves"), "{report}");
     }
 
@@ -1226,7 +1271,7 @@ panel  (parent: -, seal: Open)
         // the trie can never be the listing's source of truth. This is the
         // regression guard for reading the RHS instead of the arena.
         let reg = registry();
-        let report = list_report(&builtin_index(&reg), &reg, &[]);
+        let report = list_report(&index_with_preset(&reg), &reg, &[]);
         assert!(!report.contains("<Action>("), "{report}");
     }
 
@@ -1246,5 +1291,62 @@ panel  (parent: -, seal: Open)
             parse_lhs("R").expect("parses")[0],
             KeyEvent::new(VimKey::Char('R'), Modifiers::NONE)
         );
+    }
+
+    // ── The preset ───────────────────────────────────────────────────
+
+    fn status(on: bool) -> PresetStatus {
+        PresetStatus {
+            on,
+            unknown: Vec::new(),
+            source: "res://.godot-vimrc".into(),
+        }
+    }
+
+    #[test]
+    fn the_footer_says_whether_the_preset_is_on() {
+        assert_eq!(preset_footer(&status(true)), "panel preset: on\n");
+        assert_eq!(
+            preset_footer(&status(false)),
+            "panel preset: off (add \"panelmap preset\" to res://.godot-vimrc)\n"
+        );
+    }
+
+    #[test]
+    fn the_footer_names_an_unknown_preset_line_with_its_file_and_line() {
+        let mut s = status(false);
+        s.unknown.push((3, "vim".into()));
+        let footer = preset_footer(&s);
+        assert!(
+            footer.contains("res://.godot-vimrc:3: ignored: unknown preset name 'vim'"),
+            "{footer}"
+        );
+    }
+
+    #[test]
+    fn typed_panelmap_preset_prints_the_preset_rows_and_the_footer() {
+        let reg = registry();
+        let report = preset_report(&reg, &status(false));
+        assert!(report.starts_with("--- panelmap preset ---\n"), "{report}");
+        assert!(
+            report.contains(
+                "  panelmap <physical> <void> <norepeat> panel <C-h> godotvim.focus.left\n"
+            ),
+            "{report}"
+        );
+        assert!(report.contains("  panelmap dock <Esc> godotvim.focus.editor\n"));
+        assert!(!report.contains("editor.completion"), "{report}");
+        assert!(report.contains("--- 22 binding(s) ---\n"), "{report}");
+        assert!(
+            report.ends_with("panel preset: off (add \"panelmap preset\" to res://.godot-vimrc)\n")
+        );
+    }
+
+    #[test]
+    fn the_zero_config_listing_has_only_the_completion_rows() {
+        let reg = registry();
+        let report = list_report(&crate::actions::bind::builtin_index(&reg), &reg, &[]);
+        assert!(report.contains("--- 4 binding(s) ---"), "{report}");
+        assert!(report.contains("panel  (no bindings)"), "{report}");
     }
 }
