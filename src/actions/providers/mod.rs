@@ -104,6 +104,10 @@ pub(crate) struct Provider {
     /// warn-and-skip is the policy for user text, and a shipped default that
     /// silently vanishes is a keyset regression with a green test suite.
     pub(crate) defaults: &'static str,
+    /// Rows loaded only when the active config has a live `panelmap preset`
+    /// line, in the same text and with the same `debug_assert!` as
+    /// `defaults`. At zero config Godot keeps these keys.
+    pub(crate) preset: &'static str,
 }
 
 /// Probe order. See the module docs — every position here is load-bearing.
@@ -320,33 +324,33 @@ mod tests {
             Case {
                 what: "attached CodeEdit in Visual char",
                 chain: editor_chain(Some(Mode::Visual(VisualType::Char))),
-                ids: NAV,
+                ids: INSERT,
                 caps: Caps::TEXTENTRY,
-                seal: Seal::Open,
+                seal: Seal::Barrier,
                 anchor: Anchor::Node(0),
             },
             Case {
                 what: "attached CodeEdit in Visual line",
                 chain: editor_chain(Some(Mode::Visual(VisualType::Line))),
-                ids: NAV,
+                ids: INSERT,
                 caps: Caps::TEXTENTRY,
-                seal: Seal::Open,
+                seal: Seal::Barrier,
                 anchor: Anchor::Node(0),
             },
             Case {
                 what: "attached CodeEdit in Visual block",
                 chain: editor_chain(Some(Mode::Visual(VisualType::Block))),
-                ids: NAV,
+                ids: INSERT,
                 caps: Caps::TEXTENTRY,
-                seal: Seal::Open,
+                seal: Seal::Barrier,
                 anchor: Anchor::Node(0),
             },
             Case {
                 what: "attached CodeEdit in Operator-pending",
                 chain: editor_chain(Some(Mode::OperatorPending(Operator::Delete))),
-                ids: NAV,
+                ids: INSERT,
                 caps: Caps::TEXTENTRY,
-                seal: Seal::Open,
+                seal: Seal::Barrier,
                 anchor: Anchor::Node(0),
             },
             Case {
@@ -931,7 +935,7 @@ mod tests {
         // registration, so no reservation can exist for the pending layer to
         // hold across keystrokes.
         let registry = crate::actions::specs::registry();
-        let index = crate::actions::bind::builtin_index(&registry);
+        let index = crate::actions::bind::index_with_preset(&registry);
         assert!(!index.reserves_any("editor.completion"));
         assert!(index.editor_reachable("editor.completion"));
     }

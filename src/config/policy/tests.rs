@@ -407,6 +407,142 @@ fn panel_lines_are_claimed_from_the_top_file_only() {
     assert_eq!(policy.ignored_panel_lines(), 4);
 }
 
+/// `text` loaded as the active config at `tier`, with panel lines collected.
+fn load_active(tier: Tier, text: &str) -> (VimController, LoadReport, bool, Vec<(u32, String)>) {
+    let mut policy = LoadPolicy::new(ProjectVimrc::Sandbox).collecting_panels();
+    let mut controller = VimController::new();
+    let config = ConfigText::new(PROJECT, text).with_trust(tier.tag());
+    let report = controller.load_config(config, &mut policy);
+    let unknown = policy.unknown_presets().to_vec();
+    (controller, report, policy.preset(), unknown)
+}
+
+#[test]
+fn exactly_panelmap_preset_turns_the_preset_on() {
+    for tier in [Tier::Sandbox, Tier::Trusted] {
+        for line in [
+            "panelmap preset",
+            "  :panelmap   preset\t",
+            "\tpanelmap preset",
+        ] {
+            let (_, report, on, unknown) = load_active(tier, line);
+            assert!(
+                report.lines.is_empty(),
+                "{tier:?} {line}: {:?}",
+                report.lines
+            );
+            assert!(on, "{tier:?} '{line}'");
+            assert!(unknown.is_empty());
+        }
+    }
+}
+
+#[test]
+fn a_commented_preset_line_leaves_the_preset_off() {
+    let (_, report, on, unknown) = load_active(Tier::Sandbox, "\" panelmap preset");
+    assert!(report.lines.is_empty(), "{:?}", report.lines);
+    assert!(!on);
+    assert!(unknown.is_empty());
+}
+
+#[test]
+fn an_unknown_preset_name_is_recorded_without_a_message_and_leaves_the_preset_off() {
+    for tier in [Tier::Sandbox, Tier::Trusted] {
+        let (_, report, on, unknown) = load_active(tier, "set so=3\npanelmap preset vim");
+        assert!(report.lines.is_empty(), "{tier:?}: {:?}", report.lines);
+        assert!(!on, "{tier:?}");
+        assert_eq!(unknown, [(2, "vim".to_owned())]);
+    }
+}
+
+/// The bar-joined form turns the preset on, and the command before the bar
+/// still runs.
+#[test]
+fn a_bar_joined_preset_line_turns_the_preset_on_with_an_empty_report() {
+    for tier in [Tier::Sandbox, Tier::Trusted] {
+        let (controller, report, on, _) = load_active(tier, "set so=5 | panelmap preset");
+        assert!(report.lines.is_empty(), "{tier:?}: {:?}", report.lines);
+        assert!(on, "{tier:?}");
+        assert_eq!(controller.engine().options().scrolloff(), 5, "{tier:?}");
+    }
+}
+
+#[test]
+fn two_words_after_preset_stay_a_panel_line_as_on_1_10() {
+    // Trusted: collected, then rejected by the binding index.
+    let mut policy = LoadPolicy::new(ProjectVimrc::Sandbox).collecting_panels();
+    let mut controller = VimController::new();
+    let report = controller.load_config(
+        ConfigText::new(USER, "panelmap preset a b").with_trust(Tier::Trusted.tag()),
+        &mut policy,
+    );
+    assert!(report.lines.is_empty(), "{:?}", report.lines);
+    assert_eq!(
+        policy.panel_lines(),
+        [(1, "panelmap preset a b".to_owned())]
+    );
+    assert!(!policy.preset());
+    // Sandbox: it does not parse, so it is refused at load.
+    let (_, report, on, _) = load_active(Tier::Sandbox, "panelmap preset a b");
+    assert!(!on);
+    assert!(
+        only_line(&report).contains("E48: Not allowed in sandbox: panelmap preset a b"),
+        "{:?}",
+        report.lines
+    );
+}
+
+#[test]
+fn a_preset_line_in_a_nested_source_leaves_the_preset_off() {
+    let active = ResolvedConfig {
+        path: USER.into(),
+        origin: crate::config::path::Origin::User,
+    };
+    let files: HashMap<String, String> = [(
+        "user://b.vim".to_owned(),
+        "panelmap preset\npanelmap preset vim".to_owned(),
+    )]
+    .into_iter()
+    .collect();
+    let read = |path: &str| files.get(path).cloned();
+    let access = SourceAccess {
+        env: SourceEnv {
+            active: &active,
+            current_script: None,
+            home: None,
+            cwd: None,
+            globalize: &globalize,
+        },
+        scope: FileAccessScope::ProjectOnly,
+        read: &read,
+    };
+    let mut policy = LoadPolicy::new(ProjectVimrc::Sandbox)
+        .with_files(&access)
+        .collecting_panels();
+    let mut controller = VimController::new();
+    let report = controller.load_config(
+        ConfigText::new(USER, "source user://b.vim").with_trust(Tier::Trusted.tag()),
+        &mut policy,
+    );
+    assert!(report.lines.is_empty(), "{:?}", report.lines);
+    assert!(!policy.preset());
+    assert!(policy.unknown_presets().is_empty());
+    assert_eq!(policy.ignored_panel_lines(), 0);
+}
+
+#[test]
+fn a_preset_line_in_another_file_leaves_the_preset_off() {
+    // `:source other` loads without collecting panel lines.
+    let mut policy = LoadPolicy::new(ProjectVimrc::Sandbox);
+    let mut controller = VimController::new();
+    let report = controller.load_config(
+        ConfigText::new("user://extra.vim", "panelmap preset").with_trust(Tier::Trusted.tag()),
+        &mut policy,
+    );
+    assert!(report.lines.is_empty(), "{:?}", report.lines);
+    assert!(!policy.preset());
+}
+
 #[test]
 fn filetype_lines_are_claimed() {
     for tier in [Tier::Sandbox, Tier::Trusted] {
@@ -479,7 +615,7 @@ fn load_with_files(
 ) -> (VimController, LoadReport) {
     let active = ResolvedConfig {
         path: USER.into(),
-        is_project_level: false,
+        origin: crate::config::path::Origin::User,
     };
     let files: HashMap<String, String> = files
         .iter()

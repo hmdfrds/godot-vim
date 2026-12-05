@@ -440,6 +440,29 @@ nnoremap <Space>r :run<CR>
     }
 
     #[test]
+    fn the_preset_line_round_trips() {
+        use super::super::panelmap::PanelLine;
+        use super::super::writer;
+        for (text, enabled) in [
+            ("panelmap preset\n", true),
+            ("\" disabled: panelmap preset\n", false),
+        ] {
+            let doc = parse_config(text);
+            assert_eq!(doc.lines.len(), 1);
+            let payload = panel(&doc.lines[0]);
+            assert_eq!(payload.parsed, PanelLine::Preset);
+            assert_eq!(payload.enabled, enabled);
+            assert_eq!(writer::serialize(&doc), text);
+        }
+        // The loader's spellings come back as the one canonical line.
+        let doc = parse_config("  panelmap   preset\t\n");
+        assert_eq!(writer::serialize(&doc), "panelmap preset\n");
+        // One more word is not the preset line: kept verbatim.
+        let doc = parse_config("panelmap preset vim\n");
+        assert_eq!(doc.lines, [ConfigLine::Other("panelmap preset vim".into())]);
+    }
+
+    #[test]
     fn disabled_panelmap_roundtrip() {
         use super::super::types::{ConfigDocument, PanelPayload};
         use super::super::{panelmap, writer};
@@ -650,6 +673,7 @@ mod roundtrip_props {
         "panelunmap dock.filesystem a",
         "panelmap <nowait> dock.filesystem d godotvim.fs.delete",
         "panelmap dock x a.b flag=1 depth=-3",
+        "panelmap preset",
     ];
     const MODES: &[MapModePrefix] = &[
         MapModePrefix::All,

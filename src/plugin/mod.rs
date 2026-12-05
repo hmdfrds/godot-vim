@@ -19,6 +19,7 @@ mod discovery;
 mod floating;
 mod input;
 mod lifecycle;
+mod notice;
 mod outcome;
 mod processing_guard;
 mod signals;
@@ -127,6 +128,8 @@ pub struct GodotVimCore {
     actions: crate::actions::action::ActionRegistry,
     /// Per-line load errors from the user's vimrc, surfaced by `:panelmap`.
     binding_diagnostics: Vec<crate::actions::bind::PanelDiagnostic>,
+    /// What the active config said about `panelmap preset`, for `:panelmap`.
+    panel_preset: crate::actions::introspect::PresetStatus,
     /// Which key, on which surface, means which verb.
     ///
     /// Rebuilt from the provider defaults (and, from the config phase, the
@@ -161,6 +164,7 @@ impl INode for GodotVimCore {
         Self {
             base,
             binding_diagnostics: Vec::new(),
+            panel_preset: crate::actions::introspect::PresetStatus::default(),
             controller: None,
             attached_editor: None,
             last_editor_id: None,
@@ -230,6 +234,7 @@ impl INode for GodotVimCore {
                 self.init_fs_explorer_callables();
                 self.wired = false;
                 self.apply_enabled_state();
+                self.show_panel_preset_notice();
 
                 log::info!("GodotVim initialized");
             },
@@ -1302,7 +1307,7 @@ impl GodotVimCore {
                 }
 
                 if let Some(mut dialog) = self.mapping_dialog.clone() {
-                    dialog.bind_mut().open_with_config(&resolved.path);
+                    dialog.bind_mut().open_with_config(&resolved);
                     log::debug!("pending_ui_action: opened MappingDialog");
                 }
             }
@@ -1608,7 +1613,7 @@ impl GodotVimCore {
             .settings
             .as_ref()
             .map_or("", |s| s.config_file_path.as_str());
-        crate::config::path::resolve(override_path)
+        crate::config::path::resolve(override_path, self.project_vimrc())
     }
 
     /// Push every Editor Setting into the engine, then source the vimrc on
@@ -1649,9 +1654,14 @@ impl GodotVimCore {
     /// The swap is what makes it atomic: a fresh index is built to completion
     /// and only then installed, so one broken line can never leave a half-built
     /// table live.
-    fn rebuild_bindings(&mut self, lines: &[(u32, String)], source: &str) {
+    fn rebuild_bindings(
+        &mut self,
+        lines: &[(u32, String)],
+        preset: crate::actions::introspect::PresetStatus,
+    ) {
         let generation = self.bindings.generation.wrapping_add(1);
-        let (mut index, diagnostics) = build_index(&self.actions, lines, source);
+        let (mut index, diagnostics) = build_index(&self.actions, preset.on, lines, &preset.source);
+        self.panel_preset = preset;
         for d in &diagnostics {
             // Warn-and-skip per line: one bad binding must not cost the user
             // the rest of their config. The log is the *secondary* channel and
@@ -1687,12 +1697,20 @@ impl GodotVimCore {
         let args = args.trim();
         if args.is_empty() {
             godot_print!(
-                "{}",
+                "{}{}",
                 crate::actions::introspect::list_report(
                     &self.bindings,
                     &self.actions,
                     &self.binding_diagnostics,
-                )
+                ),
+                crate::actions::introspect::preset_footer(&self.panel_preset)
+            );
+            return;
+        }
+        if args == crate::config::panelmap::PRESET {
+            godot_print!(
+                "{}",
+                crate::actions::introspect::preset_report(&self.actions, &self.panel_preset)
             );
             return;
         }
@@ -1829,7 +1847,8 @@ impl GodotVimCore {
     }
 }
 
-/// Build a complete panel binding index from the builtins plus one vimrc.
+/// Build a complete panel binding index from the builtins, the preset when
+/// `preset` is on, and one vimrc's panel lines on top.
 ///
 /// The pure half of [`GodotVimCore::rebuild_bindings`], lifted out because
 /// everything it decides is decidable without a `Gd<T>` — and everything the
@@ -1847,6 +1866,7 @@ impl GodotVimCore {
 /// reported against, so `:panelmap` can name the file and the line number.
 fn build_index(
     registry: &crate::actions::action::ActionRegistry,
+    preset: bool,
     lines: &[(u32, String)],
     source: &str,
 ) -> (
@@ -1854,6 +1874,9 @@ fn build_index(
     Vec<crate::actions::bind::PanelDiagnostic>,
 ) {
     let mut index = crate::actions::bind::builtin_index(registry);
+    if preset {
+        crate::actions::bind::apply_preset(&mut index, registry);
+    }
     let mut diagnostics = Vec::new();
     // The user layer, on top of the builtins. Two layers within ONE file —
     // `config::path::resolve` picks exactly one vimrc (EditorSettings
@@ -1874,37 +1897,118 @@ fn build_index(
 #[cfg(test)]
 mod build_index_tests {
     use super::build_index;
+    use crate::actions::action::RuleTarget;
     use crate::actions::specs;
+    use crate::config::policy::{LoadPolicy, Tier};
+    use crate::controller::VimController;
+    use crate::settings::ProjectVimrc;
+    use vim_core::execution::ConfigText;
+    use vim_core::keymap::{Key, KeyEvent, Modifiers};
 
     fn lines(text: &str) -> Vec<(u32, String)> {
         (1..).zip(text.lines().map(str::to_owned)).collect()
     }
 
-    /// The shipped keyset with no user config at all — the zero-config case.
+    fn ch(c: char) -> KeyEvent {
+        KeyEvent::new(Key::Char(c), Modifiers::NONE)
+    }
+
+    /// The keyset with no user config at all: the zero-config case.
     fn builtin_count() -> usize {
         let reg = specs::registry();
-        build_index(&reg, &[], "user://.godot-vimrc").0.len()
+        build_index(&reg, false, &[], "user://.godot-vimrc").0.len()
+    }
+
+    /// The index the plugin builds for `text` as the active config: through
+    /// the load policy, which claims the preset line and the panel lines.
+    fn index_for(text: &str) -> crate::actions::bind::BindingIndex {
+        let reg = specs::registry();
+        let mut policy = LoadPolicy::new(ProjectVimrc::Sandbox)
+            .with_actions(&reg)
+            .collecting_panels();
+        let mut controller = VimController::new();
+        let report = controller.reload_config(
+            Some(ConfigText::new("res://.godot-vimrc", text).with_trust(Tier::Sandbox.tag())),
+            &mut policy,
+        );
+        assert!(report.lines.is_empty(), "{:?}", report.lines);
+        let (index, diagnostics) = build_index(
+            &reg,
+            policy.preset(),
+            policy.panel_lines(),
+            "res://.godot-vimrc",
+        );
+        assert!(diagnostics.is_empty(), "{diagnostics:?}");
+        index
+    }
+
+    #[test]
+    fn zero_config_yields_only_the_completion_rows() {
+        let reg = specs::registry();
+        let (index, diagnostics) = build_index(&reg, false, &[], "user://.godot-vimrc");
+        assert!(diagnostics.is_empty(), "{diagnostics:?}");
+        assert!(index.rules().all(|r| r.surface == "editor.completion"));
+        assert_eq!(index.len(), 4);
+        assert!(index.rule_for("panel", &[KeyEvent::ctrl('h')]).is_none());
+    }
+
+    #[test]
+    fn the_preset_yields_the_1_10_keyset() {
+        let index = index_for("panelmap preset");
+        assert_eq!(index.len(), 26);
+        assert!(index.rule_for("panel", &[KeyEvent::ctrl('h')]).is_some());
+        assert!(index.rule_for("dock", &[ch('/')]).is_some());
+    }
+
+    #[test]
+    fn a_commented_preset_line_is_off() {
+        assert_eq!(index_for("\" panelmap preset").len(), 4);
+    }
+
+    #[test]
+    fn an_unknown_preset_name_is_off() {
+        assert_eq!(index_for("panelmap preset vim").len(), 4);
+    }
+
+    #[test]
+    fn a_bar_joined_preset_line_is_on() {
+        assert_eq!(index_for("set so=5 | panelmap preset").len(), 26);
+    }
+
+    #[test]
+    fn panelunmap_wins_above_or_below_the_preset_line() {
+        for text in [
+            "panelunmap dock /\npanelmap preset",
+            "panelmap preset\npanelunmap dock /",
+        ] {
+            let index = index_for(text);
+            assert!(index.rule_for("dock", &[ch('/')]).is_none(), "{text}");
+            assert_eq!(index.len(), 25, "{text}");
+        }
+    }
+
+    #[test]
+    fn a_user_line_beats_the_preset_row() {
+        for text in [
+            "panelmap dock j native\npanelmap preset",
+            "panelmap preset\npanelmap dock j native",
+        ] {
+            let index = index_for(text);
+            let rule = index.rule_for("dock", &[ch('j')]).expect(text);
+            assert_eq!(rule.target, RuleTarget::Native, "{text}");
+            assert_eq!(rule.owner, vim_core::keymap::MappingOwner::User, "{text}");
+        }
     }
 
     #[test]
     fn no_config_file_still_yields_the_builtin_keyset() {
-        // The regression this function's shape exists to prevent: reading the
-        // vimrc INSIDE the `if let Some(text)` and building the builtins there
-        // too means a user with no config — or with `ProjectVimrc::Disabled` —
-        // loses Ctrl+hjkl entirely.
-        assert!(
-            builtin_count() > 0,
-            "the builtin defaults must load with no vimrc"
-        );
+        // The builtins load whatever the config says, or a user with no
+        // config, or with `ProjectVimrc::Disabled`, loses the completion keys.
+        assert!(builtin_count() > 0);
         let reg = specs::registry();
-        let (index, diagnostics) = build_index(&reg, &[], "user://.godot-vimrc");
+        let (index, diagnostics) = build_index(&reg, true, &[], "user://.godot-vimrc");
         assert!(diagnostics.is_empty(), "{diagnostics:?}");
-        assert!(
-            index
-                .rule_for("panel", &[vim_core::keymap::KeyEvent::ctrl('h')])
-                .is_some(),
-            "panel <C-h> is a shipped default and must survive the no-file path"
-        );
+        assert!(index.rule_for("panel", &[KeyEvent::ctrl('h')]).is_some());
     }
 
     #[test]
@@ -1912,6 +2016,7 @@ mod build_index_tests {
         let reg = specs::registry();
         let (index, diagnostics) = build_index(
             &reg,
+            false,
             &lines("panelmap dock q godotvim.item.activate\n"),
             "user://.godot-vimrc",
         );
@@ -1921,25 +2026,18 @@ mod build_index_tests {
             builtin_count() + 1,
             "the user rule must ADD to the builtins, not replace them"
         );
-        assert!(index
-            .rule_for(
-                "dock",
-                &[vim_core::keymap::KeyEvent::new(
-                    vim_core::keymap::Key::Char('q'),
-                    vim_core::keymap::Modifiers::NONE,
-                )]
-            )
-            .is_some());
+        assert!(index.rule_for("dock", &[ch('q')]).is_some());
     }
 
     #[test]
     fn one_bad_line_costs_only_itself_and_names_its_source() {
         // Warn-and-skip is per line, and the diagnostic has to carry the file
         // and the line number or `:panelmap` cannot tell the user where to
-        // look — which is the same as the rejection being silent.
+        // look, which is the same as the rejection being silent.
         let reg = specs::registry();
         let (index, diagnostics) = build_index(
             &reg,
+            false,
             &lines(
                 "panelmap dock q godotvim.item.activate\n\
                  panelmap dock w godotvim.item.nextt\n",

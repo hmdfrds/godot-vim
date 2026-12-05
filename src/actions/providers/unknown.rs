@@ -57,6 +57,7 @@ pub(crate) const PROVIDER: Provider = Provider {
     // which is what keeps Ctrl+hjkl working with a focused Button, a
     // GraphEdit, or no focus owner at all.
     defaults: "",
+    preset: "",
 };
 
 #[cfg(test)]

@@ -53,6 +53,7 @@ pub(crate) const PROVIDER: Provider = Provider {
     // routes through the resolver; binding it here now would make the same
     // key fire twice.
     defaults: "",
+    preset: "",
 };
 
 #[cfg(test)]

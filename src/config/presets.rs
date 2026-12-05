@@ -21,15 +21,18 @@ pub(crate) struct PresetDefinition {
 }
 
 impl PresetDefinition {
-    pub(crate) fn to_vim_command(&self) -> String {
-        let parsed = ParsedMapping {
+    pub(crate) fn to_parsed(&self) -> ParsedMapping {
+        ParsedMapping {
             lhs: self.lhs.to_string(),
             rhs: self.rhs.to_string(),
             modes: parse_mode_prefix(self.mode_prefix)
                 .unwrap_or(vim_core::grammar::MapModePrefix::Normal),
             kind: self.kind,
-        };
-        mapping_to_vim_command(&parsed)
+        }
+    }
+
+    pub(crate) fn to_vim_command(&self) -> String {
+        mapping_to_vim_command(&self.to_parsed())
     }
 }
 

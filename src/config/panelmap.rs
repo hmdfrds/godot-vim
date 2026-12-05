@@ -3,6 +3,7 @@
 //! ```text
 //! panelmap   [<flag> ...] <surface> <lhs> <target> [key=value ...]
 //! panelunmap <surface> <lhs>
+//! panelmap   preset
 //! ```
 //!
 //! Single-line, with no cross-line state: the load policy judges each line
@@ -42,6 +43,8 @@ use crate::actions::keys::{parse_lhs, LhsError};
 pub(crate) const MAP: &str = "panelmap";
 /// The verb that removes one.
 pub(crate) const UNMAP: &str = "panelunmap";
+/// `panelmap preset`'s one operand.
+pub(crate) const PRESET: &str = "preset";
 
 /// Upper bound on `key=value` pairs, per §6.2.
 const MAX_PARAMS: usize = 4;
@@ -120,6 +123,8 @@ pub(crate) enum PanelLine {
         surface: VimString,
         lhs: Vec<KeyEvent>,
     },
+    /// `panelmap preset`, exactly two words: turns the shipped panel keys on.
+    Preset,
 }
 
 /// Why a line that *is* a panel directive could not be parsed.
@@ -207,6 +212,21 @@ fn verb_of(trimmed: &str) -> Option<(&'static str, &str)> {
     None
 }
 
+/// Whether `text` has a live `panelmap preset` command: at the start of a
+/// line or after a `|`, with optional whitespace and `:` before it, exactly
+/// two words, and not on a comment line. Read from the file's text, so it
+/// answers without sourcing the config.
+pub(crate) fn has_live_preset_line(text: &str) -> bool {
+    text.lines().any(|line| {
+        let line = line.trim_start_matches(|c: char| c.is_whitespace() || c == ':');
+        !line.starts_with('"')
+            && line.split('|').any(|command| {
+                let command = command.trim_start_matches(|c: char| c.is_whitespace() || c == ':');
+                command.split_whitespace().eq([MAP, PRESET])
+            })
+    })
+}
+
 /// Whether `s` matches `^[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)*$`.
 fn is_valid_surface_id(s: &str) -> bool {
     !s.is_empty()
@@ -230,6 +250,9 @@ pub(crate) fn parse_panel_line(line: &str) -> Result<Option<PanelLine>, PanelPar
         return Ok(None);
     };
     let tokens: Vec<&str> = rest.split_whitespace().collect();
+    if verb == MAP && tokens == [PRESET] {
+        return Ok(Some(PanelLine::Preset));
+    }
     let parsed = if verb == UNMAP {
         parse_unmap(&tokens)?
     } else {
@@ -335,6 +358,7 @@ fn parse_target(token: &str) -> Result<TargetSpec, PanelParseError> {
 pub(crate) fn render(line: &PanelLine) -> String {
     match line {
         PanelLine::Unmap { surface, lhs } => format!("{UNMAP} {surface} {}", render_lhs(lhs)),
+        PanelLine::Preset => format!("{MAP} {PRESET}"),
         PanelLine::Map(map) => {
             let mut out = String::from(MAP);
             for (present, token) in [
@@ -867,5 +891,63 @@ mod tests {
                 "'{line}' → '{text}' lacks '{needle}'"
             );
         }
+    }
+
+    // ── The preset line ──────────────────────────────────────────────
+
+    #[test]
+    fn the_live_line_scan_matches_what_the_loader_turns_on() {
+        for text in [
+            "panelmap preset",
+            "  :panelmap   preset\t",
+            "set so=5\npanelmap preset\n",
+            "set so=5 | panelmap preset",
+            "set so=5|:panelmap preset",
+        ] {
+            assert!(has_live_preset_line(text), "{text:?}");
+        }
+        for text in [
+            "",
+            "\" panelmap preset",
+            "  \" panelmap preset",
+            "panelmap preset vim",
+            "panelmap preset a b",
+            "panelunmap preset",
+            "\" set so=5 | panelmap preset",
+            "nnoremap x :panelmap preset<CR>",
+            "panelmappreset",
+        ] {
+            assert!(!has_live_preset_line(text), "{text:?}");
+        }
+    }
+
+    #[test]
+    fn exactly_two_words_are_the_preset_line() {
+        for line in ["panelmap preset", "  panelmap   preset\t"] {
+            assert_eq!(
+                parse_panel_line(line),
+                Ok(Some(PanelLine::Preset)),
+                "'{line}'"
+            );
+        }
+        assert_eq!(render(&PanelLine::Preset), "panelmap preset");
+        // `panelunmap preset` is not the preset line.
+        assert_eq!(
+            err("panelunmap preset"),
+            PanelParseError::MissingOperand("key sequence")
+        );
+    }
+
+    #[test]
+    fn more_words_after_preset_parse_as_on_1_10() {
+        // One word: a panel line missing its target. Two: `b` is no action id.
+        assert_eq!(
+            err("panelmap preset vim"),
+            PanelParseError::MissingOperand("target")
+        );
+        assert!(matches!(
+            err("panelmap preset a b"),
+            PanelParseError::BadTarget(_)
+        ));
     }
 }

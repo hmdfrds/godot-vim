@@ -104,14 +104,15 @@ impl GodotVimCore {
     /// Off.
     ///
     /// The active config is loaded from a clean slate, and the panel table
-    /// is built from its panel lines; with no file, or under Project Vimrc
-    /// `Disabled`, the reset and the seeded defaults still run. Another
+    /// is built from its panel lines; with no file the reset and the seeded
+    /// defaults still run. Under Project Vimrc `Disabled` the active config
+    /// is never the project file ([`crate::config::path::resolve`]). Another
     /// file is only sourced on top.
     pub(super) fn load_vimrc(&mut self, target: LoadTarget, caller: &str) -> Loaded {
         let active = self.resolve_config_path();
         let project_vimrc = self.project_vimrc();
         let (path, is_project_level, reload) = match target {
-            LoadTarget::Active => (active.path.clone(), active.is_project_level, true),
+            LoadTarget::Active => (active.path.clone(), active.is_project_level(), true),
             LoadTarget::File {
                 path,
                 is_project_level,
@@ -163,13 +164,18 @@ impl GodotVimCore {
         }
         let panel_lines = policy.panel_lines().to_vec();
         let ignored_panel_lines = policy.ignored_panel_lines();
+        let preset = crate::actions::introspect::PresetStatus {
+            on: policy.preset(),
+            unknown: policy.unknown_presets().to_vec(),
+            source: active.path.clone(),
+        };
         drop(policy);
         log::info!("{caller}: loaded config from '{path}'");
 
         self.refresh_filetype_setup();
         self.rebuild_langmap();
         if reload {
-            self.rebuild_bindings(&panel_lines, &active.path);
+            self.rebuild_bindings(&panel_lines, preset);
         }
         match (tier, text) {
             (None, _) => Loaded::Disabled,

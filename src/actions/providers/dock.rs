@@ -71,7 +71,7 @@ pub(crate) static DOCK: SurfaceSpec = SurfaceSpec {
 /// positional probe because their meaning is a QWERTY *position*, while
 /// `<CR>` and `<Esc>` do not — a named key never receives one, so flagging
 /// them would be inert at best and misleading at worst.
-const DEFAULTS: &str = "\
+const PRESET: &str = "\
 panelmap <physical> dock h godotvim.item.collapse
 panelmap <physical> dock j godotvim.item.next
 panelmap <physical> dock k godotvim.item.prev
@@ -86,7 +86,8 @@ pub(crate) const PROVIDER: Provider = Provider {
     surfaces: &[&DOCK],
     // Verbs stayed in `specs::SHIPPED` when P2 extracted them; see `Provider`.
     actions: &[],
-    defaults: DEFAULTS,
+    defaults: "",
+    preset: PRESET,
 };
 
 #[cfg(test)]

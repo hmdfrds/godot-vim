@@ -464,7 +464,7 @@ pub(crate) struct OverlayPlan {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::actions::bind::{builtin_index, Rule};
+    use crate::actions::bind::{index_with_preset, Rule};
     use crate::actions::caps::Caps;
     use crate::actions::specs;
     use crate::actions::surface::{Anchor, Forest, SurfacePath};
@@ -532,7 +532,7 @@ mod tests {
         probes: &Probes,
         claims: &dyn Fn(KeyEvent) -> bool,
     ) -> Resolution {
-        let index = builtin_index(&registry());
+        let index = index_with_preset(&registry());
         let reg = registry();
         resolve(&ResolveInput {
             probes,
@@ -644,7 +644,7 @@ mod tests {
         // `Key::Char`), so the guard is spelled with a character instead: a
         // rule the user added without `<physical>` must stay unreachable by
         // position even on a surface where OTHER rules asked for it.
-        let mut index = builtin_index(&registry());
+        let mut index = index_with_preset(&registry());
         index.upsert(unphysical_rule("dock", ch('q')));
         assert_eq!(
             stop_of(&resolve_on(
@@ -778,7 +778,7 @@ mod tests {
         // The distinction the design calls load-bearing: modelled as a
         // declining action, `native` would fall through to `panel`'s Void
         // rule and consume the key anyway.
-        let mut index = builtin_index(&registry());
+        let mut index = index_with_preset(&registry());
         index.upsert(Rule {
             surface: "dock",
             lhs: vec![ctrl('h')],
@@ -1344,7 +1344,7 @@ mod tests {
     fn every_shipped_default_resolves_to_a_registered_verb() {
         // Anti-drift: a default that loads but names nothing is a key that
         // consumes and does nothing.
-        let index = builtin_index(&registry());
+        let index = index_with_preset(&registry());
         let reg = registry();
         assert!(!index.is_empty());
         for rule in index.rules() {
@@ -1558,17 +1558,33 @@ mod tests {
         }
 
         #[test]
-        fn nav_modes_do_intercept_the_panel_chords() {
+        fn normal_mode_intercepts_the_panel_chords() {
+            assert_eq!(
+                action_of(&resolve_chain(
+                    &editor(Some(Mode::Normal)),
+                    &[ctrl('h')],
+                    NEVER
+                )),
+                Some("godotvim.focus.left")
+            );
+        }
+
+        #[test]
+        fn visual_and_operator_pending_leave_the_panel_chords_to_vim() {
+            // With the preset on, `vj<C-j>` extends and `d<C-j>` deletes.
             for mode in [
-                Mode::Normal,
                 Mode::Visual(VisualType::Char),
+                Mode::Visual(VisualType::Line),
+                Mode::Visual(VisualType::Block),
                 Mode::OperatorPending(Operator::Delete),
             ] {
-                assert_eq!(
-                    action_of(&resolve_chain(&editor(Some(mode)), &[ctrl('h')], NEVER)),
-                    Some("godotvim.focus.left"),
-                    "{mode:?} must navigate"
-                );
+                for key in [ctrl('h'), ctrl('j'), ctrl('k'), ctrl('l')] {
+                    assert_eq!(
+                        stop_of(&resolve_chain(&editor(Some(mode)), &[key], NEVER)),
+                        Some(Stop::Barrier),
+                        "{mode:?} must not intercept {key}"
+                    );
+                }
             }
         }
 

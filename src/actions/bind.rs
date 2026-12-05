@@ -720,7 +720,9 @@ pub(crate) fn apply_lines<'t>(
 ) {
     for (lineno, line) in lines {
         let outcome = match parse_panel_line(line) {
-            Ok(None) => continue,
+            // The load policy claims the preset line before collecting panel
+            // lines, so it never reaches here from a file.
+            Ok(None | Some(PanelLine::Preset)) => continue,
             Err(error) => Err(RuleReject::Parse(error)),
             Ok(Some(PanelLine::Map(map))) => {
                 rule_from(&map, registry, index.forest(), owner).and_then(|r| index.try_insert(r))
@@ -780,6 +782,39 @@ pub(crate) fn builtin_index(registry: &ActionRegistry) -> BindingIndex {
             &mut diagnostics,
         );
     }
+    index
+}
+
+/// The owner of every preset row, which `:panelmap` prints as its label.
+pub(crate) const PRESET_OWNER: &str = "preset";
+
+/// Add the preset layer: every provider's `preset` rows, in `PROVIDERS`
+/// order, on top of [`builtin_index`] and below the user's lines, so a user
+/// line wins wherever it sits in the file.
+///
+/// # Panics (debug only)
+/// If a preset row does not load, as for the builtins.
+pub(crate) fn apply_preset(index: &mut BindingIndex, registry: &ActionRegistry) {
+    let mut diagnostics = Vec::new();
+    let owner = MappingOwner::Host(PRESET_OWNER.into());
+    for provider in super::providers::PROVIDERS {
+        apply_text(
+            index,
+            registry,
+            provider.preset,
+            &owner,
+            provider.tag,
+            Provenance::Builtin,
+            &mut diagnostics,
+        );
+    }
+}
+
+/// The builtins plus the preset: the keyset of `panelmap preset`.
+#[cfg(test)]
+pub(crate) fn index_with_preset(registry: &ActionRegistry) -> BindingIndex {
+    let mut index = builtin_index(registry);
+    apply_preset(&mut index, registry);
     index
 }
 
@@ -1167,7 +1202,7 @@ mod tests {
         // the count, every row's presence and every field on it, and that
         // nothing extra crept in.
         let registry = registry();
-        let index = builtin_index(&registry);
+        let index = index_with_preset(&registry);
 
         assert_eq!(
             index.len(),
@@ -1208,17 +1243,41 @@ mod tests {
         }
     }
 
-    /// Which provider owns each surface's defaults.
+    /// Who owns each surface's shipped rows: the completion provider its
+    /// defaults, the preset every other row.
     fn expected_owner(surface: SurfaceId) -> &'static str {
         match surface {
-            "panel" => "godotvim.panel",
-            "dock" => "godotvim.dock",
-            "dock.filesystem" => "godotvim.filesystem",
-            "dock.debugger" => "godotvim.debugger",
             "editor.completion" => "godotvim.completion",
-            "searchbox" => "godotvim.searchbox",
-            other => unreachable!("no provider ships defaults for '{other}'"),
+            "panel" | "dock" | "dock.filesystem" | "dock.debugger" | "searchbox" => PRESET_OWNER,
+            other => unreachable!("nothing ships rows for '{other}'"),
         }
+    }
+
+    #[test]
+    fn zero_config_yields_only_the_completion_rows() {
+        let index = builtin_index(&registry());
+        let surfaces: Vec<SurfaceId> = index.rules().map(|r| r.surface).collect();
+        assert_eq!(surfaces, vec!["editor.completion"; 4]);
+    }
+
+    #[test]
+    fn the_preset_adds_the_22_panel_rows_in_the_1_10_order() {
+        let registry = registry();
+        let index = index_with_preset(&registry);
+        assert_eq!(index.len(), 26);
+        let preset: Vec<&Rule> = index
+            .rules()
+            .filter(|r| r.owner == MappingOwner::Host(PRESET_OWNER.into()))
+            .collect();
+        assert_eq!(preset.len(), 22);
+        let order: Vec<SurfaceId> = index.rules().map(|r| r.surface).collect();
+        let mut expected = vec!["editor.completion"; 4];
+        expected.extend(["searchbox"; 2]);
+        expected.extend(["dock.filesystem"; 5]);
+        expected.extend(["dock.debugger"; 4]);
+        expected.extend(["dock"; 7]);
+        expected.extend(["panel"; 4]);
+        assert_eq!(order, expected);
     }
 
     #[test]
@@ -1244,7 +1303,7 @@ mod tests {
         // panel navigation; withholding it would deny a Cyrillic user the
         // shipped keyset. Fourteen is the answer, and it is asserted rather
         // than commented.
-        let index = builtin_index(&registry());
+        let index = index_with_preset(&registry());
         assert_eq!(index.rules().filter(|r| r.physical).count(), 14);
     }
 
@@ -1253,7 +1312,7 @@ mod tests {
         // Three distinct shift regimes exist today and only the filter box
         // tolerates it. A third shift-tolerant rule would start firing
         // `godotvim.item.activate` on Shift+Enter in a dock.
-        let index = builtin_index(&registry());
+        let index = index_with_preset(&registry());
         let tolerant: Vec<_> = index
             .rules()
             .filter(|r| r.shift_tolerant)
@@ -1266,7 +1325,7 @@ mod tests {
     fn every_default_target_resolves_and_every_surface_is_declared() {
         // V9, referential integrity, over the layer that ships.
         let registry = registry();
-        let index = builtin_index(&registry);
+        let index = index_with_preset(&registry);
         for rule in index.rules() {
             assert!(
                 index.forest().get(rule.surface).is_some(),
@@ -1283,7 +1342,7 @@ mod tests {
 
     #[test]
     fn no_default_lands_on_a_barrier_surface_or_reserves_a_prefix() {
-        let index = builtin_index(&registry());
+        let index = index_with_preset(&registry());
         for rule in index.rules() {
             let spec = index.forest().get(rule.surface).expect("declared");
             assert_ne!(spec.seal, Seal::Barrier, "{}", rule.surface);
@@ -1295,7 +1354,7 @@ mod tests {
     fn the_shift_tolerant_defaults_match_their_shifted_spelling_too() {
         // The expansion is invisible in `rules()` — one rule, two LHS — so
         // this checks the trie directly. Shift+Esc must leave the filter box.
-        let index = builtin_index(&registry());
+        let index = index_with_preset(&registry());
         for key in [Key::Enter, Key::Escape] {
             let bare = KeyEvent::new(key, Modifiers::NONE);
             let shifted = KeyEvent::new(key, Modifiers::SHIFT);
@@ -1311,7 +1370,7 @@ mod tests {
         // level: Shift+j must not navigate. It is `J`, a different key. The
         // other half — the filter box tolerating exactly this — is
         // `the_shift_tolerant_defaults_match_their_shifted_spelling_too`.
-        let index = builtin_index(&registry());
+        let index = index_with_preset(&registry());
         assert!(resolve(&index, "dock", &[ch('j')]).is_some());
         assert!(resolve(
             &index,
@@ -1327,8 +1386,8 @@ mod tests {
         // golden snapshots depend on it. A hashed surface map would pass
         // every other test here and fail this one.
         let registry = registry();
-        let a = builtin_index(&registry);
-        let b = builtin_index(&registry);
+        let a = index_with_preset(&registry);
+        let b = index_with_preset(&registry);
         let names = |i: &BindingIndex| {
             i.rules()
                 .map(|r| (r.surface, r.lhs.clone(), r.target.clone()))
@@ -1698,7 +1757,7 @@ mod tests {
         // §6.4 example 2, end to end: `panelunmap` and `panelmap` are separate
         // verbs and rebinding needs both.
         let registry = registry();
-        let mut index = builtin_index(&registry);
+        let mut index = index_with_preset(&registry);
         user_ok(
             &mut index,
             "panelunmap panel <C-h>\npanelmap <physical> <void> <norepeat> panel <M-h> godotvim.focus.left",
@@ -1840,7 +1899,7 @@ mod tests {
         // per-verb capability expectation: the trigger family requires
         // nothing so the popup can be OPENED with none up, while
         // confirm/dismiss/navigate require the popup they act on.
-        let index = builtin_index(&registry());
+        let index = index_with_preset(&registry());
         assert_eq!(index.rules_on("editor.completion").count(), 4);
         let reg = registry();
         for rule in index.rules_on("editor.completion") {
@@ -1950,7 +2009,7 @@ mod tests {
         // it" — `godotvim.focus.cycle_next` ships no default on purpose,
         // because nothing is free on `panel`.
         let registry = registry();
-        let index = builtin_index(&registry);
+        let index = index_with_preset(&registry);
         assert!(index.any_rule_targets(registry.id_of("godotvim.item.next").unwrap()));
         assert!(!index.any_rule_targets(registry.id_of("godotvim.focus.cycle_next").unwrap()));
         assert!(!index.any_rule_targets(ActionId(9999)));

@@ -9,6 +9,9 @@
 // Top-level
 // ─────────────────────────────────────────────────────────────────────────────
 
+/// The prefix every user-visible GodotVim setting shares.
+pub(crate) const PREFIX: &str = "plugins/GodotVim/";
+
 pub(crate) const LOG_LEVEL: &str = "plugins/GodotVim/log_level";
 
 /// The revision the stored settings have been migrated to (see

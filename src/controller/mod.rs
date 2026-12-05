@@ -884,6 +884,14 @@ impl VimController {
         self.engine().mode()
     }
 
+    /// The mode the key planes see. After `d` the engine still reports
+    /// Normal (the operator waits in the parser), but `d<C-j>` must reach
+    /// the engine, not panel focus.
+    #[must_use]
+    pub(crate) fn key_mode(&self) -> vim_core::primitives::Mode {
+        key_mode(self.engine())
+    }
+
     /// Canonical Tier 1 cleanup: comprehensive internal reset when no editor
     /// is available (dead editor, panic recovery, tab switch).
     ///
@@ -1430,6 +1438,17 @@ impl VimController {
         let mode = session.engine().mode();
         let insert_like = mode.is_insert() || mode.is_replace();
         sync::note_host_key(session, insert_like, popup_open);
+    }
+}
+
+/// [`VimController::key_mode`] for any engine.
+#[must_use]
+pub(crate) fn key_mode(engine: &VimEngine) -> vim_core::primitives::Mode {
+    match (engine.mode(), engine.pending_operator()) {
+        (vim_core::primitives::Mode::Normal, Some((op, _, _))) => {
+            vim_core::primitives::Mode::OperatorPending(op)
+        }
+        (mode, _) => mode,
     }
 }
 

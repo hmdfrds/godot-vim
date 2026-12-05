@@ -10,13 +10,14 @@ use std::collections::HashMap;
 use vim_core::grammar::MapModePrefix;
 use vim_core::keymap::MappingKind;
 
+use super::panelmap::{has_live_preset_line, PanelLine};
 use super::parser;
 use super::presets::{PresetDefinition, PRESETS};
 use super::types::{
     mode_prefix_display, mode_prefixes_from_set, mode_set_from_prefix, ConfigDocument, ConfigLine,
-    MappingPayload, ModeSet, ParsedMapping,
+    MappingPayload, ModeSet, PanelPayload, ParsedMapping,
 };
-use super::writer;
+use super::writer::{self, PRESET_BLOCK_TITLE};
 
 // ─── View types ──────────────────────────────────────────────────────────
 
@@ -28,11 +29,32 @@ use super::writer;
 #[derive(Debug, Clone)]
 pub(crate) struct MappingGroupId(pub(crate) Vec<usize>);
 
-/// Index into `ConfigDocument.lines` for a single preset mapping.
-///
-/// `pub(crate)` inner so the dialog can store/read it as tree-item metadata.
-#[derive(Debug, Clone)]
-pub(crate) struct PresetId(pub(crate) usize);
+/// A row of the presets tree.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PresetId {
+    /// Index into `ConfigDocument.lines` of a preset the file holds.
+    Line(usize),
+    /// Index into [`PRESETS`], for a file that holds no preset yet: the
+    /// preset block is written only when one is toggled.
+    Shipped(usize),
+}
+
+impl PresetId {
+    /// As tree-item metadata: a line as itself, a shipped preset below zero.
+    pub(crate) fn to_meta(self) -> i64 {
+        match self {
+            Self::Line(i) => i64::try_from(i).unwrap_or(i64::MAX),
+            Self::Shipped(i) => -1 - i64::try_from(i).unwrap_or(i64::MAX - 1),
+        }
+    }
+
+    pub(crate) fn from_meta(meta: i64) -> Self {
+        match usize::try_from(meta) {
+            Ok(i) => Self::Line(i),
+            Err(_) => Self::Shipped(usize::try_from(-1 - meta).unwrap_or(usize::MAX)),
+        }
+    }
+}
 
 /// A visual row in the user-mappings tree, merging config lines that share
 /// the same LHS + RHS + Kind into combined mode checkboxes.
@@ -76,9 +98,17 @@ impl MappingService {
         }
     }
 
-    pub fn default_config() -> Self {
-        let text = writer::generate_default_config(PRESETS);
-        Self::from_text(&text)
+    /// The file at `path` as `read` finds it. Takes no writer: opening never
+    /// creates the file.
+    pub fn open(path: &str, read: impl FnOnce(&str) -> Option<String>) -> Self {
+        read(path).map_or_else(Self::for_missing_file, |text| Self::from_text(&text))
+    }
+
+    /// What the dialog edits when the config file does not exist: the header
+    /// only, so the first edit writes that edit and nothing else (no leader,
+    /// no `timeoutlen` over the Editor Setting).
+    pub fn for_missing_file() -> Self {
+        Self::from_text(&writer::generate_header())
     }
 
     pub fn to_text(&self) -> String {
@@ -144,7 +174,25 @@ impl MappingService {
         groups
     }
 
+    /// The file's presets, or every shipped preset, off, when it has none.
     pub fn preset_mappings(&self) -> Vec<PresetRow> {
+        if !self.has_presets() {
+            return PRESETS
+                .iter()
+                .enumerate()
+                .map(|(i, preset)| {
+                    let parsed = preset.to_parsed();
+                    PresetRow {
+                        id: PresetId::Shipped(i),
+                        modes_display: mode_prefix_display(parsed.modes).to_string(),
+                        lhs: parsed.lhs,
+                        rhs: parsed.rhs,
+                        category: preset.category,
+                        enabled: false,
+                    }
+                })
+                .collect();
+        }
         let mut rows = Vec::new();
 
         for (doc_idx, line) in self.doc.lines.iter().enumerate() {
@@ -163,7 +211,7 @@ impl MappingService {
             let category = find_preset_category(parsed);
 
             rows.push(PresetRow {
-                id: PresetId(doc_idx),
+                id: PresetId::Line(doc_idx),
                 lhs: parsed.lhs.clone(),
                 rhs: parsed.rhs.clone(),
                 modes_display,
@@ -274,16 +322,116 @@ impl MappingService {
     }
 
     pub fn toggle_preset(&mut self, id: &PresetId, enabled: bool) {
-        if id.0 < self.doc.lines.len() {
-            if let ConfigLine::Mapping(payload) = &mut self.doc.lines[id.0] {
-                payload.enabled = enabled;
+        let index = match *id {
+            PresetId::Line(index) => Some(index),
+            PresetId::Shipped(shipped) => {
+                let Some(preset) = PRESETS.get(shipped) else {
+                    return;
+                };
+                if !self.has_presets() {
+                    self.add_preset_block();
+                }
+                self.doc.lines.iter().position(|line| {
+                    matches!(line, ConfigLine::Mapping(p)
+                        if p.preset_id.is_some()
+                            && p.parsed.lhs == preset.lhs
+                            && p.parsed.rhs == preset.rhs)
+                })
             }
+        };
+        if let Some(ConfigLine::Mapping(payload)) = index.and_then(|i| self.doc.lines.get_mut(i)) {
+            payload.enabled = enabled;
         }
+    }
+
+    fn has_presets(&self) -> bool {
+        self.doc
+            .lines
+            .iter()
+            .any(|line| matches!(line, ConfigLine::Mapping(p) if p.preset_id.is_some()))
+    }
+
+    /// The generator's preset block, every preset off.
+    fn add_preset_block(&mut self) {
+        let lines = &mut self.doc.lines;
+        if lines.last().is_some_and(|l| *l != ConfigLine::BlankLine) {
+            lines.push(ConfigLine::BlankLine);
+        }
+        lines.push(ConfigLine::Comment(PRESET_BLOCK_TITLE.to_owned()));
+        lines.extend(PRESETS.iter().map(|preset| {
+            ConfigLine::Mapping(Box::new(MappingPayload {
+                preset_id: Some(String::new()),
+                enabled: false,
+                parsed: preset.to_parsed(),
+            }))
+        }));
     }
 
     pub fn set_timeoutlen(&mut self, ms: u32) {
         self.doc.set_timeoutlen(ms);
     }
+
+    /// The Panel keys checkbox: on when the file has a live `panelmap
+    /// preset`, judged on the text as the upgrade notice judges it.
+    pub fn panel_keys(&self) -> PanelKeys {
+        let on = has_live_preset_line(&self.to_text());
+        let mut without = Self {
+            doc: self.doc.clone(),
+        };
+        without.remove_preset_lines();
+        PanelKeys {
+            on,
+            // A form the dialog does not parse, such as `set so=5 | panelmap
+            // preset`, keeps the preset on after the dialog's lines go.
+            editable: !has_live_preset_line(&without.to_text()),
+        }
+    }
+
+    /// Add or remove the `panelmap preset` line. Adding turns on a disabled
+    /// one or the template's commented one in place, else appends it.
+    pub fn set_panel_keys(&mut self, on: bool) {
+        if !on {
+            self.remove_preset_lines();
+            return;
+        }
+        if self.panel_keys().on {
+            return;
+        }
+        let lines = &mut self.doc.lines;
+        let disabled = lines.iter().position(
+            |l| matches!(l, ConfigLine::PanelMap(p) if !p.enabled && p.parsed == PanelLine::Preset),
+        );
+        let template = || {
+            lines.iter().position(
+                |l| matches!(l, ConfigLine::Comment(c) if c.trim() == TEMPLATE_PRESET_COMMENT),
+            )
+        };
+        let line = ConfigLine::PanelMap(Box::new(PanelPayload {
+            enabled: true,
+            parsed: PanelLine::Preset,
+        }));
+        match disabled.or_else(template) {
+            Some(index) => lines[index] = line,
+            None => lines.push(line),
+        }
+    }
+
+    fn remove_preset_lines(&mut self) {
+        self.doc.lines.retain(
+            |l| !matches!(l, ConfigLine::PanelMap(p) if p.enabled && p.parsed == PanelLine::Preset),
+        );
+    }
+}
+
+/// The commented line `:mkvimrc`'s template carries.
+const TEMPLATE_PRESET_COMMENT: &str = "\" panelmap preset";
+
+/// What the Panel keys checkbox shows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct PanelKeys {
+    pub on: bool,
+    /// False when unticking could not turn the preset off.
+    pub editable: bool,
 }
 
 // ─── Helpers ─────────────────────────────────────────────────────────────
@@ -482,11 +630,205 @@ nnoremap <Space>w :save<CR>
         assert_eq!(svc.timeoutlen(), Some(2000));
     }
 
+    fn has_leader_or_timeout(text: &str) -> bool {
+        text.contains("mapleader") || text.contains("timeoutlen")
+    }
+
+    /// The dialog's file I/O over an in-memory store: `open` reads, a save
+    /// writes `to_text()`.
+    #[derive(Default)]
+    struct Store(std::cell::RefCell<HashMap<String, String>>);
+
+    impl Store {
+        fn open(&self, path: &str) -> MappingService {
+            MappingService::open(path, |p| self.0.borrow().get(p).cloned())
+        }
+        fn save(&self, path: &str, svc: &MappingService) {
+            self.0.borrow_mut().insert(path.to_owned(), svc.to_text());
+        }
+        fn get(&self, path: &str) -> Option<String> {
+            self.0.borrow().get(path).cloned()
+        }
+    }
+
+    const USER: &str = "user://.godot-vimrc";
+
     #[test]
-    fn default_config_has_presets() {
-        let svc = MappingService::default_config();
-        let presets = svc.preset_mappings();
-        assert!(!presets.is_empty());
+    fn opening_a_missing_file_leaves_no_file_and_an_edit_writes_only_itself() {
+        let store = Store::default();
+        let mut svc = store.open(USER);
+        assert_eq!(store.get(USER), None);
+        svc.add_mapping("jk", "<Esc>", MappingKind::NonRecursive);
+        store.save(USER, &svc);
+        let text = store.get(USER).unwrap();
+        assert_eq!(
+            text,
+            format!("{}nnoremap jk <Esc>\n", writer::generate_header())
+        );
+        assert!(!has_leader_or_timeout(&text), "{text}");
+    }
+
+    #[test]
+    fn opening_an_existing_file_reads_it() {
+        let store = Store::default();
+        store
+            .0
+            .borrow_mut()
+            .insert(USER.into(), sample_config().into());
+        let svc = store.open(USER);
+        assert_eq!(svc.to_text(), sample_config());
+        assert_eq!(svc.timeoutlen(), Some(500));
+    }
+
+    fn tick(store: &Store, path: &str, on: bool) -> String {
+        let mut svc = store.open(path);
+        svc.set_panel_keys(on);
+        store.save(path, &svc);
+        assert_eq!(store.open(path).panel_keys().on, on);
+        store.get(path).unwrap()
+    }
+
+    #[test]
+    fn ticking_panel_keys_on_a_missing_file_writes_the_header_and_the_line_only() {
+        let store = Store::default();
+        assert!(!store.open(USER).panel_keys().on);
+        let text = tick(&store, USER, true);
+        assert_eq!(
+            text,
+            format!("{}panelmap preset\n", writer::generate_header())
+        );
+        assert!(!has_leader_or_timeout(&text), "{text}");
+        assert!(!text.contains(PRESET_BLOCK_TITLE), "{text}");
+        let text = tick(&store, USER, false);
+        assert_eq!(text, writer::generate_header());
+    }
+
+    #[test]
+    fn panel_keys_round_trip_on_an_existing_file_touches_only_the_line() {
+        let store = Store::default();
+        store
+            .0
+            .borrow_mut()
+            .insert(USER.into(), sample_config().into());
+        let on = tick(&store, USER, true);
+        assert_eq!(on, format!("{}panelmap preset\n", sample_config()));
+        // Ticking again adds no second line.
+        assert_eq!(tick(&store, USER, true), on);
+        assert_eq!(tick(&store, USER, false), sample_config());
+    }
+
+    #[test]
+    fn ticking_panel_keys_uses_the_templates_commented_line_in_place() {
+        let template = writer::generate_default_config(PRESETS);
+        let store = Store::default();
+        store.0.borrow_mut().insert(USER.into(), template.clone());
+        let on = tick(&store, USER, true);
+        assert_eq!(
+            on,
+            template.replace("\n\" panelmap preset\n", "\npanelmap preset\n")
+        );
+        let off = tick(&store, USER, false);
+        assert_eq!(off, template.replace("\n\" panelmap preset\n", "\n"));
+    }
+
+    #[test]
+    fn ticking_panel_keys_turns_a_disabled_line_back_on() {
+        let mut svc = MappingService::from_text("\" disabled: panelmap preset\nset so=5\n");
+        assert!(!svc.panel_keys().on);
+        svc.set_panel_keys(true);
+        assert_eq!(svc.to_text(), "panelmap preset\nset so=5\n");
+    }
+
+    #[test]
+    fn a_preset_line_the_dialog_cannot_remove_greys_the_checkbox() {
+        for text in ["set so=5 | panelmap preset\n", ":panelmap preset\n"] {
+            let mut svc = MappingService::from_text(text);
+            assert_eq!(
+                svc.panel_keys(),
+                PanelKeys {
+                    on: true,
+                    editable: false
+                },
+                "{text}"
+            );
+            svc.set_panel_keys(true);
+            assert_eq!(svc.to_text(), text);
+        }
+        let svc = MappingService::from_text("panelmap preset\n");
+        assert_eq!(
+            svc.panel_keys(),
+            PanelKeys {
+                on: true,
+                editable: true
+            }
+        );
+    }
+
+    #[test]
+    fn a_missing_file_is_edited_as_the_header_alone() {
+        let svc = MappingService::for_missing_file();
+        assert_eq!(svc.to_text(), writer::generate_header());
+        assert_eq!(svc.timeoutlen(), None);
+        assert!(svc.user_mappings("").is_empty());
+    }
+
+    #[test]
+    fn a_file_without_presets_offers_every_shipped_preset_off() {
+        for svc in [
+            MappingService::for_missing_file(),
+            MappingService::from_text("set so=5\n"),
+        ] {
+            let rows = svc.preset_mappings();
+            assert_eq!(rows.len(), PRESETS.len());
+            assert!(rows.iter().all(|r| !r.enabled));
+            assert_eq!(rows[1].id, PresetId::Shipped(1));
+            assert_eq!(rows[1].lhs, PRESETS[1].lhs);
+            assert_eq!(rows[1].category, PRESETS[1].category);
+        }
+    }
+
+    #[test]
+    fn toggling_a_shipped_preset_writes_the_block_with_that_one_on() {
+        let mut svc = MappingService::for_missing_file();
+        let row = svc.preset_mappings()[2].clone();
+        svc.toggle_preset(&row.id, true);
+        let text = svc.to_text();
+        assert!(!has_leader_or_timeout(&text), "{text}");
+        assert!(text.starts_with(&writer::generate_header()), "{text}");
+        assert!(text.contains(PRESET_BLOCK_TITLE), "{text}");
+        let rows = svc.preset_mappings();
+        assert_eq!(rows.len(), PRESETS.len());
+        assert!(matches!(rows[2].id, PresetId::Line(_)));
+        let on: Vec<_> = rows.iter().filter(|r| r.enabled).map(|r| &r.lhs).collect();
+        assert_eq!(on, [&row.lhs]);
+        // The written block reads back as the same presets.
+        let reread = MappingService::from_text(&text).preset_mappings();
+        assert_eq!(reread.len(), PRESETS.len());
+        assert!(reread[2].enabled);
+    }
+
+    #[test]
+    fn a_preset_block_goes_after_the_users_lines_behind_a_blank() {
+        let mut svc = MappingService::from_text("set so=5\n");
+        svc.toggle_preset(&PresetId::Shipped(0), true);
+        let text = svc.to_text();
+        assert!(
+            text.starts_with(&format!("set so=5\n\n{PRESET_BLOCK_TITLE}\n")),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn preset_ids_survive_tree_metadata() {
+        for id in [
+            PresetId::Line(0),
+            PresetId::Line(41),
+            PresetId::Shipped(0),
+            PresetId::Shipped(7),
+        ] {
+            assert_eq!(PresetId::from_meta(id.to_meta()), id);
+        }
+        assert_eq!(PresetId::Shipped(0).to_meta(), -1);
     }
 
     #[test]
