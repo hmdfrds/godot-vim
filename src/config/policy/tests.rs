@@ -657,6 +657,6 @@ fn a_load_prints_its_first_lines_and_counts_the_rest() {
     );
     assert_eq!(
         output[MAX_REPORT_LINES],
-        "5 more not shown; the status bar counts every error and refused command"
+        "5 more not shown; the status bar counts every error, refused command and ignored option"
     );
 }

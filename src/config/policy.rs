@@ -15,6 +15,7 @@ use vim_core::grammar::Reach;
 use vim_core::keymap::MappingKind;
 
 use super::cmdline_judge::SandboxLineJudge;
+use super::indent_lines::IndentSet;
 use super::source::{SourceEnv, SourceTarget};
 use crate::actions::action::ActionRegistry;
 use crate::ftplugin::FiletypeCommand;
@@ -84,6 +85,7 @@ pub(crate) struct LoadPolicy<'a> {
     filetype: Vec<FiletypeCommand>,
     panel_lines: Vec<(u32, String)>,
     ignored_panel_lines: usize,
+    indent_sets: Vec<IndentSet>,
 }
 
 impl<'a> LoadPolicy<'a> {
@@ -98,6 +100,7 @@ impl<'a> LoadPolicy<'a> {
             filetype: Vec::new(),
             panel_lines: Vec::new(),
             ignored_panel_lines: 0,
+            indent_sets: Vec::new(),
         }
     }
 
@@ -136,6 +139,12 @@ impl<'a> LoadPolicy<'a> {
 
     pub(crate) const fn ignored_panel_lines(&self) -> usize {
         self.ignored_panel_lines
+    }
+
+    /// The `expandtab`, `shiftwidth` and `tabstop` values the allowed
+    /// commands set, in order, with their file and line.
+    pub(crate) fn take_indent_sets(&mut self) -> Vec<IndentSet> {
+        std::mem::take(&mut self.indent_sets)
     }
 
     fn decide(&self, command: &ConfigCommand<'_>, tier: Tier) -> Decision {
@@ -255,7 +264,11 @@ impl<'a> LoadPolicy<'a> {
 impl ConfigHost for LoadPolicy<'_> {
     fn judge(&mut self, command: &ConfigCommand<'_>) -> Verdict {
         match self.decide(command, Tier::of(command.trust)) {
-            Decision::Allow => Verdict::Allow,
+            Decision::Allow => {
+                self.indent_sets
+                    .extend(super::indent_lines::sets_of(command));
+                Verdict::Allow
+            }
             Decision::Refuse(error) => Verdict::Refuse(error.into()),
             Decision::Ignore => Verdict::Claim,
             Decision::Filetype(filetype) => {

@@ -79,6 +79,9 @@ func _modes() -> void:
 	for bar in ["3 lines yanked", "E492: Not an editor command: x", ":set tw?", "-- INSERT --", "NORMAL extra", ""]:
 		_check(C.mode_of(bar) == null, "no mode in %s" % JSON.stringify(bar))
 	_check(C.mode_of(null) == null, "no bar, no mode")
+	for bar in ["user://.godot-vimrc: 1 error; see Output or :messages", "user://.godot-vimrc: 1 option ignored: Godot sets indentation; see Output"]:
+		_check(C.is_load_report(bar), "load report %s" % bar)
+	_check(not C.is_load_report("textwidth=80"), "an option is no load report")
 
 
 func _stated() -> void:

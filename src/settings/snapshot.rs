@@ -170,12 +170,46 @@ pub(crate) struct SettingsSnapshot {
     pub(crate) inccommand: InccommandMode,
     pub(crate) log_level: crate::logging::LogLevel,
     pub(crate) line_number_mode: LineNumberMode,
+    /// Godot's own Show Line Numbers, `text_editor/appearance/gutters/show_line_numbers`.
+    pub(crate) show_line_numbers: bool,
     pub(crate) shell_execution: ShellExecution,
     pub(crate) file_access_scope: FileAccessScope,
     pub(crate) project_vimrc: ProjectVimrc,
 }
 
+impl LineNumberMode {
+    /// The Vim options that draw this mode: `(number, relativenumber)`.
+    pub(crate) fn options(self) -> (bool, bool) {
+        match self {
+            Self::None => (false, false),
+            Self::Absolute => (true, false),
+            Self::Relative => (false, true),
+            Self::Hybrid => (true, true),
+        }
+    }
+
+    /// The mode a `(number, relativenumber)` pair draws.
+    pub(crate) fn from_options(number: bool, relativenumber: bool) -> Self {
+        match (number, relativenumber) {
+            (false, false) => Self::None,
+            (true, false) => Self::Absolute,
+            (false, true) => Self::Relative,
+            (true, true) => Self::Hybrid,
+        }
+    }
+}
+
 impl SettingsSnapshot {
+    /// The `number` and `relativenumber` every editor starts from before a
+    /// vimrc: Line Number Mode, or neither while Godot hides line numbers.
+    pub(crate) fn line_number_seed(&self) -> (bool, bool) {
+        if self.show_line_numbers {
+            self.line_number_mode.options()
+        } else {
+            (false, false)
+        }
+    }
+
     /// The engine options that changed since `prev`, as `(id, value)`
     /// pairs. `None` yields every field (startup, the enable edge, and after
     /// anything that may have rebuilt the engine). The controller routes
@@ -246,6 +280,15 @@ impl SettingsSnapshot {
         if changed(|a, b| a.smartcase == b.smartcase) {
             out.push((OptionId::SmartCase, OptionValue::Bool(self.smartcase)));
         }
+        // Both on either change: a new mode, or Show Line Numbers, re-seeds
+        // the pair even where it computes the same values.
+        if changed(|a, b| {
+            a.line_number_mode == b.line_number_mode && a.show_line_numbers == b.show_line_numbers
+        }) {
+            let (number, relativenumber) = self.line_number_seed();
+            out.push((OptionId::Number, OptionValue::Bool(number)));
+            out.push((OptionId::RelativeNumber, OptionValue::Bool(relativenumber)));
+        }
         out
     }
 }
@@ -275,6 +318,7 @@ impl SettingsSnapshot {
             back_as_escape: true,
             code_complete_enabled: true,
             line_number_mode: LineNumberMode::Hybrid,
+            show_line_numbers: true,
             inccommand: InccommandMode::Nosplit,
             highlight_yank_duration: 150,
             cursor: CursorSettings {
@@ -649,5 +693,40 @@ mod tests {
         next.apply_delta(Some(&prev), engine.options_mut());
 
         assert_eq!(engine.options().textwidth(), 60);
+    }
+
+    #[test]
+    fn line_numbers_are_pushed_only_when_mode_or_show_changes() {
+        use vim_core::primitives::OptionId;
+        let ids = |next: &SettingsSnapshot, prev: &SettingsSnapshot| {
+            next.option_delta(Some(prev))
+                .into_iter()
+                .map(|(id, _)| id)
+                .filter(|id| matches!(id, OptionId::Number | OptionId::RelativeNumber))
+                .count()
+        };
+        let prev = make_snapshot(5, 0, 1000);
+        assert_eq!(ids(&prev.clone(), &prev), 0);
+        let mut mode = prev.clone();
+        mode.line_number_mode = LineNumberMode::Relative;
+        assert_eq!(ids(&mode, &prev), 2);
+        let mut show = prev.clone();
+        show.show_line_numbers = false;
+        assert_eq!(ids(&show, &prev), 2);
+
+        let mut opts = vim_core::VimOptions::default();
+        show.apply_delta(None, &mut opts);
+        assert!(!opts.number() && !opts.relativenumber());
+        mode.apply_delta(None, &mut opts);
+        assert!(!opts.number() && opts.relativenumber());
+    }
+
+    #[test]
+    fn a_mode_and_its_options_round_trip() {
+        use LineNumberMode as M;
+        for mode in [M::None, M::Absolute, M::Relative, M::Hybrid] {
+            let (number, relativenumber) = mode.options();
+            assert_eq!(LineNumberMode::from_options(number, relativenumber), mode);
+        }
     }
 }

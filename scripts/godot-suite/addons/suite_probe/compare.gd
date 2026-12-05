@@ -51,7 +51,7 @@ const MODE_RE := "^(?:recording @. )?(NORMAL|INSERT|VISUAL|V-LINE|V-BLOCK|SELECT
 
 # The vimrc load report a startup with errors or refusals leaves in the
 # status bar of the first editor (src/config/source.rs, `status`).
-const LOAD_REPORT_RE := "(?:; see Output or :messages|panel keys come from the active config only)$"
+const LOAD_REPORT_RE := "(?:; see Output(?: or :messages)?|panel keys come from the active config only)$"
 
 const HARNESS_RE := "^(?:now|confirm|reopen|undo|redo|wait(?::\\d+)?|(?:snap|set):[a-z0-9_-]+|select:\\d+,\\d+,\\d+,\\d+|(?:[SC]-)*(?:press|move|release|click):\\d+,\\d+)$"
 

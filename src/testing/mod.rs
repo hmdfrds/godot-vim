@@ -19,6 +19,9 @@ mod cmdline_judge_tests;
 mod history_tests;
 
 #[cfg(test)]
+mod indent_tests;
+
+#[cfg(test)]
 mod sync_tests;
 
 #[cfg(test)]

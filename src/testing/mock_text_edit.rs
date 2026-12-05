@@ -157,6 +157,8 @@ pub(crate) struct MockTextEdit {
     pub(crate) in_string: bool,
     /// `Input.is_mouse_button_pressed(LEFT)`.
     pub(crate) left_button_held: bool,
+    /// Godot's indent for this editor: Tabs, size 4, as Godot's defaults.
+    pub(crate) indent: crate::controller::indent::Indent,
 }
 
 impl MockTextEdit {
@@ -197,6 +199,11 @@ impl MockTextEdit {
             popup_paths: false,
             in_string: false,
             left_button_held: false,
+            indent: crate::controller::indent::Indent {
+                expandtab: false,
+                shiftwidth: 4,
+                tabstop: 4,
+            },
         }
     }
 

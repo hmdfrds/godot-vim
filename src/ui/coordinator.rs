@@ -256,7 +256,8 @@ impl UiCoordinator {
 
         self.native_caret.detach(editor);
 
-        if let Some(caret_type) = self.saved.caret_type.take() {
+        if let Some(captured) = self.saved.caret_type.take() {
+            let caret_type = godot_caret_type(editor).unwrap_or(captured);
             editor.set_caret_type(caret_type);
         }
         self.soft_keyboard.detach(editor);
@@ -425,7 +426,8 @@ impl UiCoordinator {
         }
         self.search_hl.update(editor, effective_search, hlsearch);
 
-        // ── 4. Line numbers (signal-driven, no per-keystroke update) ────
+        // ── 4. Line numbers: the mode here, the rest signal-driven ──────
+        self.set_line_numbers(snap.line_numbers);
 
         // ── 5. Inccommand preview ────────────────────────────────────────
         // No gate on the Inccommand setting here: the engine emits a preview
@@ -568,12 +570,33 @@ impl UiCoordinator {
             self.cursor_enabled = snapshot.cursor.enabled;
         }
 
-        with_valid_overlay!(self.line_numbers, |ln| {
-            ln.bind_mut().set_mode(snapshot.line_number_mode);
-        });
-
         with_valid_overlay!(self.status_bar, |bar| {
             bar.bind_mut().apply_colors(&snapshot.status_bar);
+        });
+    }
+
+    /// Draw the gutter for the attached editor's `number` and
+    /// `relativenumber`. A no-op when they have not changed.
+    pub(crate) fn set_line_numbers(&mut self, view: crate::types::LineNumberView) {
+        with_valid_overlay!(self.line_numbers, |ln| {
+            ln.bind_mut().set_mode(view.mode, view.explicit);
+        });
+    }
+
+    /// Put back the caret type and hidden or shown line numbers after Godot
+    /// re-applied its settings to every tab, which resets both
+    /// (`CodeTextEditor::update_editor_settings`).
+    pub(crate) fn reassert_after_godot_settings(
+        &mut self,
+        editor: &mut Gd<CodeEdit>,
+        mode: Mode,
+        cursor_count: usize,
+    ) {
+        if !self.cursor_enabled || cursor_count > 1 {
+            editor.set_caret_type(mode_to_native_caret(mode));
+        }
+        with_valid_overlay!(self.line_numbers, |ln| {
+            ln.bind_mut().reread_settings();
         });
     }
 
@@ -678,6 +701,31 @@ fn create_overlay<T: NewAlloc + Inherits<Control> + Inherits<Node>>(
     control.set_z_index(z_index);
     editor.add_child(&overlay.clone().upcast::<Node>());
     overlay
+}
+
+/// 0 line, 1 block; applied per tab (code_editor.cpp@4.5:1112).
+const CARET_TYPE_SETTING: &str = "text_editor/appearance/caret/type";
+
+/// Godot's live `text_editor/appearance/caret/type` for a CodeEdit that
+/// CodeTextEditor manages, which applies that setting to it; `None` for any
+/// other CodeEdit, which keeps the type it had at attach.
+fn godot_caret_type(editor: &Gd<CodeEdit>) -> Option<CaretType> {
+    if !super::line_numbers::is_managed_by_code_text_editor(editor) {
+        return None;
+    }
+    let settings = godot::classes::EditorInterface::singleton().get_editor_settings()?;
+    // Godot reads it with `operator int()`, and a value set from a script
+    // may be stored as a float.
+    let value = settings.get_setting(CARET_TYPE_SETTING);
+    let value = value
+        .try_to::<i64>()
+        .ok()
+        .or_else(|| value.try_to::<f64>().ok().map(|f| f as i64))?;
+    match value {
+        0 => Some(CaretType::LINE),
+        1 => Some(CaretType::BLOCK),
+        _ => None,
+    }
 }
 
 /// Fallback when VimCursor is disabled: Insert -> line, everything else -> block.
