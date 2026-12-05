@@ -881,6 +881,41 @@ impl GodotVimCore {
         }
     }
 
+    /// Deferred from a left-button release on the attached editor.
+    #[func]
+    fn on_pointer_released(&mut self) {
+        if self.controller.is_none() {
+            return;
+        }
+        let ok = panic_guard(
+            "on_pointer_released",
+            || {
+                self.on_pointer_released_impl();
+                true
+            },
+            false,
+        );
+        if !ok {
+            self.recover_controller_from_panic();
+        }
+    }
+
+    /// The attached editor lost focus: a pointer gesture ends with it,
+    /// unless a press gave the focus back before this deferred call.
+    #[func]
+    fn on_editor_focus_exited(&mut self) {
+        if self
+            .attached_editor
+            .as_ref()
+            .is_some_and(|e| e.is_instance_valid() && e.has_focus())
+        {
+            return;
+        }
+        if let Some(controller) = &mut self.controller {
+            controller.reset_pointer();
+        }
+    }
+
     /// Signal handler for `text_set`. Fired when `CodeEdit.set_text()` is
     /// called programmatically (file reload, VCS revert). `set_text` is one
     /// undoable operation, so the reload is pulled as an edit; only when
@@ -940,10 +975,17 @@ impl GodotVimCore {
                     return true;
                 }
                 let controller = self.controller.as_mut().unwrap();
+                let mode_before = controller.mode();
                 if controller.pull_signal() {
                     log::debug!("on_text_changed: reconciled external text change");
                     self.caret_reconciler
                         .expect_vim_move(editor.get_caret_line(), editor.get_caret_column());
+                    // Godot's undo leaves Visual, and Visual follows other edits:
+                    // the bar and the overlays show it now, not at the next key.
+                    let mode = controller.mode();
+                    if mode != mode_before || mode.is_visual_or_select() {
+                        self.refresh_ui();
+                    }
                 }
                 true
             },

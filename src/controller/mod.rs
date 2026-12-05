@@ -22,6 +22,7 @@ mod pipeline_outcome;
 mod process;
 pub(crate) mod reconcile;
 pub(crate) mod sync;
+pub(crate) mod view;
 pub(crate) mod vimdebug;
 
 pub(crate) use pipeline_outcome::PipelineOutcome;
@@ -1001,12 +1002,6 @@ impl VimController {
         editor.deselect();
     }
 
-    /// Sync sticky column from a mouse click or external caret move.
-    /// This is the only shell-side write path; the engine owns the column.
-    pub(crate) fn set_engine_sticky_column(&mut self, col: usize) {
-        self.engine_mut().set_sticky_column(col);
-    }
-
     #[must_use]
     pub(crate) fn has_pending_mapping(&self) -> bool {
         self.engine().has_pending_mapping()
@@ -1324,7 +1319,7 @@ impl VimController {
         let ControllerPhase::Attached { ref mut session } = self.phase else {
             return false;
         };
-        sync::pull(session, sync::Reason::Signal).edit.is_some()
+        sync::pull_now(session, sync::Reason::Signal).edit.is_some()
     }
 
     /// Record what Godot changed in this buffer while it was not attached
@@ -1334,7 +1329,7 @@ impl VimController {
         let ControllerPhase::Attached { ref mut session } = self.phase else {
             return;
         };
-        sync::pull(session, sync::Reason::Attach);
+        sync::pull_now(session, sync::Reason::Attach);
         process::finish_undo_entry(session);
     }
 
@@ -1404,57 +1399,59 @@ impl VimController {
         process::resolve_mapping_timeout_impl(&mut entry, &mut self.ctx, editor);
     }
 
-    /// Process a mouse drag selection detected by `on_caret_changed`.
-    /// Returns `true` if any effects were produced.
-    pub(crate) fn process_mouse_selection(
+    /// A left-button event on the attached editor, before Godot handles
+    /// it. Returns `true` when it changed the engine (a press in Visual
+    /// clicks out of it).
+    pub(crate) fn pointer_event(
         &mut self,
-        editor: &mut Gd<CodeEdit>,
-        anchor_line: i32,
-        anchor_col: i32,
-        head_line: i32,
-        head_col: i32,
-        shape: vim_core::primitives::SelectionShape,
+        event: view::PointerEvent,
+        mode: sync::SelectionMode,
     ) -> bool {
         let ControllerPhase::Attached { ref mut session } = self.phase else {
-            return false; // Not attached — nothing to process
+            return false;
         };
-
-        let mut entry = sync::begin_entry(session, sync::Reason::Caret);
-
-        // Byte offsets from line/col in the text cache, current after the pull.
-        let (anchor_offset, head_offset) = {
-            let host = entry.host();
-            let (text, li) = (host.text_cache(), host.line_index());
-            (
-                li.line_col_to_byte(text, anchor_line, anchor_col),
-                li.line_col_to_byte(text, head_line, head_col),
-            )
-        };
-
-        let result = entry.process_mouse_selection(anchor_offset, head_offset, shape);
-
-        // Handle any deferred actions (window nav from mouse selection is unlikely but safe).
-        for action in &result.deferred_actions {
-            match action {
-                vim_core::execution::host_api::DeferredAction::WindowNav(nav) => {
-                    if let Some(nav_action) = process::convert_window_nav_action(*nav) {
-                        let control: Gd<godot::classes::Control> = editor.clone().upcast();
-                        crate::navigation::handle_window_nav_action(&control, nav_action);
-                    }
-                }
-                _ => {
-                    log::warn!(
-                        "process_mouse_selection: unhandled deferred action {:?}",
-                        action
-                    );
-                }
-            }
+        let in_visual = session.engine().mode().is_visual_or_select();
+        let gesture = &mut session.host_mut().host_sync_mut().gesture;
+        if !view::record_pointer(gesture, event, mode, in_visual) {
+            return false;
         }
-
-        // Ensure undo groups are balanced after mouse selection processing.
+        let mut entry = sync::begin_entry(session, sync::Reason::Caret);
+        let changed = view::click_out(&mut entry);
+        process::finish_engine_pass(&mut entry, None);
         process::finish_undo_entry(&mut entry);
+        changed
+    }
 
-        result.consumed
+    /// The view after a caret change godot-vim did not make, or after a
+    /// release. Returns `true` when the engine or the editor changed.
+    pub(crate) fn caret_step(&mut self, route: view::Route) -> bool {
+        let ControllerPhase::Attached { ref mut session } = self.phase else {
+            return false;
+        };
+        let mut entry = sync::begin_entry(session, sync::Reason::Caret);
+        let changed = view::caret_step(&mut entry, route);
+        if changed {
+            process::finish_engine_pass(&mut entry, None);
+        }
+        process::finish_undo_entry(&mut entry);
+        changed
+    }
+
+    /// The left button was already down when the editor was attached: the
+    /// press that focused it opened a gesture nobody saw.
+    pub(crate) fn seed_pointer(&mut self, left_down: bool) {
+        if let ControllerPhase::Attached { ref mut session } = self.phase {
+            session.host_mut().host_sync_mut().gesture = if left_down {
+                crate::state::sync::PointerGesture::pressed()
+            } else {
+                crate::state::sync::PointerGesture::default()
+            };
+        }
+    }
+
+    /// The editor lost focus: no gesture survives it.
+    pub(crate) fn reset_pointer(&mut self) {
+        self.seed_pointer(false);
     }
 }
 

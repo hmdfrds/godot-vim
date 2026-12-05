@@ -437,25 +437,6 @@ pub(crate) fn f32_to_i32_sat(val: f32) -> i32 {
     }
 }
 
-/// Godot char column (Unicode scalars) -> grapheme column (user-perceived characters).
-///
-/// Godot's `get_caret_column()` counts codepoints, but vim-core's sticky column
-/// counts grapheme clusters. These differ for combining marks (e.g., `e` + `\u{0301}`
-/// = 2 codepoints, 1 grapheme) and multi-codepoint emoji. ASCII text is unaffected.
-pub(crate) fn char_col_to_grapheme_col(line_text: &str, char_col: usize) -> usize {
-    use unicode_segmentation::UnicodeSegmentation;
-    let mut chars_seen = 0usize;
-    let mut grapheme_col = 0usize;
-    for grapheme in line_text.graphemes(true) {
-        if chars_seen >= char_col {
-            break;
-        }
-        chars_seen += grapheme.chars().count();
-        grapheme_col += 1;
-    }
-    grapheme_col
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -864,21 +845,6 @@ mod tests {
                         prop_assert_eq!(back, Some(offset),
                             "Unicode round-trip failed: offset={} -> ({},{}) -> {:?}",
                             offset, lc.line, lc.col, back);
-                    }
-                }
-            }
-
-            /// Grapheme columns are always <= char columns, because a single
-            /// grapheme cluster can span multiple Unicode code points.
-            #[test]
-            fn grapheme_col_le_char_col(text in arb_unicode_doc()) {
-                for line_text in text.lines() {
-                    let char_count = line_text.chars().count();
-                    for char_col in 0..=char_count {
-                        let grapheme_col = char_col_to_grapheme_col(line_text, char_col);
-                        prop_assert!(grapheme_col <= char_col,
-                            "grapheme_col ({}) > char_col ({}) for line {:?}",
-                            grapheme_col, char_col, line_text);
                     }
                 }
             }

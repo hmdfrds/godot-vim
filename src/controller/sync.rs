@@ -49,9 +49,15 @@ pub(crate) trait SyncPort {
     fn text(&self) -> String;
     fn caret(&self) -> (i32, i32);
     fn selection(&self) -> Option<GodotSelection>;
-    /// The one write: an external edit collapses Godot's extra carets, as it
-    /// collapses the engine's.
+    /// An external edit collapses Godot's extra carets, as it collapses the
+    /// engine's.
     fn remove_secondary_carets(&mut self);
+    /// The view writes: where the caret and Godot's own selection end up.
+    fn select(&mut self, origin: (i32, i32), caret: (i32, i32));
+    fn deselect(&mut self);
+    fn set_caret(&mut self, caret: (i32, i32));
+    /// The left mouse button is down now, wherever its press went.
+    fn left_button_held(&self) -> bool;
 }
 
 /// The host side of the agreement: `GodotHost`, and `MockHost` under test.
@@ -142,6 +148,8 @@ pub(crate) struct Pulled {
 pub(crate) struct Entry<'a, H: SyncHost> {
     session: &'a mut VimSession<H>,
     nested: bool,
+    /// What the entry's catch-up found.
+    pub(crate) pulled: Pulled,
 }
 
 impl<H: SyncHost> std::ops::Deref for Entry<'_, H> {
@@ -180,13 +188,17 @@ pub(crate) fn begin_entry<H: SyncHost>(
         return Entry {
             session,
             nested: true,
+            pulled: Pulled::default(),
         };
     }
     begin_compare(session);
-    let pulled = pull(session, reason);
-    // Godot's own undo and redo are acted on here: after `pull`, inside the
-    // guard, before the engine sees the entry.
-    if let Some(edit) = pulled.edit {
+    let mut entry = Entry {
+        session,
+        nested: false,
+        pulled: Pulled::default(),
+    };
+    entry.pulled = pull(&mut entry, reason);
+    if let Some(edit) = entry.pulled.edit {
         if matches!(edit.class, EditClass::GodotUndo | EditClass::GodotRedo) {
             log::debug!(
                 "begin_entry: {:?} {} -> {}",
@@ -196,17 +208,24 @@ pub(crate) fn begin_entry<H: SyncHost>(
             );
         }
     }
-    let mode = session.engine().mode();
-    let auto_pairs_active = session.engine().options().auto_pairs().is_some();
-    let scrolloff = codec::usize_to_i32(session.engine().options().scrolloff());
-    let host = session.host_mut();
+    let mode = entry.engine().mode();
+    let auto_pairs_active = entry.engine().options().auto_pairs().is_some();
+    let scrolloff = codec::usize_to_i32(entry.engine().options().scrolloff());
+    let host = entry.host_mut();
     host.configure_pass(mode, auto_pairs_active, scrolloff);
     host.refresh_view();
-    host.snapshot_pass_start();
-    Entry {
-        session,
-        nested: false,
+    super::view::close_lost_gesture(&mut entry);
+    // A key closes a pointer gesture whose release was handled but whose
+    // caret step has not run yet (a tap, or a drag released in the frame of
+    // the key).
+    if reason == Reason::Key && super::view::caret_step(&mut entry, super::view::Route::Key) {
+        let mode = entry.engine().mode();
+        let host = entry.host_mut();
+        host.configure_pass(mode, auto_pairs_active, scrolloff);
+        host.refresh_view();
     }
+    entry.host_mut().snapshot_pass_start();
+    entry
 }
 
 /// The indent compare at the start of an entry.
@@ -220,7 +239,7 @@ fn end_compare<H: SyncHost>(_session: &mut VimSession<H>) {}
 fn save_point_step<H: SyncHost>(_session: &mut VimSession<H>, _point: SavePoint) {}
 
 /// Bring the engine, the text cache and the undo store up to the live editor.
-pub(crate) fn pull<H: SyncHost>(session: &mut VimSession<H>, reason: Reason) -> Pulled {
+fn pull<H: SyncHost>(session: &mut Entry<'_, H>, reason: Reason) -> Pulled {
     let host = session.host_mut();
     host.host_sync().pulls += 1;
     let agreed = host.agreed_version();
@@ -247,13 +266,19 @@ pub(crate) fn pull<H: SyncHost>(session: &mut VimSession<H>, reason: Reason) -> 
     Pulled { edit, save_point }
 }
 
+/// The catch-up for a deferred signal (`text_changed`), or at attach: an
+/// entry that only pulls.
+pub(crate) fn pull_now<H: SyncHost>(session: &mut VimSession<H>, reason: Reason) -> Pulled {
+    begin_entry(session, reason).pulled
+}
+
 /// `pull` for the deferred `text_set` signal: note the version it saw, so the
 /// change it reports is classified as a reload unless it was pulled already.
 pub(crate) fn pull_text_set<H: SyncHost>(session: &mut VimSession<H>) -> Pulled {
     let host = session.host_mut();
     let version = host.port().version();
     host.sync_record().text_set_poke = Some(version);
-    pull(session, Reason::Signal)
+    pull_now(session, Reason::Signal)
 }
 
 /// Note a key passed to Godot, which may edit the text before the next pull.
@@ -271,7 +296,7 @@ pub(crate) fn note_host_key<H: SyncHost>(
 }
 
 fn text_step<H: SyncHost>(
-    session: &mut VimSession<H>,
+    session: &mut Entry<'_, H>,
     reason: Reason,
     agreed: u32,
     version: u32,
@@ -312,10 +337,48 @@ fn text_step<H: SyncHost>(
         .is_some_and(|root| root.child_count() > 0);
     let port = session.host().port();
     let fenced = !port.has_undo() && !port.has_redo() && tree_has_nodes;
+    let mode = session.engine().mode();
+    let undo_arm = matches!(class, EditClass::GodotUndo | EditClass::GodotRedo)
+        && !(mode.is_insert() || mode.is_replace());
+    // Read before the Visual exit below, whose Esc moves Godot's caret.
+    let restored = undo_arm.then(|| (port.selection(), port.caret()));
+    let mut left_visual = false;
+    if undo_arm && mode.is_visual_or_select() && !session.engine().has_pending_mapping() {
+        // Left before the reconcile, so `'<`, `'>` and `gv` are written on
+        // the text they describe and then follow the edit like other marks.
+        left_visual = super::view::click_out(session);
+        // The diff stops its common suffix at the caret, so a caret past the
+        // edit would sweep the new marks into the change: anchor it at the
+        // edit's start instead. The undo arm places the caret afterwards.
+        let old = session.host().text();
+        let start = old
+            .bytes()
+            .zip(live.bytes())
+            .take_while(|(a, b)| a == b)
+            .count();
+        let start = (0..=start)
+            .rev()
+            .find(|&b| live.is_char_boundary(b))
+            .unwrap_or(0);
+        let at = LineIndex::new(&live).byte_to_line_col(&live, start);
+        session.host_mut().port_mut().set_caret((at.line, at.col));
+    }
+    let visual = (!undo_arm && !fenced)
+        .then(|| super::view::visual_before_edit(session))
+        .flatten();
+    let old = session.host().text().to_owned();
     if fenced {
         fence(session, live, version);
     } else {
         reconcile(session, live, version, kind_for(class));
+    }
+    if let Some((selection, caret)) = restored {
+        if !left_visual && session.engine().mode().is_visual_or_select() {
+            super::view::click_out(session);
+        }
+        super::view::after_godot_undo(session, selection, caret);
+    } else if let Some(visual) = visual {
+        super::view::remap_visual(session, visual, &old);
     }
     log::debug!("pull({reason:?}): {class:?} {agreed} -> {version} fenced={fenced}");
     Some(Edited {
@@ -490,6 +553,26 @@ impl SyncPort for Gd<CodeEdit> {
     fn remove_secondary_carets(&mut self) {
         let editor: &mut CodeEdit = self;
         editor.remove_secondary_carets();
+    }
+
+    fn select(&mut self, origin: (i32, i32), caret: (i32, i32)) {
+        let editor: &mut CodeEdit = self;
+        editor.select(origin.0, origin.1, caret.0, caret.1);
+    }
+
+    fn deselect(&mut self) {
+        let editor: &mut CodeEdit = self;
+        editor.deselect();
+    }
+
+    fn set_caret(&mut self, caret: (i32, i32)) {
+        let editor: &mut CodeEdit = self;
+        editor.set_caret_line(caret.0);
+        editor.set_caret_column(caret.1);
+    }
+
+    fn left_button_held(&self) -> bool {
+        godot::classes::Input::singleton().is_mouse_button_pressed(godot::global::MouseButton::LEFT)
     }
 }
 

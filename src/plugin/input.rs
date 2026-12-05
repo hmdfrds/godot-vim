@@ -7,12 +7,12 @@
 #![deny(unused_must_use)]
 
 use godot::classes::{
-    CodeEdit, Control, EditorInterface, InputEvent, InputEventKey, ItemList, Tree, Viewport,
+    Control, EditorInterface, InputEvent, InputEventKey, InputEventMouseButton,
+    InputEventMouseMotion, ItemList, Tree, Viewport,
 };
-use godot::global::Key;
+use godot::global::{Key, MouseButton, MouseButtonMask};
 use godot::prelude::*;
 use vim_core::keymap::KeyEvent;
-use vim_core::primitives::SelectionShape;
 
 use crate::actions::action::{ActionCtx, Params};
 use crate::actions::outcome::Outcome;
@@ -22,8 +22,9 @@ use crate::actions::resolve::{
 use crate::actions::sequence::SeqStep;
 use crate::actions::surface::{FocusChain, Seal, SurfacePath};
 use crate::bridge;
+use crate::controller::sync::SelectionMode;
+use crate::controller::view::{classify, PointerEvent, RawPointer, Route};
 use crate::controller::VimController;
-use crate::ui::UiCoordinator;
 
 use super::outcome::EngineOutcome;
 use super::processing_guard::ProcessingKeyGuard;
@@ -582,14 +583,20 @@ impl GodotVimCore {
         let Some(editor) = &self.attached_editor else {
             return;
         };
+        if !editor.is_instance_valid() {
+            return;
+        }
+        // Before the focus check: the press that focuses the editor counts.
+        if let Some(pointer) = pointer_event(&event) {
+            self.handle_pointer(pointer);
+            return;
+        }
         // has_focus() guards against deferred delivery edge cases where gui_input
         // arrives after focus has moved away.
-        if !editor.is_instance_valid() || !editor.has_focus() {
+        if !editor.has_focus() {
             return;
         }
 
-        // ── Mouse wheel interception ─────────────────────────────────────
-        // Route mouse wheel through the vim engine as Ctrl-Y (scroll up) /
         let Ok(key_event) = event.try_cast::<InputEventKey>() else {
             return;
         };
@@ -890,23 +897,41 @@ impl GodotVimCore {
             .apply_ui_update(&mut self.ui, &mut editor, &mut self.caret_reconciler);
     }
 
-    /// Route a mouse-wheel event through the vim engine.
-    ///
-    /// Feeds Ctrl-Y (scroll up) or Ctrl-E (scroll down) through the normal
-    /// `process_cycle` pipeline, repeating 3 times to match Godot's default
-    /// scroll speed. Consumes the event so Godot's native scroll doesn't fire.
-    /// Reconcile external cursor/selection changes with Vim engine state.
-    /// Connected DEFERRED to avoid re-entrancy during text edits.
-    ///
-    /// Four cases based on (has_selection, vim_mode):
-    /// 1. Selection + Normal  -- mouse drag entered Visual
-    /// 2. No selection + Normal -- mouse click; sync sticky column
-    /// 3. No selection + Visual -- click deselected; exit Visual
-    /// 4. Selection + Visual  -- mouse extending; update Visual extents
+    /// A left-button event, before TextEdit handles it (`gui_input` is
+    /// emitted first, 4.6 `control.cpp` `_call_gui_input`), so a release
+    /// still reads the selection mode its press set.
+    fn handle_pointer(&mut self, pointer: PointerEvent) {
+        let Some(mut ed) = self.attached_editor.clone() else {
+            return;
+        };
+        let mode = {
+            use crate::controller::sync::SyncPort;
+            SyncPort::selection(&ed).map_or(SelectionMode::None, |s| s.mode)
+        };
+        let Some(controller) = &mut self.controller else {
+            return;
+        };
+        if controller.pointer_event(pointer, mode) {
+            let snap = controller.ui_snapshot(ed.instance_id());
+            EngineOutcome::with_snapshot(snap, engine_consumed()).apply_ui_update(
+                &mut self.ui,
+                &mut ed,
+                &mut self.caret_reconciler,
+            );
+        }
+        if pointer == PointerEvent::Release {
+            self.base_mut().call_deferred("on_pointer_released", &[]);
+        }
+    }
+
+    /// The caret step after a release, once TextEdit has handled it.
+    pub(super) fn on_pointer_released_impl(&mut self) {
+        self.view_step(Route::Release);
+    }
+
+    /// `caret_changed`, deferred: the view after a caret move godot-vim did
+    /// not make (a click, a drag, Godot's own selection or caret change).
     pub(super) fn on_caret_changed_impl(&mut self) {
-        // Read caret position and check reconciler BEFORE any mutable borrows.
-        // Uses a block to drop the immutable borrow of attached_editor before
-        // cancel_pending_tooltip borrows &mut self.
         let (line, col) = {
             let Some(editor) = &self.attached_editor else {
                 return;
@@ -923,58 +948,58 @@ impl GodotVimCore {
         }
 
         self.cancel_pending_tooltip();
+        self.view_step(Route::Caret);
+    }
 
+    fn view_step(&mut self, route: Route) {
+        let Some(mut ed) = self.attached_editor.clone() else {
+            return;
+        };
+        if !ed.is_instance_valid() {
+            return;
+        }
         let Some(controller) = &mut self.controller else {
             return;
         };
-
-        let Some(editor) = &self.attached_editor else {
-            return;
-        };
-        if !editor.is_instance_valid() {
+        if !controller.caret_step(route) {
             return;
         }
-        let mut ed = editor.clone();
-        let has_selection = ed.has_selection();
-        let mode = controller.mode();
-
-        if has_selection && !mode.is_visual_or_select() {
-            log::debug!("on_caret_changed: mouse selection detected (entering visual)");
-            apply_mouse_selection(
-                controller,
-                &mut ed,
-                &mut self.caret_reconciler,
-                &mut self.ui,
-            );
-        } else if !has_selection && mode.is_visual_or_select() {
-            log::debug!("on_caret_changed: click deselect, exiting visual mode");
-            let editor_id = ed.instance_id();
-            controller.exit_mode_via_pipeline(&mut ed);
-            controller.cleanup_visual_artifacts(editor_id, &mut ed);
-
-            let char_col = crate::bridge::codec::i32_to_usize(ed.get_caret_column());
-            let line_text = ed.get_line(ed.get_caret_line()).to_string();
-            let grapheme_col = crate::bridge::codec::char_col_to_grapheme_col(&line_text, char_col);
-            controller.set_engine_sticky_column(grapheme_col);
-
-            let snap = controller.ui_snapshot(editor_id);
-            EngineOutcome::with_snapshot(snap, crate::controller::PipelineOutcome::Passthrough)
-                .apply_ui_update(&mut self.ui, &mut ed, &mut self.caret_reconciler);
-        } else if has_selection && mode.is_visual_or_select() {
-            log::trace!("on_caret_changed: visual selection updated");
-            apply_mouse_selection(
-                controller,
-                &mut ed,
-                &mut self.caret_reconciler,
-                &mut self.ui,
-            );
-        } else {
-            let char_col = crate::bridge::codec::i32_to_usize(ed.get_caret_column());
-            let line_text = ed.get_line(ed.get_caret_line()).to_string();
-            let grapheme_col = crate::bridge::codec::char_col_to_grapheme_col(&line_text, char_col);
-            controller.set_engine_sticky_column(grapheme_col);
-        }
+        let snap = controller.ui_snapshot(ed.instance_id());
+        EngineOutcome::with_snapshot(snap, engine_consumed()).apply_ui_update(
+            &mut self.ui,
+            &mut ed,
+            &mut self.caret_reconciler,
+        );
     }
+}
+
+/// An outcome that moved the cursor, so `apply_ui_update` expects the
+/// caret change it causes.
+fn engine_consumed() -> crate::controller::PipelineOutcome {
+    crate::controller::PipelineOutcome::EngineConsumed(
+        vim_core::execution::host_api::ProcessResult {
+            consumed: true,
+            host_requests: Vec::new(),
+            deferred_actions: Vec::new(),
+        },
+    )
+}
+
+/// The left button's press, release, and motion while held; the wheel and
+/// the other buttons are not a gesture.
+fn pointer_event(event: &Gd<InputEvent>) -> Option<PointerEvent> {
+    let raw = if let Ok(button) = event.clone().try_cast::<InputEventMouseButton>() {
+        RawPointer::Button {
+            left: button.get_button_index() == MouseButton::LEFT,
+            pressed: button.is_pressed(),
+        }
+    } else {
+        let motion = event.clone().try_cast::<InputEventMouseMotion>().ok()?;
+        RawPointer::Motion {
+            left_held: motion.get_button_mask().is_set(MouseButtonMask::LEFT),
+        }
+    };
+    classify(raw)
 }
 
 /// Turn Godot's incremental type-to-search on or off, returning the previous
@@ -995,85 +1020,6 @@ fn set_allow_search(control: &Gd<Control>, allow: bool) -> Option<bool> {
         return Some(previous);
     }
     None
-}
-
-/// Translate Godot's selection extents into Vim anchor/head and forward to the
-/// controller. Shared by Cases 1 (enter Visual) and 4 (extend Visual) in
-/// `on_caret_changed_impl`.
-fn apply_mouse_selection(
-    controller: &mut VimController,
-    ed: &mut Gd<CodeEdit>,
-    reconciler: &mut super::caret_reconcile::CaretReconciler,
-    ui: &mut UiCoordinator,
-) {
-    use crate::controller::sync::SyncPort;
-    let Some(selection) = SyncPort::selection(ed) else {
-        return;
-    };
-    // Godot leaves the caret at the drag endpoint, so a caret before the
-    // origin means the user dragged backward.
-    let backward = selection.caret < selection.origin;
-    let (from, to) = if backward {
-        (selection.caret, selection.origin)
-    } else {
-        (selection.origin, selection.caret)
-    };
-    let VisualExtents {
-        shape,
-        anchor,
-        head,
-    } = visual_extents(from, to, backward);
-
-    log::debug!(
-        "apply_mouse_selection: mode={:?} shape={shape:?} anchor={anchor:?} head={head:?}",
-        selection.mode
-    );
-
-    let did_change =
-        controller.process_mouse_selection(ed, anchor.0, anchor.1, head.0, head.1, shape);
-
-    if did_change {
-        let editor_id = ed.instance_id();
-        let snap = controller.ui_snapshot(editor_id);
-        // Use EngineConsumed so apply_ui_update sets a caret expectation
-        // (mouse selection moves the cursor from the engine's perspective).
-        EngineOutcome::with_snapshot(
-            snap,
-            crate::controller::PipelineOutcome::EngineConsumed(
-                vim_core::execution::host_api::ProcessResult {
-                    consumed: true,
-                    host_requests: Vec::new(),
-                    deferred_actions: Vec::new(),
-                },
-            ),
-        )
-        .apply_ui_update(ui, ed, reconciler);
-    }
-}
-
-/// The shape and `(line, column)` ends Visual mode gets for a Godot selection.
-#[derive(Debug, PartialEq, Eq)]
-struct VisualExtents {
-    shape: SelectionShape,
-    anchor: (i32, i32),
-    head: (i32, i32),
-}
-
-/// A selection from column 0 to column 0 of a later line is whole lines
-/// (triple-click, a click on a line number). Godot's end is exclusive, so
-/// the last line Vim selects is the one above `to`.
-fn visual_extents(from: (i32, i32), to: (i32, i32), backward: bool) -> VisualExtents {
-    let (shape, end) = if from.1 == 0 && to.1 == 0 && to.0 > from.0 {
-        (SelectionShape::Line, (to.0 - 1, 0))
-    } else {
-        (SelectionShape::Char, to)
-    };
-    let (anchor, head) = if backward { (end, from) } else { (from, end) };
-    VisualExtents {
-        shape,
-        anchor,
-        head,
-    }
 }
 
 /// Godot's verdict on this key event, read from the live InputMap with
@@ -1381,56 +1327,6 @@ mod tests {
             plan_effects(&Plan::Run(vec![a_candidate()], key)).0,
             Disposition::Ignore,
             "the candidate list must not change the plan's own verdict"
-        );
-    }
-
-    // ── (c) A Godot selection as Visual extents ──────────────────────
-
-    fn extents(shape: SelectionShape, anchor: (i32, i32), head: (i32, i32)) -> VisualExtents {
-        VisualExtents {
-            shape,
-            anchor,
-            head,
-        }
-    }
-
-    #[test]
-    fn a_line_number_click_selects_only_that_line() {
-        // Godot selects 5:0 to 6:0 for a click on line 5's number or a
-        // triple-click on it. Taking 6 as the head put line 6 in V-LINE too,
-        // so `d` deleted two lines.
-        assert_eq!(
-            visual_extents((5, 0), (6, 0), false),
-            extents(SelectionShape::Line, (5, 0), (5, 0))
-        );
-    }
-
-    #[test]
-    fn whole_lines_end_above_the_exclusive_end_in_either_direction() {
-        assert_eq!(
-            visual_extents((3, 0), (7, 0), false),
-            extents(SelectionShape::Line, (3, 0), (6, 0))
-        );
-        assert_eq!(
-            visual_extents((3, 0), (7, 0), true),
-            extents(SelectionShape::Line, (6, 0), (3, 0))
-        );
-    }
-
-    #[test]
-    fn a_character_selection_keeps_its_ends() {
-        assert_eq!(
-            visual_extents((2, 3), (4, 5), false),
-            extents(SelectionShape::Char, (2, 3), (4, 5))
-        );
-        assert_eq!(
-            visual_extents((2, 3), (4, 5), true),
-            extents(SelectionShape::Char, (4, 5), (2, 3))
-        );
-        // Ending at column 0 is not enough: the first line is partial.
-        assert_eq!(
-            visual_extents((2, 3), (4, 0), false),
-            extents(SelectionShape::Char, (2, 3), (4, 0))
         );
     }
 }

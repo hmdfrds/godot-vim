@@ -155,6 +155,8 @@ pub(crate) struct MockTextEdit {
     pub(crate) popup_open: bool,
     pub(crate) popup_paths: bool,
     pub(crate) in_string: bool,
+    /// `Input.is_mouse_button_pressed(LEFT)`.
+    pub(crate) left_button_held: bool,
 }
 
 impl MockTextEdit {
@@ -194,6 +196,7 @@ impl MockTextEdit {
             popup_open: false,
             popup_paths: false,
             in_string: false,
+            left_button_held: false,
         }
     }
 

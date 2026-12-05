@@ -1,6 +1,8 @@
 //! What the catch-up with Godot (`controller::sync`) keeps between entries:
 //! per buffer in [`SyncRecord`], per attached editor in [`HostSync`].
 
+use crate::controller::sync::SelectionMode;
+
 /// A key godot-vim passed to Godot, noted so the edit it makes can be told
 /// apart from other edits when it is pulled.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -52,6 +54,57 @@ impl DriftCounter {
     }
 }
 
+/// Where a left-button gesture is. Open from the press until the first
+/// caret step after the release.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum GestureState {
+    #[default]
+    Idle,
+    Pressed,
+    Dragging,
+    Released,
+}
+
+/// One left-button gesture on the attached editor.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct PointerGesture {
+    pub(crate) state: GestureState,
+    /// The last selection mode Godot reported at a motion or the release
+    /// (never at the press, which reads the previous gesture's on 4.5).
+    pub(crate) mode: Option<SelectionMode>,
+    /// This gesture already took Normal into Visual.
+    pub(crate) entered_visual: bool,
+    /// The last selection Godot made for this gesture, as (origin, caret),
+    /// and what godot-vim drew for it: reading back its own drawing would
+    /// move a backward anchor, whose drawing ends a character later.
+    pub(crate) seen: Option<((i32, i32), (i32, i32))>,
+    pub(crate) drawn: Option<((i32, i32), (i32, i32))>,
+}
+
+impl PointerGesture {
+    pub(crate) fn pressed() -> Self {
+        Self {
+            state: GestureState::Pressed,
+            ..Self::default()
+        }
+    }
+
+    pub(crate) fn is_open(&self) -> bool {
+        self.state != GestureState::Idle
+    }
+
+    /// The button is down.
+    pub(crate) fn is_held(&self) -> bool {
+        matches!(self.state, GestureState::Pressed | GestureState::Dragging)
+    }
+
+    pub(crate) fn record(&mut self, mode: SelectionMode) {
+        if mode != SelectionMode::None {
+            self.mode = Some(mode);
+        }
+    }
+}
+
 /// Per attached editor.
 #[derive(Debug, Default)]
 pub(crate) struct HostSync {
@@ -60,4 +113,5 @@ pub(crate) struct HostSync {
     pub(crate) drift: DriftCounter,
     /// Pulls run, for tests and logs.
     pub(crate) pulls: u64,
+    pub(crate) gesture: PointerGesture,
 }

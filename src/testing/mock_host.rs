@@ -22,6 +22,7 @@ use crate::bridge::{AutoBraceSnapshot, SyntaxRegion};
 use crate::controller::sync::{
     self, begin_entry, Entry, GodotSelection, Pulled, Reason, SelectionMode, SyncHost, SyncPort,
 };
+use crate::controller::view::{self, PointerEvent, Route};
 use crate::effects::dispatch::AutoBraceMode;
 use crate::state::sync::{HostSync, SyncRecord};
 use crate::state::ShellState;
@@ -297,6 +298,27 @@ impl SyncPort for MockTextEdit {
     fn remove_secondary_carets(&mut self) {
         TextEditorPort::remove_secondary_carets(self);
     }
+
+    fn select(&mut self, origin: (i32, i32), caret: (i32, i32)) {
+        TextEditorPort::select(
+            self,
+            crate::types::CharLineCol::new(origin.0, origin.1),
+            crate::types::CharLineCol::new(caret.0, caret.1),
+        );
+    }
+
+    fn deselect(&mut self) {
+        TextEditorPort::deselect(self);
+    }
+
+    fn set_caret(&mut self, caret: (i32, i32)) {
+        self.set_caret_line(caret.0);
+        self.set_caret_column(caret.1);
+    }
+
+    fn left_button_held(&self) -> bool {
+        self.left_button_held
+    }
 }
 
 impl SyncHost for MockHost {
@@ -367,6 +389,8 @@ pub(crate) struct Harness {
     session: VimSession<MockHost>,
     /// Pending undo groups `finish_undo_entry` had to throw away.
     orphaned_undo_groups: usize,
+    /// Where the last press put the caret: a drag selects from there.
+    press_at: (i32, i32),
 }
 
 impl Harness {
@@ -391,6 +415,7 @@ impl Harness {
         Self {
             session,
             orphaned_undo_groups: 0,
+            press_at: (0, 0),
         }
     }
 
@@ -469,7 +494,7 @@ impl Harness {
 
     /// `VimController::pull_on_attach`, on the buffer as it was left.
     pub(crate) fn attach_pull(&mut self) -> Pulled {
-        let pulled = sync::pull(&mut self.session, Reason::Attach);
+        let pulled = sync::pull_now(&mut self.session, Reason::Attach);
         self.finish_undo_entry();
         pulled
     }
@@ -509,6 +534,115 @@ impl Harness {
         store.finish_entry(&pruned, |id| tree.node_info(id).map(|n| n.sequence()));
     }
 
+    /// A left-button event as `GodotVimCore::handle_pointer` takes it,
+    /// before Godot handles it. `mode` is Godot's selection mode then.
+    pub(crate) fn pointer(&mut self, event: PointerEvent, mode: SelectionMode) {
+        match event {
+            PointerEvent::Press => self.editor_mut().left_button_held = true,
+            PointerEvent::Release => self.editor_mut().left_button_held = false,
+            PointerEvent::Motion => {}
+        }
+        let in_visual = self.session.engine().mode().is_visual_or_select();
+        let gesture = &mut self.session.host_mut().sync.gesture;
+        if view::record_pointer(gesture, event, mode, in_visual) {
+            let mut entry = begin_entry(&mut self.session, Reason::Caret);
+            view::click_out(&mut entry);
+            drop(entry);
+            self.finish_entry();
+        }
+    }
+
+    /// Attached while the left button is down (`VimController::seed_pointer`),
+    /// as a click on a script tab or the script list does.
+    pub(crate) fn attach_with_button_down(&mut self) {
+        self.editor_mut().left_button_held = true;
+        self.session.host_mut().sync.gesture = crate::state::sync::PointerGesture::pressed();
+    }
+
+    /// The left button comes up over another control: the editor never
+    /// sees the release.
+    pub(crate) fn release_elsewhere(&mut self) {
+        self.editor_mut().left_button_held = false;
+    }
+
+    pub(crate) fn gesture(&self) -> crate::state::sync::PointerGesture {
+        self.session.host().sync.gesture
+    }
+
+    /// `VimController::caret_step`.
+    pub(crate) fn caret_step(&mut self, route: Route) {
+        let mut entry = begin_entry(&mut self.session, Reason::Caret);
+        view::caret_step(&mut entry, route);
+        drop(entry);
+        self.finish_entry();
+    }
+
+    /// A left press at (line, column): the gesture sees it first, then
+    /// TextEdit drops the selection and moves the caret, then the deferred
+    /// `caret_changed` runs if anything moved.
+    pub(crate) fn press(&mut self, line: i32, col: i32) {
+        self.pointer(PointerEvent::Press, SelectionMode::None);
+        let before = (self.caret(), self.editor().has_selection());
+        let editor = &mut self.session.host_mut().editor;
+        TextEditorPort::remove_secondary_carets(editor);
+        TextEditorPort::deselect(editor);
+        editor.set_caret_line(line);
+        editor.set_caret_column(col);
+        self.press_at = self.caret();
+        if (self.caret(), self.editor().has_selection()) != before {
+            self.caret_step(Route::Caret);
+        }
+    }
+
+    /// Motion with the button held to (line, column): TextEdit selects from
+    /// the press point, which `select` drops when the two meet.
+    pub(crate) fn drag(&mut self, line: i32, col: i32, mode: SelectionMode) {
+        self.pointer(PointerEvent::Motion, mode);
+        let origin = self.press_at;
+        SyncPort::select(&mut self.session.host_mut().editor, origin, (line, col));
+        self.caret_step(Route::Caret);
+    }
+
+    /// The same as Godot 4.5 extends it: from the selection's current
+    /// origin, which may be one godot-vim drew.
+    pub(crate) fn drag_from_origin(&mut self, line: i32, col: i32, mode: SelectionMode) {
+        self.pointer(PointerEvent::Motion, mode);
+        let origin = self.selection().map_or(self.press_at, |(origin, _)| origin);
+        SyncPort::select(&mut self.session.host_mut().editor, origin, (line, col));
+        self.caret_step(Route::Caret);
+    }
+
+    /// The release, then the caret step deferred from it.
+    pub(crate) fn release(&mut self, mode: SelectionMode) {
+        self.pointer(PointerEvent::Release, mode);
+        self.caret_step(Route::Release);
+    }
+
+    /// Godot's own selection (Find bar, Select All), then `caret_changed`.
+    pub(crate) fn godot_select(&mut self, origin: (i32, i32), caret: (i32, i32)) {
+        SyncPort::select(&mut self.session.host_mut().editor, origin, caret);
+        self.caret_step(Route::Caret);
+    }
+
+    /// Godot's selection as origin and caret, if any.
+    pub(crate) fn selection(&self) -> Option<((i32, i32), (i32, i32))> {
+        SyncPort::selection(self.editor()).map(|s| (s.origin, s.caret))
+    }
+
+    pub(crate) fn jumplist_len(&self) -> usize {
+        self.session.engine().state().jump_list().len()
+    }
+
+    pub(crate) fn register(&self, name: char) -> Option<String> {
+        let name = vim_core::primitives::RegisterName::new(name)?;
+        let content = self.session.engine().state().registers().get(name)?;
+        Some(content.text().to_owned())
+    }
+
+    pub(crate) fn pending_requests(&self) -> usize {
+        self.session.pending_request_count()
+    }
+
     /// Move Godot's caret, as a click does, without telling the engine.
     pub(crate) fn place_caret(&mut self, line: i32, col: i32) {
         let editor = &mut self.session.host_mut().editor;
@@ -531,7 +665,7 @@ impl Harness {
 
     /// The deferred `text_changed` signal on its own.
     pub(crate) fn pull_signal(&mut self) -> Pulled {
-        sync::pull(&mut self.session, Reason::Signal)
+        sync::pull_now(&mut self.session, Reason::Signal)
     }
 
     /// The deferred `text_set` signal, Godot's history kept:
@@ -614,6 +748,10 @@ impl Harness {
 
     pub(crate) fn editor(&self) -> &MockTextEdit {
         &self.session.host().editor
+    }
+
+    pub(crate) fn editor_mut(&mut self) -> &mut MockTextEdit {
+        &mut self.session.host_mut().editor
     }
 
     pub(crate) fn orphaned_undo_groups(&self) -> usize {

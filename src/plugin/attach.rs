@@ -24,6 +24,7 @@ const SIG_MINIMUM_SIZE_CHANGED: &str = "minimum_size_changed";
 const SIG_TEXT_CHANGED: &str = "text_changed";
 const SIG_TEXT_SET: &str = "text_set";
 const SIG_THEME_CHANGED: &str = "theme_changed";
+const SIG_FOCUS_EXITED: &str = "focus_exited";
 
 impl GodotVimCore {
     pub(super) fn attach(&mut self, editor: Gd<CodeEdit>) {
@@ -62,6 +63,10 @@ impl GodotVimCore {
         // that accesses host state (restore_buffer, etc.).
         if let Some(controller) = &mut self.controller {
             controller.attach_session(editor.clone());
+            controller.seed_pointer(
+                godot::classes::Input::singleton()
+                    .is_mouse_button_pressed(godot::global::MouseButton::LEFT),
+            );
         }
 
         // gui_input MUST be immediate -- deferred delivery would miss the
@@ -90,6 +95,11 @@ impl GodotVimCore {
         // `update_editor_settings`), the code font with the editor theme.
         let theme_callable = self.base().callable("on_editor_theme_changed");
         connect_deferred(&mut editor, SIG_THEME_CHANGED, &theme_callable);
+
+        // Deferred: `:focus` moves focus inside a key pass, while this
+        // object is borrowed.
+        let focus_exited_callable = self.base().callable("on_editor_focus_exited");
+        connect_deferred(&mut editor, SIG_FOCUS_EXITED, &focus_exited_callable);
 
         if let Some(controller) = &mut self.controller {
             controller.restore_buffer_engine_state(new_id);
@@ -240,6 +250,9 @@ impl GodotVimCore {
 
                 let theme_callable = self.base().callable("on_editor_theme_changed");
                 safe_disconnect(&mut editor, SIG_THEME_CHANGED, &theme_callable);
+
+                let focus_exited_callable = self.base().callable("on_editor_focus_exited");
+                safe_disconnect(&mut editor, SIG_FOCUS_EXITED, &focus_exited_callable);
 
                 let scrollbar_callable = self.base().callable("on_scrollbar_changed");
                 if let Some(mut vscroll) = editor.get_v_scroll_bar() {

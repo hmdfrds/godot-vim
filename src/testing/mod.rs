@@ -22,6 +22,9 @@ mod history_tests;
 mod sync_tests;
 
 #[cfg(test)]
+mod view_tests;
+
+#[cfg(test)]
 mod undo_rules_tests;
 
 #[cfg(test)]
