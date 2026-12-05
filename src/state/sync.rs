@@ -34,6 +34,40 @@ pub(crate) struct SyncRecord {
     /// mark once the group is sealed if nothing was typed since.
     pub(crate) save_unmarked: Option<u32>,
     pub(crate) host_note: Option<HostNote>,
+    /// The undo node and text of the last write, `None` when no node holds it.
+    pub(crate) saved_point: Option<SavedPoint>,
+    /// A Vim undo command moved the tree in this entry (set by dispatch).
+    pub(crate) undo_landed: bool,
+}
+
+/// Where the buffer equals what was last written: Vim's `UH_CHANGED`
+/// (`undo.c` `u_unchanged`, `u_undoredo`). Only the last write counts.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct SavedPoint {
+    pub(crate) seqs: smallvec::SmallVec<[u64; 2]>,
+    pub(crate) len: usize,
+    pub(crate) hash: u64,
+}
+
+impl SavedPoint {
+    pub(crate) fn new(seq: u64, text: &str) -> Self {
+        Self {
+            seqs: smallvec::smallvec![seq],
+            len: text.len(),
+            hash: text_hash(text),
+        }
+    }
+
+    pub(crate) fn same_text(&self, text: &str) -> bool {
+        self.len == text.len() && self.hash == text_hash(text)
+    }
+}
+
+fn text_hash(text: &str) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    text.hash(&mut hasher);
+    hasher.finish()
 }
 
 /// Undo nodes vim-core recorded for an edit nobody reconciled first: its

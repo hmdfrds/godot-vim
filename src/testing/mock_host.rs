@@ -73,6 +73,9 @@ struct MockHost {
     switched: bool,
     /// Tab switches run inside the key.
     inline_switches: usize,
+    /// What `write_resource` put into the tab's Script, in order.
+    resource_writes: Vec<String>,
+    name_changes: usize,
 }
 
 impl MockHost {
@@ -101,6 +104,8 @@ impl MockHost {
             file_requests: Vec::new(),
             switched: false,
             inline_switches: 0,
+            resource_writes: Vec::new(),
+            name_changes: 0,
         }
     }
 
@@ -399,6 +404,10 @@ impl SyncPort for MockTextEdit {
         self.set_caret_column(caret.1);
     }
 
+    fn tag_saved_version(&mut self) {
+        MockTextEdit::tag_saved_version(self);
+    }
+
     fn left_button_held(&self) -> bool {
         self.left_button_held
     }
@@ -471,6 +480,15 @@ impl SyncHost for MockHost {
 
     fn shell_state(&mut self) -> &mut ShellState {
         &mut self.state
+    }
+
+    /// `file::write_resource` for a script tab.
+    fn write_resource(&mut self, text: &str) {
+        self.resource_writes.push(text.to_owned());
+    }
+
+    fn notify_name_changed(&mut self) {
+        self.name_changes += 1;
     }
 }
 
@@ -1040,6 +1058,21 @@ impl Harness {
     /// Every request the engine made of the host, in order.
     pub(crate) fn requests(&self) -> &[HostRequest] {
         &self.session.host().requests
+    }
+
+    /// What the tab's Script was given since the start, in order.
+    pub(crate) fn resource_writes(&self) -> &[String] {
+        &self.session.host().resource_writes
+    }
+
+    pub(crate) fn name_changes(&self) -> usize {
+        self.session.host().name_changes
+    }
+
+    /// Godot shows the tab unsaved, as `:q` reads it for E37.
+    pub(crate) fn modified(&self) -> bool {
+        let editor = &self.session.host().editor;
+        editor.get_version() != editor.get_saved_version()
     }
 }
 

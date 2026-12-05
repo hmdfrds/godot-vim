@@ -1438,6 +1438,7 @@ impl VimController {
 
         // ⑧ Update shadow document directly to new text.
         session.engine_mut().set_shadow_text(&new_text);
+        sync::fence_saved_point(session.host_mut(), &new_text);
 
         // ⑨ Refresh the host text cache so it reflects the new text.
         session.host_mut().invalidate_cache();

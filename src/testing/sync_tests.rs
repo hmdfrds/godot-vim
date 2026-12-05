@@ -361,3 +361,190 @@ fn a_background_tab_reloaded_while_away_is_no_save() {
     h.feed("x");
     assert_eq!(h.steps_to_save(1), Some(2), "the save before the reload");
 }
+
+/// Vim's `u_undoredo` (`undo.c`): `u` back onto the header the last write
+/// saved calls `unchanged`, so `:q` closes.
+#[test]
+fn u_back_to_the_saved_text_reads_clean() {
+    let mut h = Harness::new("one\ntwo");
+    h.feed("x");
+    h.godot_save();
+    h.feed("x");
+    assert!(h.modified());
+    h.feed("u");
+    assert_eq!(h.text(), "ne\ntwo");
+    assert!(!h.modified(), "the tab reads saved");
+    assert_eq!(h.resource_writes(), ["ne\ntwo"], "the Script gets the text");
+    assert_eq!(h.name_changes(), 1);
+    h.feed("<C-r>");
+    assert!(h.modified(), "<C-r> leaves the saved text again");
+    h.feed("u");
+    assert!(!h.modified());
+}
+
+/// Vim's `u_unchanged` (`undo.c`): a write flags every other header
+/// changed, so only the last write's text reads clean.
+#[test]
+fn only_the_last_write_reads_clean() {
+    let mut h = Harness::new("one\ntwo");
+    h.feed("x");
+    h.godot_save();
+    h.feed("x");
+    h.godot_save();
+    h.feed("u");
+    assert_eq!(h.text(), "ne\ntwo");
+    assert!(h.modified(), "the first write's text is not the file's");
+    assert!(h.resource_writes().is_empty());
+}
+
+#[test]
+fn a_new_change_back_to_the_saved_text_stays_modified() {
+    let mut h = Harness::new("one\ntwo");
+    h.feed("x");
+    h.godot_save();
+    h.feed("ia<BS><Esc>");
+    assert_eq!(h.text(), "ne\ntwo");
+    assert!(h.modified(), "an edit is no undo");
+    assert!(h.resource_writes().is_empty());
+}
+
+/// The tag `u` makes is consumed by the next pull as godot-vim's own, so
+/// `:earlier {N}f` counts only real writes.
+#[test]
+fn retag_is_not_a_save() {
+    let mut h = Harness::new("one\ntwo");
+    h.feed("x");
+    h.godot_save();
+    h.feed("xu");
+    assert!(!h.modified());
+    let pulled = h.pull_signal();
+    assert_eq!(
+        pulled.save_point,
+        Some(SavePoint {
+            saved_version: h.editor().get_saved_version(),
+            self_tagged: true
+        })
+    );
+    h.feed("x");
+    h.godot_save();
+    h.feed("x");
+    assert_eq!(h.steps_to_save(2), Some(2), "two writes, no third");
+    assert_eq!(h.steps_to_save(3), None);
+}
+
+#[test]
+fn every_undo_command_that_lands_on_the_saved_node_reads_clean() {
+    for keys in ["u", ":earlier 1f<CR>", ":earlier 1<CR>", ":undo 1<CR>"] {
+        let mut h = Harness::new("one\ntwo");
+        h.feed("x");
+        h.godot_save();
+        h.feed("x");
+        h.feed(keys);
+        assert_eq!(h.text(), "ne\ntwo", "{keys}");
+        assert!(!h.modified(), "{keys}");
+    }
+    let mut h = Harness::new("one\ntwo");
+    h.feed("xx");
+    h.godot_save();
+    h.feed("u:later 1<CR>");
+    assert_eq!(h.text(), "e\ntwo");
+    assert!(!h.modified(), ":later");
+}
+
+#[test]
+fn a_save_inside_an_open_group_is_the_saved_point_once_sealed() {
+    let mut h = Harness::new("one\ntwo");
+    h.feed("Afoo");
+    h.godot_save();
+    h.feed("<Esc>xu");
+    assert_eq!(h.text(), "onefoo\ntwo");
+    assert!(!h.modified());
+}
+
+#[test]
+fn a_save_inside_an_open_group_then_more_typing_has_no_saved_point() {
+    let mut h = Harness::new("one\ntwo");
+    h.attach_pull();
+    h.feed("Afoo");
+    h.godot_save();
+    h.feed("bar<Esc>xu");
+    assert_eq!(h.text(), "onefoobar\ntwo");
+    assert!(h.modified(), "no node holds the saved text");
+    h.feed("u");
+    assert_eq!(h.text(), "one\ntwo");
+    assert!(h.modified(), "the attach point went with the save");
+}
+
+#[test]
+fn attach_on_a_clean_buffer_makes_the_root_the_saved_point() {
+    let mut h = Harness::new("one\ntwo");
+    h.attach_pull();
+    h.feed("xu");
+    assert!(!h.modified());
+    let mut h = Harness::new("one\ntwo");
+    h.feed("xu");
+    assert!(h.modified(), "no attach, no saved point");
+}
+
+/// Neovim marks a reload as a clean point with no save number.
+#[test]
+fn e_bang_then_u_then_redo() {
+    let mut h = Harness::new("one\ntwo");
+    h.feed("x");
+    h.reload("one\ntwo");
+    assert!(!h.modified());
+    h.feed("u");
+    assert_eq!(h.text(), "ne\ntwo");
+    assert!(h.modified());
+    h.feed("<C-r>");
+    assert_eq!(h.text(), "one\ntwo");
+    assert!(!h.modified(), "back on the reload");
+    assert_eq!(h.steps_to_save(1), None, "still no save");
+}
+
+fn reload_without_history(text: &'static str, tag: bool) -> impl FnOnce(&mut MockTextEdit) {
+    move |m| {
+        set_text(text)(m);
+        m.clear_undo_history();
+        if tag {
+            m.tag_saved_version();
+        }
+    }
+}
+
+#[test]
+fn the_fence_makes_the_root_the_saved_point_when_clean() {
+    let mut h = Harness::new("one\ntwo");
+    h.feed("x");
+    h.godot_edit(reload_without_history("three\nfour", true));
+    assert!(h.pull_signal().edit.is_some_and(|e| e.fenced));
+    h.feed("xu");
+    assert_eq!(h.text(), "three\nfour");
+    assert!(!h.modified());
+}
+
+#[test]
+fn the_fence_clears_the_saved_point_when_dirty() {
+    let mut h = Harness::new("one\ntwo");
+    h.feed("x");
+    h.godot_save();
+    h.feed("l");
+    h.godot_edit(reload_without_history("three\nfour", false));
+    assert!(h.pull_signal().edit.is_some_and(|e| e.fenced));
+    h.feed("xu");
+    assert!(h.modified());
+}
+
+#[test]
+fn godot_undo_onto_the_saved_version_writes_the_resource_only() {
+    let mut h = Harness::new("one\ntwo");
+    h.feed("x");
+    h.godot_save();
+    h.feed("x");
+    h.godot_undo();
+    h.feed("l");
+    assert_eq!(h.text(), "ne\ntwo");
+    assert!(!h.modified(), "Godot reads clean by itself");
+    assert_eq!(h.resource_writes(), ["ne\ntwo"]);
+    assert_eq!(h.name_changes(), 0);
+}
