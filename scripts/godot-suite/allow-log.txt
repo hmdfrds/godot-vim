@@ -23,3 +23,7 @@
 # godot-vim's once-per-project notice that panel keys are opt-in, printed
 # at startup by the case that starts from an older version's settings.
 4 upgrade-textwidth ^WARNING: GodotVim: panel keys are now off by default
+
+# Ctrl+S saves the open scene, whose thumbnail the dummy renderer of a
+# headless editor cannot draw.
+4 save-earlier-1f ^ERROR: Parameter "t" is null\.

@@ -18,7 +18,6 @@ pub(crate) enum HostError {
     NoFileName,
 
     /// E37: No write since last change (add ! to override).
-    #[allow(dead_code)]
     UnsavedChanges,
 
     /// E166: Can't open linked file for writing — symlink write blocked without `!`.
@@ -28,6 +27,10 @@ pub(crate) enum HostError {
     /// not the script editor's current script, so saving would put its text
     /// into that script. Vim's E382 refuses a buffer that is not a file.
     NotCurrentScript,
+
+    /// E382: Cannot write. No File menu of Godot's saves the attached
+    /// CodeEdit (an addon's editor).
+    NoSaveMenu,
 
     /// E484: Can't open file — file not found, access denied, too large, etc.
     CantOpenFile {
@@ -44,11 +47,12 @@ pub(crate) enum HostError {
     /// No File menu of Godot's would close the attached editor's tab.
     NotClosed,
 
-    /// `:q!` in a built-in script: its text lives in the scene.
+    /// `:q!` or `:e!` in a built-in script or shader: its text lives in
+    /// the scene.
     BuiltInDiscard,
 
-    /// `:q!` where nothing on disk can replace the edited text: a shader, a
-    /// text file, a script with no file.
+    /// `:q!` where Godot names no file to restore: a script with no file
+    /// yet, an addon's editor.
     NoDiscard,
 }
 
@@ -71,6 +75,11 @@ impl fmt::Display for HostError {
                  use its own Save"
             ),
 
+            HostError::NoSaveMenu => write!(
+                f,
+                "E382: Cannot write, no File menu of Godot's saves this editor"
+            ),
+
             HostError::CantOpenFile { path, detail } => match detail {
                 Some(d) => write!(f, "E484: Can't open file \"{}\": {}", path, d),
                 None => write!(f, "E484: Can't open file \"{}\"", path),
@@ -88,14 +97,13 @@ impl fmt::Display for HostError {
 
             HostError::BuiltInDiscard => write!(
                 f,
-                "Cannot discard a built-in script's changes: its text is part of the scene \
-                 (Scene > Reload Saved Scene)"
+                "Cannot discard a built-in script's or shader's changes: its text is part of \
+                 the scene (Scene > Reload Saved Scene)"
             ),
 
             HostError::NoDiscard => write!(
                 f,
-                "Cannot discard changes here: only a script saved in its own file is \
-                 restored from disk"
+                "Cannot discard changes here: Godot names no file for this tab"
             ),
         }
     }

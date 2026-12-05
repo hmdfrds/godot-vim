@@ -243,3 +243,121 @@ fn a_macro_replaying_an_accepted_completion_counts_one_drift_node() {
     assert_eq!(h.drift_nodes(), 1);
     assert_eq!(h.drift_warnings(), 1);
 }
+
+/// Vim's `:earlier {N}f` (`undo.c` `undo_time`): with changes since the
+/// last write, `:earlier 1f` goes back to the text that write saved.
+#[test]
+fn ctrl_s_then_earlier_1f_lands_on_that_save() {
+    let mut h = Harness::new("one\ntwo");
+    h.feed("x");
+    h.godot_save();
+    h.feed("x:earlier 1f<CR>");
+    assert_eq!(h.text(), "ne\ntwo");
+}
+
+#[test]
+fn a_save_that_formats_marks_the_formatted_node() {
+    let mut h = Harness::new("one\ntwo");
+    h.feed("x");
+    // Godot's Save adds a final newline, then tags the saved version.
+    h.godot_edit(append_line("\n"));
+    h.godot_save();
+    h.feed("x:earlier 1f<CR>");
+    assert_eq!(h.text(), "ne\ntwo\n");
+}
+
+#[test]
+fn a_save_during_insert_is_marked_once_the_insert_ends() {
+    let mut h = Harness::new("one\ntwo");
+    h.feed("Afoo");
+    h.godot_save();
+    h.feed("<Esc>x");
+    assert_eq!(h.steps_to_save(1), Some(1));
+    h.feed(":earlier 1f<CR>");
+    assert_eq!(h.text(), "onefoo\ntwo");
+}
+
+#[test]
+fn a_save_during_insert_followed_by_more_typing_is_no_save_point() {
+    let mut h = Harness::new("one\ntwo");
+    h.feed("Afoo");
+    h.godot_save();
+    h.feed("bar<Esc>x");
+    assert_eq!(h.steps_to_save(1), None, "no node holds the saved text");
+}
+
+#[test]
+fn a_tag_godot_vim_made_is_no_save_and_is_consumed() {
+    let mut h = Harness::new("one\ntwo");
+    h.feed("x");
+    h.self_tag();
+    h.feed("x");
+    assert_eq!(h.steps_to_save(1), None, "the self-tag counts no save");
+    h.godot_save();
+    h.feed("lx");
+    assert_eq!(h.steps_to_save(1), Some(1), "the next real save counts");
+}
+
+#[test]
+fn e_bang_is_one_undo_node_and_no_save() {
+    let mut h = Harness::new("one\ntwo");
+    h.feed("x");
+    assert_eq!(class_of(h.reload("one\ntwo")), Some(EditClass::Reload));
+    assert_eq!(h.text(), "one\ntwo");
+    assert_eq!(h.editor().get_version(), h.editor().get_saved_version());
+    assert_eq!(h.steps_to_save(1), None);
+    h.feed("u");
+    assert_eq!(h.text(), "ne\ntwo", "u brings the discarded text back");
+}
+
+#[test]
+fn earlier_1f_after_e_bang_does_not_land_on_the_reload() {
+    let mut h = Harness::new("one\ntwo");
+    h.feed("x");
+    h.godot_save();
+    h.feed("x");
+    h.reload("ne\ntwo");
+    h.feed("x");
+    assert_eq!(h.steps_to_save(1), Some(3), "past the reload to the save");
+    h.feed(":earlier 1f<CR>u");
+    assert_eq!(h.text(), "one\ntwo", "landed on the save, not the reload");
+}
+
+#[test]
+fn an_edit_after_e_bang_is_other_not_reload() {
+    let mut h = Harness::new("one\ntwo");
+    h.feed("x");
+    h.reload("one\ntwo");
+    assert_eq!(
+        class_of(h.text_set_signal()),
+        None,
+        "its own poke is dropped"
+    );
+    // Find in Files replaces a word in the open tab.
+    h.godot_edit(append_line("!"));
+    assert_eq!(class_of(h.pull_signal()), Some(EditClass::Other));
+}
+
+#[test]
+fn a_background_tab_saved_while_away_is_marked_at_attach() {
+    let mut h = Harness::new("one\ntwo");
+    h.feed("x");
+    h.godot_save();
+    assert_eq!(h.attach_pull().edit, None);
+    h.feed("x");
+    assert_eq!(h.steps_to_save(1), Some(1));
+}
+
+#[test]
+fn a_background_tab_reloaded_while_away_is_no_save() {
+    let mut h = Harness::new("one\ntwo");
+    h.feed("x");
+    h.godot_save();
+    h.feed("l");
+    // Godot reloads the clean tab from disk while it is not attached.
+    h.godot_edit(set_text("three\nfour"));
+    h.godot_edit(MockTextEdit::tag_saved_version);
+    assert_eq!(class_of(h.attach_pull()), Some(EditClass::Reload));
+    h.feed("x");
+    assert_eq!(h.steps_to_save(1), Some(2), "the save before the reload");
+}

@@ -101,6 +101,8 @@ pub(crate) enum Reason {
     Signal,
     /// The buffer was reloaded on purpose (`:e!`).
     Reload,
+    /// A deferred host request is answered.
+    Request,
 }
 
 /// Who made an edit `pull` found.
@@ -239,6 +241,36 @@ pub(crate) fn begin_entry<H: SyncHost>(
     entry
 }
 
+/// Answer a deferred host request only while the engine still waits for
+/// it, so no id is answered twice ("unexpected host result id"). The one
+/// way godot-vim completes a request: `complete_request_checked` exists
+/// only on vim-core's own `SessionHost`.
+pub(crate) fn complete_once<H: SyncHost>(
+    entry: &mut Entry<'_, H>,
+    result: &vim_core::execution::HostResult,
+) -> bool {
+    if !entry.engine().has_pending_host_request(result.id()) {
+        log::debug!("complete_once: {:?} is no longer pending", result.id());
+        return false;
+    }
+    let _ = entry.complete_request(result);
+    true
+}
+
+/// The message of a successful completion. `VimSession::complete_request`
+/// drops it (`Response::message` reaches no effect), so the host shows it.
+pub(crate) fn success_message(
+    result: &vim_core::execution::HostResult,
+) -> Option<&vim_core::VimString> {
+    match result {
+        vim_core::execution::HostResult::Success {
+            message: Some(message),
+            ..
+        } => Some(message),
+        _ => None,
+    }
+}
+
 /// The engine takes Godot's indent, silently: Godot moved it, or a config
 /// sourced between entries did.
 fn begin_compare<H: SyncHost>(session: &mut VimSession<H>) {
@@ -265,9 +297,36 @@ fn end_compare<H: SyncHost>(session: &mut VimSession<H>) {
         .set_error(indent::refusal_message(&names, edited));
 }
 
-/// Godot's save point moved: Ctrl+S, autosave and Save All move only the
-/// saved version (`text_edit.cpp` `tag_saved_version`).
-fn save_point_step<H: SyncHost>(_session: &mut VimSession<H>, _point: SavePoint) {}
+/// `mark_save` for a save Godot made: Ctrl+S, autosave, Save All and
+/// godot-vim's own `:w` move only the saved version (`text_edit.cpp`
+/// `tag_saved_version`), onto the live version. Runs after the text step,
+/// so a save that formatted the text marks the formatted node. A reload or
+/// a tag godot-vim made itself is no save. While an undo group is open the
+/// saved text is not a node yet: the mark waits for the group to be sealed
+/// with the version unchanged.
+fn save_point_step<H: SyncHost>(
+    session: &mut Entry<'_, H>,
+    point: Option<SavePoint>,
+    reload: bool,
+) {
+    let port = session.host().port();
+    let (version, saved) = (port.version(), port.saved_version());
+    let group_open = session.engine().undo_tree().has_pending_group();
+    let record = session.host_mut().sync_record();
+    let candidate = match point {
+        Some(point) => {
+            (!point.self_tagged && !reload && point.saved_version == version).then_some(version)
+        }
+        None => record
+            .save_unmarked
+            .filter(|&v| v == version && saved == version),
+    };
+    record.save_unmarked = candidate.filter(|_| group_open);
+    if candidate.is_some() && !group_open {
+        log::debug!("pull: save point at version {version}");
+        session.engine_mut().undo_tree_mut().mark_save();
+    }
+}
 
 /// Bring the engine, the text cache and the undo store up to the live editor.
 fn pull<H: SyncHost>(session: &mut Entry<'_, H>, reason: Reason) -> Pulled {
@@ -278,23 +337,48 @@ fn pull<H: SyncHost>(session: &mut Entry<'_, H>, reason: Reason) -> Pulled {
     let saved = host.port().saved_version();
     let record = host.sync_record();
     let self_tagged = std::mem::take(&mut record.self_tag_poke);
-    let saved_moved = record.saved_version.is_some_and(|s| s != saved);
-    record.saved_version = Some(saved);
+    let saved_before = record.saved_version.replace(saved);
+    let saved_moved = saved_before.is_some_and(|s| s != saved);
+    // A background tab clean before and clean again with new text was
+    // reloaded from disk; one that was dirty and is clean now was saved.
+    let reason = if reason == Reason::Attach
+        && saved_moved
+        && saved == version
+        && version != agreed
+        && saved_before == Some(agreed)
+    {
+        Reason::Reload
+    } else {
+        reason
+    };
 
     let save_point = (saved_moved || self_tagged).then_some(SavePoint {
         saved_version: saved,
         self_tagged,
     });
-    if let Some(point) = save_point {
-        save_point_step(session, point);
-    }
-
     let edit = if version != agreed || saved_moved {
         text_step(session, reason, agreed, version)
     } else {
         None
     };
+    let reload = reason == Reason::Reload || edit.is_some_and(|e| e.class == EditClass::Reload);
+    save_point_step(session, save_point, reload);
     Pulled { edit, save_point }
+}
+
+/// godot-vim tagged the attached buffer saved itself (`:q!`, `:e!`): the
+/// next pull sees the saved version move and counts no save.
+pub(crate) fn note_self_tag<H: SyncHost>(host: &mut H) {
+    host.sync_record().self_tag_poke = true;
+}
+
+/// The pull right after `:e!` put the disk text in with `set_text` and
+/// tagged it: one Reload node, so `u` brings the discarded text back, and no
+/// save. The deferred `text_set` of that `set_text` comes after this pull
+/// and is dropped by the poke-version rule.
+pub(crate) fn pull_reload<H: SyncHost>(session: &mut VimSession<H>) -> Pulled {
+    note_self_tag(session.host_mut());
+    pull_now(session, Reason::Reload)
 }
 
 /// The catch-up for a deferred signal (`text_changed`), or at attach: an

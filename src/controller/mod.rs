@@ -226,6 +226,8 @@ pub(crate) struct ControllerContext {
     /// global values after the Line Number Mode seed and the vimrc, never
     /// after a typed `:set`.
     pub(crate) line_number_default: (bool, bool),
+    /// File requests of a detached host, until the plugin takes them.
+    pub(crate) file_requests: Vec<crate::host::file::FileRequest>,
 }
 
 /// Per-editor orchestrator that bridges Godot's event-driven input to
@@ -276,6 +278,7 @@ impl VimController {
                 swap_in_flight: false,
                 filetype: crate::ftplugin::Switches::default(),
                 line_number_default: (false, false),
+                file_requests: Vec::new(),
             },
         }
     }
@@ -380,6 +383,7 @@ impl VimController {
         let host = match old_phase {
             ControllerPhase::Attached { session } => {
                 let (engine, mut host) = session.into_parts();
+                self.ctx.file_requests.extend(host.take_file_requests());
                 host.park_agreed_text();
                 let state = host.take_state();
                 self.phase = ControllerPhase::Detached { engine, state };
@@ -1210,6 +1214,84 @@ impl VimController {
         }
     }
 
+    // ── File requests ────────────────────────────────────────────────
+
+    /// The `:w`, `:q` and `:wq` requests answered `Deferred` since the last
+    /// take, for the plugin's file-op queue, oldest first.
+    pub(crate) fn take_file_requests(&mut self) -> Vec<crate::host::file::FileRequest> {
+        let mut requests = std::mem::take(&mut self.ctx.file_requests);
+        if let ControllerPhase::Attached { ref mut session } = self.phase {
+            requests.extend(session.host_mut().take_file_requests());
+        }
+        requests
+    }
+
+    /// Answer a deferred file request through an entry, once. Returns
+    /// whether the engine still waited for it. Detached, the request is
+    /// dropped silently and the result goes to the status bar.
+    pub(crate) fn complete_file_request(
+        &mut self,
+        result: &vim_core::execution::HostResult,
+        editor: &mut Gd<CodeEdit>,
+    ) -> bool {
+        let ControllerPhase::Attached { ref mut session } = self.phase else {
+            return self.drop_file_request(result);
+        };
+        let mut entry = sync::begin_entry(session, sync::Reason::Request);
+        let answered = sync::complete_once(&mut entry, result);
+        if let Some(message) = sync::success_message(result).filter(|_| answered) {
+            entry
+                .host_mut()
+                .state_mut()
+                .globals_mut()
+                .set_message(message.clone());
+        }
+        process::finish_request_pass(&mut entry, &mut self.ctx, editor);
+        answered
+    }
+
+    /// Cancel a deferred file request as Vim drops the rest of a failed
+    /// command line: silently, with vim-core's fallback for its kind.
+    /// Detached, it is only forgotten.
+    pub(crate) fn cancel_file_request(
+        &mut self,
+        id: vim_core::execution::HostRequestId,
+        editor: &mut Gd<CodeEdit>,
+    ) {
+        let ControllerPhase::Attached { ref mut session } = self.phase else {
+            self.remove_file_request(id);
+            return;
+        };
+        let mut entry = sync::begin_entry(session, sync::Reason::Request);
+        let _ = entry.cancel_request(id);
+        process::finish_request_pass(&mut entry, &mut self.ctx, editor);
+    }
+
+    /// Drop a deferred file request without an engine pass, showing its
+    /// result in the status bar. Returns whether the engine waited for it.
+    pub(crate) fn drop_file_request(&mut self, result: &vim_core::execution::HostResult) -> bool {
+        use vim_core::execution::HostResult;
+        let waited = self.remove_file_request(result.id());
+        if waited {
+            match result {
+                HostResult::Failure { error, .. } => {
+                    self.show_status(crate::types::StatusMessage::Error(error.clone()));
+                }
+                HostResult::Success {
+                    message: Some(m), ..
+                } => self.show_status(crate::types::StatusMessage::Info(m.clone())),
+                _ => {}
+            }
+        }
+        waited
+    }
+
+    /// Forget a deferred file request, as Vim drops the rest of a cancelled
+    /// command: silently. Returns whether the engine waited for it.
+    pub(crate) fn remove_file_request(&mut self, id: vim_core::execution::HostRequestId) -> bool {
+        self.engine_mut().remove_pending_host_request(id).is_some()
+    }
+
     // ── Pending UI actions ───────────────────────────────────────────
 
     pub(crate) fn take_pending_ui_actions(&mut self) -> Vec<PendingUiAction> {
@@ -1428,6 +1510,23 @@ impl VimController {
         process::finish_undo_entry(session);
     }
 
+    /// godot-vim tagged the buffer saved for a discard: no save point.
+    pub(crate) fn note_self_tag(&mut self) {
+        let ControllerPhase::Attached { ref mut session } = self.phase else {
+            return;
+        };
+        sync::note_self_tag(session.host_mut());
+    }
+
+    /// The pull after `:e!` put the disk text in (`sync::pull_reload`).
+    pub(crate) fn pull_reload(&mut self) {
+        let ControllerPhase::Attached { ref mut session } = self.phase else {
+            return;
+        };
+        sync::pull_reload(session);
+        process::finish_undo_entry(session);
+    }
+
     /// A key went to Godot untouched (passthrough, IME commit); the edit it
     /// makes is pulled as Godot typing, or as a completion if the popup was
     /// open.
@@ -1626,6 +1725,7 @@ mod tests {
                 swap_in_flight: _,             // swap guard
                 filetype: _,                   // config
                 line_number_default: _,        // config
+                file_requests: _,              // handed on by take_file_requests()
             } = ctx;
         }
     }

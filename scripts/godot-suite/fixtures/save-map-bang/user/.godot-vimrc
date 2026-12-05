@@ -1,0 +1,1 @@
+nnoremap gB :w<CR>:q!<CR>

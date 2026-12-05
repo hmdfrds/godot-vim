@@ -52,6 +52,71 @@ fn eval_to_host_result(id: HostRequestId, expr: &str, mode_str: &str) -> HostRes
     }
 }
 
+/// A request that changes the visible tab, inside the key or from the
+/// file-op queue. `editor` is the attached CodeEdit, which `:e` and
+/// `:tabnew` check for unsaved changes.
+pub(crate) fn run_switch(
+    request: &HostRequest,
+    editor: Option<&mut Gd<CodeEdit>>,
+    scope: FileAccessScope,
+) -> HostResult {
+    let id = request.id();
+    match request {
+        HostRequest::SwitchBuffer { meta: _, number } => {
+            super::buffer::handle_goto_buffer(id, *number as usize)
+        }
+        HostRequest::BufferNext { meta: _, count } | HostRequest::TabNext { meta: _, count } => {
+            super::buffer::handle_switch_buffer(id, crate::bridge::codec::u32_to_i32_sat(*count))
+        }
+        HostRequest::BufferPrev { meta: _, count } | HostRequest::TabPrev { meta: _, count } => {
+            super::buffer::handle_switch_buffer(id, -crate::bridge::codec::u32_to_i32_sat(*count))
+        }
+        HostRequest::BufferFirst { meta: _ } => super::buffer::handle_goto_buffer(id, 1),
+        HostRequest::BufferLast { meta: _ } => super::buffer::handle_goto_last_buffer(id),
+        HostRequest::JumpToBuffer {
+            meta: _,
+            buffer_id,
+            offset: jump_offset,
+        }
+        | HostRequest::JumpToGlobalMark {
+            meta: _,
+            buffer_id,
+            offset: jump_offset,
+            ..
+        } => {
+            super::buffer::handle_jump_to_buffer(id, buffer_id.get(), jump_offset.get(), buffer_id)
+        }
+        HostRequest::EditFile {
+            meta: _,
+            path,
+            force,
+        } => match editor {
+            Some(editor) => super::file::handle_edit_file(
+                id,
+                &mut super::GodotEditorHost(editor),
+                path.as_str(),
+                ForceOverride::from(*force),
+                scope,
+            ),
+            None => host_failure(id, "not opened: no editor is attached"),
+        },
+        HostRequest::TabNew {
+            meta: _,
+            path: Some(path),
+        } => match editor {
+            Some(editor) => super::file::handle_edit_file(
+                id,
+                &mut super::GodotEditorHost(editor),
+                path.as_str(),
+                ForceOverride::Normal,
+                scope,
+            ),
+            None => host_failure(id, "not opened: no editor is attached"),
+        },
+        other => host_failure(id, format!("not a tab switch: {:?}", other.kind())),
+    }
+}
+
 /// Central dispatch: routes each `HostRequest` variant to its handler module.
 ///
 /// This is the single entry point for all host request fulfillment. The engine
@@ -93,21 +158,22 @@ pub(crate) fn execute(
             super::file::handle_quit(request.id(), &mut host, ForceOverride::from(*force))
         }
 
-        HostRequest::WriteQuit { meta: _, force } => {
-            let mut host = super::GodotEditorHost(editor);
-            super::file::handle_write_quit(request.id(), &mut host, ForceOverride::from(*force))
-        }
+        HostRequest::EditFile { .. } => run_switch(request, Some(editor), policy.file_access_scope),
 
-        HostRequest::EditFile {
+        // `:up {file}` for another file: a copy, written only when unsaved.
+        HostRequest::UpdateFile {
             meta: _,
             path,
             force,
         } => {
             let mut host = super::GodotEditorHost(editor);
-            super::file::handle_edit_file(
+            if !super::editor_host::EditorHost::is_modified(&host) {
+                return host_success(request.id());
+            }
+            super::file::handle_write_file(
                 request.id(),
                 &mut host,
-                path.as_str(),
+                path.as_deref(),
                 ForceOverride::from(*force),
                 policy.file_access_scope,
             )
@@ -168,46 +234,28 @@ pub(crate) fn execute(
             host_success(request.id())
         }
 
-        HostRequest::SwitchBuffer { meta: _, number } => {
-            super::buffer::handle_goto_buffer(request.id(), *number as usize)
+        HostRequest::SwitchBuffer { .. }
+        | HostRequest::BufferNext { .. }
+        | HostRequest::TabNext { .. }
+        | HostRequest::BufferPrev { .. }
+        | HostRequest::TabPrev { .. }
+        | HostRequest::BufferFirst { .. }
+        | HostRequest::BufferLast { .. }
+        | HostRequest::JumpToBuffer { .. }
+        | HostRequest::JumpToGlobalMark { .. } => {
+            run_switch(request, Some(editor), policy.file_access_scope)
         }
-
-        HostRequest::BufferNext { meta: _, count } | HostRequest::TabNext { meta: _, count } => {
-            super::buffer::handle_switch_buffer(
-                request.id(),
-                crate::bridge::codec::u32_to_i32_sat(*count),
-            )
-        }
-
-        HostRequest::BufferPrev { meta: _, count } | HostRequest::TabPrev { meta: _, count } => {
-            super::buffer::handle_switch_buffer(
-                request.id(),
-                -crate::bridge::codec::u32_to_i32_sat(*count),
-            )
-        }
-
-        HostRequest::BufferFirst { meta: _ } => super::buffer::handle_goto_buffer(request.id(), 1),
-
-        HostRequest::BufferLast { meta: _ } => super::buffer::handle_goto_last_buffer(request.id()),
 
         HostRequest::TabClose { meta: _, force } => {
             let mut host = super::GodotEditorHost(editor);
             super::file::handle_quit(request.id(), &mut host, ForceOverride::from(*force))
         }
 
-        HostRequest::TabNew { meta: _, path } => {
-            if let Some(p) = path {
-                let mut host = super::GodotEditorHost(editor);
-                super::file::handle_edit_file(
-                    request.id(),
-                    &mut host,
-                    p.as_str(),
-                    ForceOverride::Normal,
-                    policy.file_access_scope,
-                )
-            } else {
-                host_failure(request.id(), "E471: Argument required")
-            }
+        HostRequest::TabNew { path: Some(_), .. } => {
+            run_switch(request, Some(editor), policy.file_access_scope)
+        }
+        HostRequest::TabNew { path: None, .. } => {
+            host_failure(request.id(), "E471: Argument required")
         }
 
         HostRequest::BufferList { meta: _ } => super::buffer::handle_buffer_list(request.id()),
@@ -255,17 +303,6 @@ pub(crate) fn execute(
                 message: Some(VimString::from(text)),
             }
         }
-
-        HostRequest::JumpToBuffer {
-            meta: _,
-            buffer_id,
-            offset: jump_offset,
-        } => super::buffer::handle_jump_to_buffer(
-            request.id(),
-            buffer_id.get(),
-            jump_offset.get(),
-            buffer_id,
-        ),
 
         HostRequest::ListActions { meta: _, filter } => {
             let mut actions: Vec<String> = Vec::new();
@@ -340,10 +377,6 @@ pub(crate) fn execute(
             let mut host = super::GodotEditorHost(editor);
             super::file::handle_quit(request.id(), &mut host, ForceOverride::from(*force))
         }
-        HostRequest::WriteQuitAll { .. } => {
-            let mut host = super::GodotEditorHost(editor);
-            super::file::handle_write_quit(request.id(), &mut host, ForceOverride::Normal)
-        }
         HostRequest::CloseBuffer { meta: _, force, .. } => {
             let mut host = super::GodotEditorHost(editor);
             super::file::handle_quit(request.id(), &mut host, ForceOverride::from(*force))
@@ -405,17 +438,6 @@ pub(crate) fn execute(
         }
 
         // ── Global mark / action / cmdline completion ───────────────────
-        HostRequest::JumpToGlobalMark {
-            meta: _,
-            buffer_id,
-            offset: jump_offset,
-            ..
-        } => super::buffer::handle_jump_to_buffer(
-            request.id(),
-            buffer_id.get(),
-            jump_offset.get(),
-            buffer_id,
-        ),
         HostRequest::RunAction {
             ref name, count, ..
         } => {
@@ -582,7 +604,6 @@ pub(crate) fn execute(
 const HANDLED_HOST_REQUESTS: &[vim_core::execution::HostRequestKind] = &[
     vim_core::execution::HostRequestKind::WriteFile,
     vim_core::execution::HostRequestKind::Quit,
-    vim_core::execution::HostRequestKind::WriteQuit,
     vim_core::execution::HostRequestKind::EditFile,
     vim_core::execution::HostRequestKind::ReadFile,
     vim_core::execution::HostRequestKind::FilterDocumentRange,
@@ -613,7 +634,6 @@ const HANDLED_HOST_REQUESTS: &[vim_core::execution::HostRequestKind] = &[
     vim_core::execution::HostRequestKind::CloseOtherWindows,
     vim_core::execution::HostRequestKind::WriteAll,
     vim_core::execution::HostRequestKind::QuitAll,
-    vim_core::execution::HostRequestKind::WriteQuitAll,
     vim_core::execution::HostRequestKind::CloseBuffer,
     vim_core::execution::HostRequestKind::WindowNext,
     vim_core::execution::HostRequestKind::WindowPrev,
@@ -637,6 +657,7 @@ const HANDLED_HOST_REQUESTS: &[vim_core::execution::HostRequestKind] = &[
     vim_core::execution::HostRequestKind::RunAction,
     vim_core::execution::HostRequestKind::RequestCmdlineCompletion,
     vim_core::execution::HostRequestKind::MkVimrc,
+    vim_core::execution::HostRequestKind::UpdateFile,
     // Variants handled by the forward-compatibility wildcard (`_ =>`).
     // Listed here so the test detects NEW vim-core variants that need
     // explicit match arms rather than silent wildcard degradation.
@@ -645,10 +666,12 @@ const HANDLED_HOST_REQUESTS: &[vim_core::execution::HostRequestKind] = &[
     vim_core::execution::HostRequestKind::DiagnosticList,
     vim_core::execution::HostRequestKind::DiagnosticGoto,
     vim_core::execution::HostRequestKind::CQuit,
-    vim_core::execution::HostRequestKind::UpdateFile,
     vim_core::execution::HostRequestKind::FoldRange,
     vim_core::execution::HostRequestKind::FoldOpenRange,
     vim_core::execution::HostRequestKind::FoldCloseRange,
+    // Always queued (`file::file_step`), never dispatched here.
+    vim_core::execution::HostRequestKind::WriteQuit,
+    vim_core::execution::HostRequestKind::WriteQuitAll,
 ];
 
 #[cfg(test)]

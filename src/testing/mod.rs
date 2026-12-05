@@ -38,3 +38,6 @@ mod undo_trace_tests;
 
 #[cfg(test)]
 pub(crate) use mock_text_edit::MockTextEdit;
+
+#[cfg(test)]
+pub(crate) use mock_host::Harness;

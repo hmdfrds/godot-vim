@@ -182,6 +182,7 @@ impl GodotVimCore {
         let Some(mut editor) = self.attached_editor.take() else {
             return;
         };
+        let detached_id = editor.instance_id_unchecked();
         self.disarm_completion_delay();
 
         // Catch ANY panic after the take() so the teardown tail always runs.
@@ -342,6 +343,8 @@ impl GodotVimCore {
             }
             controller.detach_session();
         }
+        // After the drain above, which may have asked for more.
+        self.cancel_file_ops_for(detached_id);
         log::debug!("Detached (teardown_ok={teardown_ok})");
     }
 }

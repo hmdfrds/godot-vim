@@ -15,6 +15,7 @@ impl<'a> ProcessingKeyGuard<'a> {
     /// Set the flag to `true` and return a guard that resets it on drop.
     pub(super) fn new(flag: &'a mut bool) -> Self {
         *flag = true;
+        super::file_ops::enter_key_pass();
         Self { flag }
     }
 
@@ -28,6 +29,7 @@ impl<'a> ProcessingKeyGuard<'a> {
 impl Drop for ProcessingKeyGuard<'_> {
     fn drop(&mut self) {
         *self.flag = false;
+        super::file_ops::leave_key_pass();
     }
 }
 

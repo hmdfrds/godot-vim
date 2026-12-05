@@ -66,6 +66,13 @@ struct MockHost {
     scrolloff: i32,
     /// Every request the engine made, in order.
     requests: Vec<HostRequest>,
+    /// Answer file requests `Deferred`, as `GodotHost` does.
+    defer_files: bool,
+    file_requests: Vec<crate::host::file::FileRequest>,
+    /// `GodotHost::switched`.
+    switched: bool,
+    /// Tab switches run inside the key.
+    inline_switches: usize,
 }
 
 impl MockHost {
@@ -90,7 +97,68 @@ impl MockHost {
             engine_auto_pairs_active: false,
             scrolloff: 0,
             requests: Vec::new(),
+            defer_files: false,
+            file_requests: Vec::new(),
+            switched: false,
+            inline_switches: 0,
         }
+    }
+
+    /// `GodotHost::defer_file_step`, with no unnamed script; the tab's
+    /// own file is `res://main.gd`.
+    fn defer_file_step(
+        &mut self,
+        request: Option<&HostRequest>,
+        step: crate::host::file::FileStep,
+    ) -> Option<RequestDisposition> {
+        use crate::host::file::{disposition, Disposition, FileRequest, FileStep, StepFacts};
+        let editor = Self::editor_id();
+        let retarget = self.switched
+            || self
+                .file_requests
+                .iter()
+                .any(|r| r.step == FileStep::Switch)
+            || crate::plugin::switch_ahead();
+        let facts = StepFacts {
+            modified: self.editor.get_version() != self.editor.get_saved_version(),
+            unnamed_script: false,
+            pending: crate::plugin::pending_for(editor)
+                || self.file_requests.iter().any(|r| r.editor == editor),
+            any_pending: crate::plugin::any_pending() || !self.file_requests.is_empty(),
+            retarget,
+        };
+        match disposition(step, facts) {
+            Disposition::Inline => None,
+            Disposition::Refuse(error) => Some(match request {
+                Some(request) => RequestDisposition::Completed(crate::host::host_failure(
+                    request.id(),
+                    error.to_string(),
+                )),
+                None => {
+                    self.state.globals_mut().set_error(error.to_string());
+                    RequestDisposition::Deferred
+                }
+            }),
+            Disposition::Defer => {
+                self.file_requests.push(FileRequest {
+                    request: request.map(HostRequest::id),
+                    step,
+                    editor,
+                    version: self.editor.get_version(),
+                    retarget,
+                    scope: crate::settings::FileAccessScope::default(),
+                    switch: (step == FileStep::Switch)
+                        .then(|| request.cloned().map(Box::new))
+                        .flatten(),
+                });
+                Some(RequestDisposition::Deferred)
+            }
+        }
+    }
+
+    /// `GodotHost::queue_close_window`.
+    fn queue_close_window(&mut self) {
+        let _ = self.defer_file_step(None, crate::host::file::FileStep::Close);
     }
 
     fn editor_id() -> InstanceId {
@@ -248,6 +316,21 @@ impl VimHost for MockHost {
 
     fn handle_request(&mut self, request: &HostRequest) -> RequestDisposition {
         self.requests.push(request.clone());
+        if self.defer_files {
+            let step = crate::host::file::file_step(request, |path| {
+                crate::host::file::names_own(path, Some("res://main.gd"), "/project/")
+            });
+            if let Some(step) = step {
+                if let Some(disposition) = self.defer_file_step(Some(request), step) {
+                    return disposition;
+                }
+                if step == crate::host::file::FileStep::Switch {
+                    self.switched = true;
+                    self.inline_switches += 1;
+                    return RequestDisposition::Completed(crate::host::host_success(request.id()));
+                }
+            }
+        }
         // A no-op in `host::dispatch` too: the command line is read from the engine.
         if matches!(request, HostRequest::SyncCommandLine { .. }) {
             return RequestDisposition::Completed(crate::host::host_success(request.id()));
@@ -425,6 +508,83 @@ impl Harness {
             orphaned_undo_groups: 0,
             press_at: (0, 0),
         }
+    }
+
+    /// `:w`, `:q` and `:wq` answered `Deferred`, for the file-op queue.
+    pub(crate) fn deferring_files(text: &str) -> Self {
+        let mut harness = Self::new(text);
+        harness.session.host_mut().defer_files = true;
+        harness
+    }
+
+    /// The id of the editor the harness stands for.
+    pub(crate) fn editor_id() -> InstanceId {
+        MockHost::editor_id()
+    }
+
+    pub(crate) fn take_file_requests(&mut self) -> Vec<crate::host::file::FileRequest> {
+        self.session.host_mut().switched = false;
+        std::mem::take(&mut self.session.host_mut().file_requests)
+    }
+
+    /// Tab switches the host ran inside the key.
+    pub(crate) fn inline_switches(&self) -> usize {
+        self.session.host().inline_switches
+    }
+
+    /// `VimController::cancel_file_request`.
+    pub(crate) fn cancel_file_request(&mut self, id: vim_core::execution::HostRequestId) {
+        let mut entry = begin_entry(&mut self.session, Reason::Request);
+        let _ = entry.cancel_request(id);
+        drop(entry);
+        self.finish_entry();
+    }
+
+    /// Keys typed while the engine waits, left in typeahead as the next
+    /// `process_key` or completion finds them.
+    pub(crate) fn type_ahead(&mut self, keys: &str) {
+        self.session.engine_mut().feed_keys(keys, true);
+    }
+
+    /// `VimController::complete_file_request`.
+    pub(crate) fn complete_file_request(&mut self, result: &HostResult) -> bool {
+        let mut entry = begin_entry(&mut self.session, Reason::Request);
+        let answered = sync::complete_once(&mut entry, result);
+        if let Some(message) = sync::success_message(result).filter(|_| answered) {
+            entry
+                .host_mut()
+                .state
+                .globals_mut()
+                .set_message(message.clone());
+        }
+        drop(entry);
+        self.finish_entry();
+        answered
+    }
+
+    /// `VimController::remove_file_request`.
+    pub(crate) fn remove_file_request(&mut self, id: vim_core::execution::HostRequestId) -> bool {
+        self.session
+            .engine_mut()
+            .remove_pending_host_request(id)
+            .is_some()
+    }
+
+    pub(crate) fn has_pending_request(&self, id: vim_core::execution::HostRequestId) -> bool {
+        self.session.engine().has_pending_host_request(id)
+    }
+
+    /// The Esc pipeline of a detach: `VimController::exit_mode_via_pipeline`.
+    pub(crate) fn escape_pipeline(&mut self) {
+        let mut entry = begin_entry(&mut self.session, Reason::Escape);
+        for _ in 0..5 {
+            if entry.engine().mode().is_normal() {
+                break;
+            }
+            run_key(&mut entry, vim_core::keymap::KeyEvent::escape());
+        }
+        drop(entry);
+        self.finish_entry();
     }
 
     /// Godot's Auto Brace Complete on with these pairs: vim-core gets the
@@ -742,6 +902,41 @@ impl Harness {
         self.session.host_mut().editor.tag_saved_version();
     }
 
+    /// godot-vim tags the buffer saved itself (`:q!` in a text tab), as
+    /// `GodotHost::handle_request` notes it.
+    pub(crate) fn self_tag(&mut self) {
+        self.session.host_mut().editor.tag_saved_version();
+        sync::note_self_tag(self.session.host_mut());
+    }
+
+    /// `:e!` from the file-op queue: `file::reload` puts `disk` in with
+    /// `set_text` (one undoable operation, caret to (0, 0)) and tags it,
+    /// then `VimController::pull_reload`.
+    pub(crate) fn reload(&mut self, disk: &str) -> Pulled {
+        let editor = &mut self.session.host_mut().editor;
+        let last = editor.get_line_count() - 1;
+        let end = editor.get_line(last).chars().count() as i32;
+        editor.begin_complex_operation();
+        editor.remove_text(0, 0, last, end);
+        editor.insert_text(disk, 0, 0);
+        editor.end_complex_operation();
+        editor.set_caret_line(0);
+        editor.set_caret_column(0);
+        editor.tag_saved_version();
+        let pulled = sync::pull_reload(&mut self.session);
+        self.finish_undo_entry();
+        pulled
+    }
+
+    /// `:earlier {count}f` would walk this many undo steps back to a save.
+    pub(crate) fn steps_to_save(&self, count: usize) -> Option<u32> {
+        self.session
+            .engine()
+            .undo_tree()
+            .earlier_by_saves(count)
+            .map(|(steps, _)| steps)
+    }
+
     /// Ctrl+Z or Edit > Undo: Godot's own `undo()`, then `text_changed`.
     pub(crate) fn godot_undo(&mut self) {
         self.godot_edit_notified(MockTextEdit::undo);
@@ -848,8 +1043,17 @@ impl Harness {
     }
 }
 
+/// `process_cycle_impl`'s engine call, `:close` included.
 fn run_key(entry: &mut Entry<'_, MockHost>, key: vim_core::keymap::KeyEvent) {
-    let _ = entry.process_key(key);
+    use vim_core::execution::host_api::{DeferredAction, WindowNavAction};
+    let result = entry.process_key(key);
+    for action in &result.deferred_actions {
+        if matches!(action, DeferredAction::WindowNav(WindowNavAction::Close))
+            && entry.host().defer_files
+        {
+            entry.host_mut().queue_close_window();
+        }
+    }
 }
 
 /// One `dispatch` of `effects` to `editor` in Insert mode with this

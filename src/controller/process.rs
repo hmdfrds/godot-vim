@@ -179,6 +179,11 @@ pub(super) fn process_cycle_impl(
     // ── Post-processing: deferred actions ───────────────────────────
     for action in &result.deferred_actions {
         match action {
+            // vim-core answered `CloseWindow` itself; the Close joins the
+            // file-op queue behind any save of the same pass.
+            DeferredAction::WindowNav(WindowNavAction::Close) => {
+                session.host_mut().queue_close_window();
+            }
             DeferredAction::WindowNav(nav) => {
                 if let Some(nav_action) = convert_window_nav_action(*nav) {
                     let control: Gd<godot::classes::Control> = editor.clone().upcast();
@@ -328,6 +333,17 @@ fn handle_vimdebug_command(
 ) {
     use super::vimdebug::VimdebugMode;
 
+    if let Some(arg) = cmd.trim().strip_prefix("vimdebug filetrigger") {
+        let msg = crate::host::editor_host::set_trigger_from(arg).map_or_else(
+            || format!("E474: Invalid argument: {}", arg.trim()),
+            str::to_owned,
+        );
+        crate::effects::messages::handle_show_message(
+            session.host_mut().state_mut().globals_mut(),
+            &msg,
+        );
+        return;
+    }
     let (mode, msg) = match cmd.trim() {
         "vimdebug" | "vimdebug on" => {
             if ctx.transient.vimdebug.mode() == VimdebugMode::Off {
@@ -374,6 +390,21 @@ pub(super) fn resolve_mapping_timeout_impl(
         handle_host_pending_ui_action(session, ctx, action, editor);
     }
 
+    finish_undo_entry(session);
+}
+
+/// The rest of an entry that answered a deferred request: the keys its
+/// completion drained ran like a timeout's.
+pub(super) fn finish_request_pass(
+    session: &mut Entry<'_, GodotHost>,
+    ctx: &mut ControllerContext,
+    editor: &mut Gd<CodeEdit>,
+) {
+    finish_engine_pass(session, None);
+    let pending_actions = session.host_mut().take_pending_ui_actions();
+    for action in pending_actions {
+        handle_host_pending_ui_action(session, ctx, action, editor);
+    }
     finish_undo_entry(session);
 }
 
