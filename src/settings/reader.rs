@@ -43,6 +43,11 @@ pub(crate) fn read_all(settings: &EditorSettings) -> SettingsSnapshot {
             defaults::CODE_COMPLETE_ENABLED,
         ),
         line_number_mode: read_line_number_mode(settings),
+        show_line_numbers: read_bool(
+            settings,
+            keys::SHOW_LINE_NUMBERS,
+            defaults::SHOW_LINE_NUMBERS,
+        ),
         inccommand: read_inccommand(settings),
         highlight_yank_duration: read_int(
             settings,

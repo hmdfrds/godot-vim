@@ -2,7 +2,7 @@
 //! per-buffer state, and undo store.
 
 use vim_core::execution::BufferLocalState;
-use vim_core::primitives::Offset;
+use vim_core::primitives::{Offset, OptionOverrides};
 
 use crate::types::CharLineCol;
 
@@ -55,6 +55,10 @@ pub(crate) struct BufferState {
 
     /// The agreed text, the highest version seen and the pokes `pull` reads.
     sync: super::sync::SyncRecord,
+
+    /// This editor's own `number` and `relativenumber`, taken from the
+    /// window when it was left. Empty means the default.
+    line_numbers: OptionOverrides,
 }
 
 impl Default for BufferState {
@@ -68,6 +72,7 @@ impl Default for BufferState {
             ftplugin: None,
             file_path: None,
             sync: super::sync::SyncRecord::default(),
+            line_numbers: OptionOverrides::default(),
         }
     }
 }
@@ -104,6 +109,14 @@ impl BufferState {
 
     pub(crate) fn set_file_path(&mut self, path: String) {
         self.file_path = Some(path);
+    }
+
+    pub(crate) fn set_line_numbers(&mut self, values: OptionOverrides) {
+        self.line_numbers = values;
+    }
+
+    pub(crate) fn take_line_numbers(&mut self) -> OptionOverrides {
+        std::mem::take(&mut self.line_numbers)
     }
 
     /// The engine state saved when this buffer was left, if any.

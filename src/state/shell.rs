@@ -67,6 +67,13 @@ impl ShellState {
             .filter_map(BufferState::engine_state_mut)
     }
 
+    /// Drop every left editor's own `number` and `relativenumber`.
+    pub(crate) fn forget_line_numbers(&mut self) {
+        for buffer in self.buffers.values_mut() {
+            buffer.set_line_numbers(vim_core::primitives::OptionOverrides::default());
+        }
+    }
+
     /// Evict buffer entries whose `InstanceId` is no longer valid (e.g.
     /// editor tab closed). Returns removed IDs for downstream cleanup
     /// (global marks, etc.). Predicate-based so this module stays free

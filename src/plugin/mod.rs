@@ -1112,13 +1112,18 @@ impl GodotVimCore {
                 }
                 self.refresh_filetype_setup();
 
-                let mode = self
+                let (mode, line_numbers) = self
                     .controller
                     .as_ref()
-                    .map_or(vim_core::primitives::Mode::Normal, |c| c.mode());
+                    .map_or((vim_core::primitives::Mode::Normal, None), |c| {
+                        (c.mode(), Some(c.line_number_view()))
+                    });
                 if let Some(mut editor) = self.attached_editor.clone() {
                     if editor.is_instance_valid() {
                         self.ui.apply_settings(&snapshot, mode, &mut editor);
+                        if let Some(view) = line_numbers {
+                            self.ui.set_line_numbers(view);
+                        }
                     }
                 }
 

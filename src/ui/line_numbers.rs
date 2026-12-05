@@ -1,10 +1,12 @@
 //! Relative and hybrid line numbers drawn beside Godot's own gutters.
 //!
-//! Absolute mode leaves the `CodeEdit` alone. Relative and Hybrid hide only
-//! Godot's `line_numbers` gutter and insert one STRING gutter right after it,
-//! so the breakpoint, connection and fold gutters stay Godot's. Visibility,
-//! width, zero padding and per-line colours are read from Godot on every
-//! update. None hides Godot's numbers and nothing else.
+//! The mode comes from the editor's `number` and `relativenumber`. Absolute
+//! leaves the `CodeEdit` alone. Relative and Hybrid hide only Godot's
+//! `line_numbers` gutter and insert one STRING gutter right after it, so the
+//! breakpoint, connection and fold gutters stay Godot's. Visibility, width,
+//! zero padding and per-line colours are read from Godot on every update.
+//! None hides Godot's numbers and nothing else. Values set explicitly show
+//! numbers even where Godot's own are off.
 
 use godot::classes::text_edit::{GutterType, SelectionMode};
 use godot::classes::{CodeEdit, EditorInterface, EditorSettings, INode, Node};
@@ -43,10 +45,12 @@ pub struct LineNumberManager {
     /// None until the first `set_mode`, so attaching in Absolute never
     /// touches the editor.
     mode: Option<LineNumberMode>,
+    /// The mode comes from an explicit `:set`, not Godot's choice.
+    explicit: bool,
     /// Godot's own choice for this editor's line numbers.
     native_shown: bool,
-    /// We turned Godot's number gutter off and must turn it back on.
-    hid_native: bool,
+    /// What we set Godot's number gutter to; it goes back to `native_shown`.
+    forced_native: Option<bool>,
     last_caret_line: i32,
     last_scroll_line: i32,
     force_next_update: bool,
@@ -60,8 +64,9 @@ impl INode for LineNumberManager {
             base,
             editor: None,
             mode: None,
+            explicit: false,
             native_shown: true,
-            hid_native: false,
+            forced_native: None,
             last_caret_line: -1,
             last_scroll_line: -1,
             force_next_update: true,
@@ -83,17 +88,18 @@ impl LineNumberManager {
             }
             self.detach();
         }
-        self.hid_native = false;
-        self.native_shown = native_intent(&editor, false, true);
+        self.forced_native = None;
+        self.native_shown = native_intent(&editor, None, true);
         self.editor = Some(editor.clone());
         self.connect_signals(editor);
         self.apply_layout();
         self.force_update();
     }
 
-    pub fn set_mode(&mut self, mode: LineNumberMode) {
-        if self.mode != Some(mode) {
+    pub fn set_mode(&mut self, mode: LineNumberMode, explicit: bool) {
+        if self.mode != Some(mode) || self.explicit != explicit {
             self.mode = Some(mode);
+            self.explicit = explicit;
             self.apply_layout();
             self.force_update();
         }
@@ -115,9 +121,8 @@ impl LineNumberManager {
                 editor.set_gutter_draw(idx, false);
             }
         }
-        if self.hid_native {
+        if self.forced_native.take().is_some() {
             editor.set_draw_line_numbers(self.native_shown);
-            self.hid_native = false;
         }
     }
 
@@ -241,7 +246,7 @@ impl LineNumberManager {
                 let Some(editor) = self.valid_editor() else {
                     return;
                 };
-                self.native_shown = native_intent(&editor, self.hid_native, self.native_shown);
+                self.native_shown = native_intent(&editor, self.forced_native, self.native_shown);
                 self.apply_layout();
                 self.force_update();
             },
@@ -302,7 +307,7 @@ impl LineNumberManager {
     }
 
     fn custom_numbers_active(&self) -> bool {
-        layout(self.mode, self.native_shown).custom
+        layout(self.mode, self.native_shown, self.explicit).custom
     }
 
     /// Show or hide Godot's number gutter and ours for the current mode.
@@ -310,18 +315,19 @@ impl LineNumberManager {
         let Some(mut editor) = self.valid_editor() else {
             return;
         };
-        let Layout {
-            hide_native,
-            custom,
-        } = layout(self.mode, self.native_shown);
-        if hide_native {
-            if editor.is_draw_line_numbers_enabled() {
-                editor.set_draw_line_numbers(false);
+        let Layout { native, custom } = layout(self.mode, self.native_shown, self.explicit);
+        match native {
+            Some(drawn) => {
+                if editor.is_draw_line_numbers_enabled() != drawn {
+                    editor.set_draw_line_numbers(drawn);
+                }
+                self.forced_native = Some(drawn);
             }
-            self.hid_native = true;
-        } else if self.hid_native {
-            editor.set_draw_line_numbers(self.native_shown);
-            self.hid_native = false;
+            None => {
+                if self.forced_native.take().is_some() {
+                    editor.set_draw_line_numbers(self.native_shown);
+                }
+            }
         }
         match (custom, find_gutter(&editor, GUTTER_NAME)) {
             (true, Some(idx)) => editor.set_gutter_draw(idx, true),
@@ -344,17 +350,20 @@ impl LineNumberManager {
             return;
         };
 
-        // While we are not hiding it the flag is Godot's; while we are, Godot
-        // drawing it again (settings re-applied, floating window shown) means on.
+        // While we leave it alone the flag is Godot's. While we force it, a
+        // flag that moved off our value is Godot re-applying its own choice
+        // (settings re-applied, floating window shown).
         let drawn = editor.is_draw_line_numbers_enabled();
-        let shown = if self.hid_native {
-            self.native_shown || drawn
-        } else {
-            drawn
-        };
-        if shown != self.native_shown || (self.hid_native && drawn) {
-            self.native_shown = shown;
-            self.apply_layout();
+        match self.forced_native {
+            None if drawn != self.native_shown => {
+                self.native_shown = drawn;
+                self.apply_layout();
+            }
+            Some(forced) if drawn != forced => {
+                self.native_shown = drawn;
+                self.apply_layout();
+            }
+            _ => {}
         }
         if !self.custom_numbers_active() {
             return;
@@ -476,27 +485,28 @@ fn editor_settings() -> Option<Gd<EditorSettings>> {
 
 #[derive(Debug, PartialEq, Eq)]
 struct Layout {
-    hide_native: bool,
+    /// What to set Godot's number gutter to; `None` leaves Godot's choice.
+    native: Option<bool>,
     custom: bool,
 }
 
-/// With Godot's numbers off there is no column to hide or replace.
-fn layout(mode: Option<LineNumberMode>, native_shown: bool) -> Layout {
-    let (hide_native, custom) = match mode {
-        Some(LineNumberMode::None) if native_shown => (true, false),
-        Some(LineNumberMode::Relative | LineNumberMode::Hybrid) if native_shown => (true, true),
-        _ => (false, false),
+/// With Godot's numbers off there is no column to hide or replace, unless
+/// the mode was set explicitly: then the column shows anyway.
+fn layout(mode: Option<LineNumberMode>, native_shown: bool, explicit: bool) -> Layout {
+    let shown = native_shown || explicit;
+    let (native, custom) = match mode {
+        Some(LineNumberMode::None) if native_shown => (Some(false), false),
+        Some(LineNumberMode::Absolute) if !native_shown && explicit => (Some(true), false),
+        Some(LineNumberMode::Relative | LineNumberMode::Hybrid) if shown => (Some(false), true),
+        _ => (None, false),
     };
-    Layout {
-        hide_native,
-        custom,
-    }
+    Layout { native, custom }
 }
 
 /// Godot's own choice for the number gutter. Script, shader and text tabs
-/// take it from Editor Settings; once we have hidden the gutter its flag no
+/// take it from Editor Settings; once we have set the gutter its flag no
 /// longer tells, so read the key there. Other CodeEdits keep their flag.
-fn native_intent(editor: &Gd<CodeEdit>, hid_native: bool, previous: bool) -> bool {
+fn native_intent(editor: &Gd<CodeEdit>, forced: Option<bool>, previous: bool) -> bool {
     if is_managed_by_code_text_editor(editor) {
         if let Some(shown) =
             editor_settings().and_then(|s| s.get_setting(SHOW_LINE_NUMBERS).try_to::<bool>().ok())
@@ -505,10 +515,10 @@ fn native_intent(editor: &Gd<CodeEdit>, hid_native: bool, previous: bool) -> boo
         }
     }
     let drawn = editor.is_draw_line_numbers_enabled();
-    if hid_native {
-        previous || drawn
-    } else {
-        drawn
+    match forced {
+        None => drawn,
+        Some(false) => previous || drawn,
+        Some(true) => previous && drawn,
     }
 }
 
@@ -662,26 +672,48 @@ mod tests {
     #[test]
     fn layout_follows_mode_while_godot_shows_numbers() {
         use LineNumberMode as M;
-        // (mode, Godot shows numbers, hide Godot's, draw ours)
+        // (mode, Godot shows numbers, Godot's gutter set to, draw ours)
         let table = [
-            (None, true, false, false),
-            (Some(M::Absolute), true, false, false),
-            (Some(M::None), true, true, false),
-            (Some(M::Relative), true, true, true),
-            (Some(M::Hybrid), true, true, true),
-            (None, false, false, false),
-            (Some(M::Absolute), false, false, false),
-            (Some(M::None), false, false, false),
-            (Some(M::Relative), false, false, false),
-            (Some(M::Hybrid), false, false, false),
+            (None, true, None, false),
+            (Some(M::Absolute), true, None, false),
+            (Some(M::None), true, Some(false), false),
+            (Some(M::Relative), true, Some(false), true),
+            (Some(M::Hybrid), true, Some(false), true),
+            (None, false, None, false),
+            (Some(M::Absolute), false, None, false),
+            (Some(M::None), false, None, false),
+            (Some(M::Relative), false, None, false),
+            (Some(M::Hybrid), false, None, false),
         ];
-        for (mode, shown, hide_native, custom) in table {
+        for (mode, shown, native, custom) in table {
             assert_eq!(
-                layout(mode, shown),
-                Layout {
-                    hide_native,
-                    custom
-                },
+                layout(mode, shown, false),
+                Layout { native, custom },
+                "{mode:?} shown={shown}"
+            );
+        }
+    }
+
+    /// An explicit `:set nu` shows the column while Godot's Show Line
+    /// Numbers is off; while it is on, explicit changes nothing.
+    #[test]
+    fn an_explicit_mode_shows_numbers_godot_hides() {
+        use LineNumberMode as M;
+        // (mode, Godot shows numbers, Godot's gutter set to, draw ours)
+        let table = [
+            (Some(M::None), false, None, false),
+            (Some(M::Absolute), false, Some(true), false),
+            (Some(M::Relative), false, Some(false), true),
+            (Some(M::Hybrid), false, Some(false), true),
+            (Some(M::None), true, Some(false), false),
+            (Some(M::Absolute), true, None, false),
+            (Some(M::Relative), true, Some(false), true),
+            (Some(M::Hybrid), true, Some(false), true),
+        ];
+        for (mode, shown, native, custom) in table {
+            assert_eq!(
+                layout(mode, shown, true),
+                Layout { native, custom },
                 "{mode:?} shown={shown}"
             );
         }

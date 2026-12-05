@@ -425,7 +425,8 @@ impl UiCoordinator {
         }
         self.search_hl.update(editor, effective_search, hlsearch);
 
-        // ── 4. Line numbers (signal-driven, no per-keystroke update) ────
+        // ── 4. Line numbers: the mode here, the rest signal-driven ──────
+        self.set_line_numbers(snap.line_numbers);
 
         // ── 5. Inccommand preview ────────────────────────────────────────
         // No gate on the Inccommand setting here: the engine emits a preview
@@ -568,12 +569,16 @@ impl UiCoordinator {
             self.cursor_enabled = snapshot.cursor.enabled;
         }
 
-        with_valid_overlay!(self.line_numbers, |ln| {
-            ln.bind_mut().set_mode(snapshot.line_number_mode);
-        });
-
         with_valid_overlay!(self.status_bar, |bar| {
             bar.bind_mut().apply_colors(&snapshot.status_bar);
+        });
+    }
+
+    /// Draw the gutter for the attached editor's `number` and
+    /// `relativenumber`. A no-op when they have not changed.
+    pub(crate) fn set_line_numbers(&mut self, view: crate::types::LineNumberView) {
+        with_valid_overlay!(self.line_numbers, |ln| {
+            ln.bind_mut().set_mode(view.mode, view.explicit);
         });
     }
 

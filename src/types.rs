@@ -365,6 +365,16 @@ pub(crate) struct UiSnapshot {
     pub(crate) block_visual: Option<BlockVisualGeometry>,
     /// Number of active cursors (1 = single cursor, >1 = multi-cursor active).
     pub(crate) cursor_count: usize,
+    pub(crate) line_numbers: LineNumberView,
+}
+
+/// What the attached editor's `number` and `relativenumber` draw.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct LineNumberView {
+    pub(crate) mode: crate::settings::LineNumberMode,
+    /// The pair differs from the Line Number Mode seed, so it was set with
+    /// `:set` or a vimrc and shows numbers even where Godot hides them.
+    pub(crate) explicit: bool,
 }
 
 /// Logical geometry for a block (rectangular) visual selection, used by

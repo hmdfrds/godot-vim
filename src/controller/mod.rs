@@ -48,6 +48,13 @@ use crate::state::ShellState;
 
 const PERF_RING_CAPACITY: usize = 1000;
 
+/// Window-local in Vim and kept per editor here; other window options stay
+/// shared by every editor.
+const LINE_NUMBER_OPTIONS: [vim_core::primitives::OptionId; 2] = [
+    vim_core::primitives::OptionId::Number,
+    vim_core::primitives::OptionId::RelativeNumber,
+];
+
 /// Per-keystroke budget; exceeding this logs a warning with phase breakdown.
 const PERF_BUDGET_US: perf::Microseconds = perf::Microseconds(2000);
 
@@ -215,6 +222,10 @@ pub(crate) struct ControllerContext {
     /// Vim's `:filetype` switches, written by the `filetype_plugin` Editor
     /// Setting and by `filetype` lines in the vimrc, whichever changed last.
     pub(crate) filetype: crate::ftplugin::Switches,
+    /// `number` and `relativenumber` for an editor without its own: the
+    /// global values after the Line Number Mode seed and the vimrc, never
+    /// after a typed `:set`.
+    pub(crate) line_number_default: (bool, bool),
 }
 
 /// Per-editor orchestrator that bridges Godot's event-driven input to
@@ -264,6 +275,7 @@ impl VimController {
                 last_applied: None,
                 swap_in_flight: false,
                 filetype: crate::ftplugin::Switches::default(),
+                line_number_default: (false, false),
             },
         }
     }
@@ -434,7 +446,9 @@ impl VimController {
     pub(crate) fn apply_settings(&mut self, snapshot: &crate::settings::SettingsSnapshot) {
         let prev = self.ctx.last_applied.take();
         let seeding = prev.is_none();
+        let mut reseed_numbers = false;
         for (id, value) in snapshot.option_delta(prev.as_ref()) {
+            reseed_numbers |= LINE_NUMBER_OPTIONS.contains(&id);
             if seeding {
                 self.engine_mut().options_mut().set_option(id, &value);
             } else {
@@ -442,6 +456,15 @@ impl VimController {
             }
         }
         self.engine_mut().invalidate_option_cache();
+        if reseed_numbers {
+            self.capture_line_number_default();
+            // A changed Line Number Mode or Show Line Numbers is the newest
+            // writer in every editor; a full push only seeds the globals.
+            if !seeding {
+                self.shell_state_mut().forget_line_numbers();
+                self.set_window_line_numbers(Default::default());
+            }
+        }
         // The setting is `filetype plugin on|off`: turning it on turns
         // detection on too, as `filetype plugin on` does after a vimrc
         // `filetype off`. A full push only seeds the plugin switch.
@@ -534,6 +557,7 @@ impl VimController {
         let pending_keys = self.engine().pending_mapping_display();
         let pending_command = self.engine().pending_command_display();
         let cursor_count = self.cursor_count();
+        let line_numbers = self.line_number_view();
 
         // Now borrow host state mutably for shell-state fields.
         let (
@@ -634,7 +658,52 @@ impl VimController {
             highlight_yank,
             block_visual,
             cursor_count,
+            line_numbers,
         }
+    }
+
+    /// What the attached editor's effective `number` and `relativenumber`
+    /// draw, and whether they differ from the Line Number Mode seed.
+    pub(crate) fn line_number_view(&self) -> crate::types::LineNumberView {
+        use vim_core::primitives::{OptionId, OptionValue};
+        let on = |id| matches!(self.engine().effective_option(id), OptionValue::Bool(true));
+        let pair = (on(OptionId::Number), on(OptionId::RelativeNumber));
+        let seed = self
+            .ctx
+            .last_applied
+            .as_ref()
+            .map(crate::settings::SettingsSnapshot::line_number_seed);
+        crate::types::LineNumberView {
+            mode: crate::settings::LineNumberMode::from_options(pair.0, pair.1),
+            explicit: seed.is_some_and(|seed| seed != pair),
+        }
+    }
+
+    /// The engine's global `number` and `relativenumber` become the default
+    /// for every editor without its own.
+    fn capture_line_number_default(&mut self) {
+        let opts = self.engine().options();
+        self.ctx.line_number_default = (opts.number(), opts.relativenumber());
+    }
+
+    /// Put `values` into the current window's `number` and
+    /// `relativenumber`, the default for any that `values` lacks.
+    fn set_window_line_numbers(&mut self, values: vim_core::primitives::OptionOverrides) {
+        use vim_core::primitives::OptionValue;
+        let (number, relativenumber) = self.ctx.line_number_default;
+        let engine = self.engine_mut();
+        let mut window = engine.take_window_overrides();
+        for (id, default) in LINE_NUMBER_OPTIONS
+            .into_iter()
+            .zip([number, relativenumber])
+        {
+            let value = values
+                .get(id)
+                .cloned()
+                .unwrap_or(OptionValue::Bool(default));
+            window.set(id, value);
+        }
+        engine.set_window_overrides(window);
     }
 
     // ── Intent-revealing methods ─────────────────────────────────────
@@ -776,13 +845,15 @@ impl VimController {
     /// `Default` for first-visit buffers) and calls `engine.on_buffer_enter()`
     /// to restore marks, changelist, last_visual, sticky_column, buffer_overrides,
     /// buffer_mappings, and exchange.
+    ///
+    /// The window's `number` and `relativenumber` become the ones this editor
+    /// had when it was left, or the default for an editor not yet visited.
     pub(crate) fn restore_buffer_engine_state(&mut self, editor_id: InstanceId) {
-        let engine_state = self
-            .shell_state_mut()
-            .buffer(editor_id)
-            .take_engine_state()
-            .unwrap_or_default();
+        let buffer = self.shell_state_mut().buffer(editor_id);
+        let engine_state = buffer.take_engine_state().unwrap_or_default();
+        let line_numbers = buffer.take_line_numbers();
         self.engine_mut().on_buffer_enter(engine_state);
+        self.set_window_line_numbers(line_numbers);
     }
 
     /// Evict buffer state for editors freed since the last sweep.
@@ -902,10 +973,26 @@ impl VimController {
         let text = editor.get_text().to_string();
         let line_index = crate::bridge::codec::LineIndex::new(&text);
         let offset = line_index.line_col_to_byte(&text, line, col);
-        let engine_state = self.engine_mut().on_buffer_leave(offset);
-        if let Some(state) = self.host_state_mut() {
-            state.buffer(editor_id).set_engine_state(engine_state);
+        self.leave_buffer(editor_id, offset);
+    }
+
+    /// [`save_buffer_engine_state`](Self::save_buffer_engine_state) at a
+    /// known cursor offset. The window's `number` and `relativenumber` go
+    /// with the buffer; its other options stay for the next one.
+    pub(crate) fn leave_buffer(&mut self, editor_id: InstanceId, cursor_offset: usize) {
+        let engine = self.engine_mut();
+        let engine_state = engine.on_buffer_leave(cursor_offset);
+        let mut window = engine.take_window_overrides();
+        let mut line_numbers = vim_core::primitives::OptionOverrides::default();
+        for id in LINE_NUMBER_OPTIONS {
+            if let Some(value) = window.remove(id) {
+                line_numbers.set(id, value);
+            }
         }
+        engine.set_window_overrides(window);
+        let buffer = self.shell_state_mut().buffer(editor_id);
+        buffer.set_engine_state(engine_state);
+        buffer.set_line_numbers(line_numbers);
     }
 
     /// Exit non-Normal mode by sending synthetic Escapes through the session
@@ -1006,6 +1093,7 @@ impl VimController {
         policy: &mut LoadPolicy<'_>,
     ) -> LoadReport {
         self.engine_mut().reset_config_state();
+        self.seed_line_numbers();
         // Before the user's config, so a later mapping of the same key wins.
         let seeds = ConfigText::new(crate::config::policy::DEFAULTS_NAME, SEEDED_DEFAULTS)
             .with_trust(Tier::Builtin.tag());
@@ -1013,7 +1101,35 @@ impl VimController {
         if let Some(text) = text {
             report.add(self.load_config(text, policy));
         }
+        self.capture_line_number_default();
         report
+    }
+
+    /// Write the Line Number Mode seed into the global `number` and
+    /// `relativenumber`, as `:setglobal` would, so the vimrc can change it
+    /// and no editor's own values move. Options survive
+    /// `reset_config_state`, so a typed `:set` would otherwise become the
+    /// next default.
+    fn seed_line_numbers(&mut self) {
+        let Some((number, relativenumber)) = self
+            .ctx
+            .last_applied
+            .as_ref()
+            .map(crate::settings::SettingsSnapshot::line_number_seed)
+        else {
+            return;
+        };
+        use vim_core::primitives::OptionValue;
+        let engine = self.engine_mut();
+        for (id, value) in LINE_NUMBER_OPTIONS
+            .into_iter()
+            .zip([number, relativenumber])
+        {
+            engine
+                .options_mut()
+                .set_option(id, &OptionValue::Bool(value));
+        }
+        engine.invalidate_option_cache();
     }
 
     /// Load a config on top of the current state, as Vim's `:source` does:
@@ -1490,6 +1606,7 @@ mod tests {
                 last_applied: _,               // push record
                 swap_in_flight: _,             // swap guard
                 filetype: _,                   // config
+                line_number_default: _,        // config
             } = ctx;
         }
     }
@@ -2197,5 +2314,214 @@ mod tests {
                  the text was changed before it was restored, u undoes that"
             )
         );
+    }
+
+    // ── number and relativenumber per editor ──────────────────────────
+
+    mod line_numbers {
+        use super::*;
+        use crate::settings::LineNumberMode;
+
+        fn settings(mode: LineNumberMode, show: bool) -> SettingsSnapshot {
+            let mut snap = SettingsSnapshot::for_tests(5, 0, 1000);
+            snap.line_number_mode = mode;
+            snap.show_line_numbers = show;
+            snap
+        }
+
+        /// The plugin's startup: the settings, then the vimrc.
+        fn started(mode: LineNumberMode, show: bool, vimrc: &str) -> VimController {
+            let mut c = VimController::new();
+            c.apply_settings(&settings(mode, show));
+            reload(&mut c, vimrc);
+            c
+        }
+
+        fn numbers(c: &VimController) -> (bool, bool) {
+            let on = |id| matches!(c.engine().effective_option(id), OptionValue::Bool(true));
+            (on(OptionId::Number), on(OptionId::RelativeNumber))
+        }
+
+        fn enter(c: &mut VimController, id: i64) {
+            c.restore_buffer_engine_state(InstanceId::from_i64(id));
+        }
+
+        fn leave(c: &mut VimController, id: i64) {
+            c.leave_buffer(InstanceId::from_i64(id), 0);
+        }
+
+        fn switch(c: &mut VimController, from: i64, to: i64) {
+            leave(c, from);
+            enter(c, to);
+        }
+
+        #[test]
+        fn each_line_number_mode_seeds_its_pair() {
+            use LineNumberMode as M;
+            let table = [
+                (M::None, true, (false, false)),
+                (M::Absolute, true, (true, false)),
+                (M::Relative, true, (false, true)),
+                (M::Hybrid, true, (true, true)),
+                (M::None, false, (false, false)),
+                (M::Absolute, false, (false, false)),
+                (M::Relative, false, (false, false)),
+                (M::Hybrid, false, (false, false)),
+            ];
+            for (mode, show, pair) in table {
+                let mut c = started(mode, show, "");
+                enter(&mut c, 1);
+                assert_eq!(numbers(&c), pair, "{mode:?} show={show}");
+                assert_eq!(
+                    c.line_number_view(),
+                    crate::types::LineNumberView {
+                        mode: LineNumberMode::from_options(pair.0, pair.1),
+                        explicit: false,
+                    }
+                );
+            }
+        }
+
+        #[test]
+        fn set_nonu_nornu_hides_one_editor_across_a_switch() {
+            let mut c = started(LineNumberMode::Hybrid, true, "");
+            enter(&mut c, 1);
+            let _ = type_keys(&mut c, "", ":set nonu nornu\r");
+            assert_eq!(numbers(&c), (false, false));
+
+            switch(&mut c, 1, 2);
+            assert_eq!(numbers(&c), (true, true), "a typed :set became the default");
+            switch(&mut c, 2, 1);
+            assert_eq!(numbers(&c), (false, false));
+            switch(&mut c, 1, 2);
+            assert_eq!(numbers(&c), (true, true));
+        }
+
+        #[test]
+        fn a_mode_change_reseeds_every_editor() {
+            let snap = settings(LineNumberMode::Hybrid, true);
+            let mut c = started(LineNumberMode::Hybrid, true, "");
+            enter(&mut c, 1);
+            let _ = type_keys(&mut c, "", ":set nonu nornu\r");
+            switch(&mut c, 1, 2);
+            let _ = type_keys(&mut c, "", ":set nonu\r");
+
+            let mut next = snap.clone();
+            next.line_number_mode = LineNumberMode::Absolute;
+            c.apply_settings(&next);
+            assert_eq!(numbers(&c), (true, false), "the attached editor");
+            switch(&mut c, 2, 1);
+            assert_eq!(numbers(&c), (true, false), "a left editor");
+            switch(&mut c, 1, 3);
+            assert_eq!(numbers(&c), (true, false), "a new editor");
+
+            // Show Line Numbers is a change of its own.
+            let mut off = next.clone();
+            off.show_line_numbers = false;
+            c.apply_settings(&off);
+            assert_eq!(numbers(&c), (false, false));
+            switch(&mut c, 3, 1);
+            assert_eq!(numbers(&c), (false, false));
+        }
+
+        #[test]
+        fn a_vimrc_set_rnu_wins_until_the_setting_changes() {
+            let snap = settings(LineNumberMode::Absolute, true);
+            let mut c = started(LineNumberMode::Absolute, true, "set rnu");
+            enter(&mut c, 1);
+            assert_eq!(numbers(&c), (true, true));
+
+            let mut unrelated = snap.clone();
+            unrelated.ignorecase = true;
+            c.apply_settings(&unrelated);
+            assert_eq!(numbers(&c), (true, true));
+            switch(&mut c, 1, 2);
+            assert_eq!(numbers(&c), (true, true));
+
+            let mut changed = unrelated.clone();
+            changed.line_number_mode = LineNumberMode::None;
+            c.apply_settings(&changed);
+            assert_eq!(numbers(&c), (false, false));
+            switch(&mut c, 2, 1);
+            assert_eq!(numbers(&c), (false, false));
+
+            // The next reload makes the vimrc the last writer again.
+            reload(&mut c, "set rnu");
+            switch(&mut c, 1, 3);
+            assert_eq!(numbers(&c), (false, true));
+        }
+
+        #[test]
+        fn scrolloff_stays_shared() {
+            let mut c = started(LineNumberMode::Hybrid, true, "");
+            enter(&mut c, 1);
+            let _ = type_keys(&mut c, "", ":set so=3 nonu\r");
+            switch(&mut c, 1, 2);
+            assert_eq!(
+                c.engine().effective_option(OptionId::ScrollOff),
+                OptionValue::Unsigned(3)
+            );
+            assert_eq!(numbers(&c), (true, true));
+        }
+
+        /// The option is the live value, so `:set nu` shows the
+        /// column even while Godot's Show Line Numbers is off.
+        #[test]
+        fn set_nu_is_explicit_while_godot_hides_numbers() {
+            let mut c = started(LineNumberMode::Hybrid, false, "");
+            enter(&mut c, 1);
+            assert_eq!(
+                c.line_number_view(),
+                crate::types::LineNumberView {
+                    mode: LineNumberMode::None,
+                    explicit: false,
+                }
+            );
+            let _ = type_keys(&mut c, "", ":set nu\r");
+            assert_eq!(
+                c.line_number_view(),
+                crate::types::LineNumberView {
+                    mode: LineNumberMode::Absolute,
+                    explicit: true,
+                }
+            );
+            switch(&mut c, 1, 2);
+            assert!(!c.line_number_view().explicit);
+        }
+
+        /// A config source leaves an editor's own value, as Vim's `:source`
+        /// leaves a window's value the file does not mention.
+        #[test]
+        fn a_typed_rnu_survives_a_mapping_dialog_save() {
+            let mut c = started(LineNumberMode::Absolute, true, "");
+            enter(&mut c, 1);
+            switch(&mut c, 1, 2);
+            let _ = type_keys(&mut c, "", ":set rnu\r");
+            assert_eq!(numbers(&c), (true, true));
+
+            reload(&mut c, "set ts=4\nnmap Q gq");
+            assert_eq!(numbers(&c), (true, true), "the attached editor");
+            switch(&mut c, 2, 3);
+            assert_eq!(
+                numbers(&c),
+                (true, false),
+                "the typed :set is not the default"
+            );
+            switch(&mut c, 3, 2);
+            assert_eq!(numbers(&c), (true, true));
+        }
+
+        /// The seed is global only: a reload with no number lines changes
+        /// no editor that has its own values, left or attached.
+        #[test]
+        fn a_reload_keeps_a_left_editors_values() {
+            let mut c = started(LineNumberMode::Hybrid, true, "");
+            enter(&mut c, 1);
+            let _ = type_keys(&mut c, "", ":set nornu\r");
+            switch(&mut c, 1, 2);
+            reload(&mut c, "");
+            switch(&mut c, 2, 1);
+            assert_eq!(numbers(&c), (true, false));
+        }
     }
 }
