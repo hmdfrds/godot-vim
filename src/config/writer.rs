@@ -126,6 +126,10 @@ pub(crate) fn generate_default_config(presets: &[super::presets::PresetDefinitio
         crate::settings::defaults::TIMEOUTLEN
     );
     output.push('\n');
+    output.push_str("\" Panel keys (Ctrl+H/J/K/L between docks, Vim keys inside docks):\n");
+    output.push_str("\" remove the quote to turn them on in this project.\n");
+    output.push_str("\" panelmap preset\n");
+    output.push('\n');
     output.push_str("\" --- User Mappings ---\n");
     output.push_str("\" Add your custom mappings below, e.g.:\n");
     output.push_str("\" nnoremap <Leader>w :save<CR>\n");
@@ -151,4 +155,26 @@ pub(crate) fn generate_default_config(presets: &[super::presets::PresetDefinitio
     }
 
     output
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_template_carries_the_preset_line_commented_out() {
+        let text = generate_default_config(super::super::presets::PRESETS);
+        assert!(text.lines().any(|l| l == "\" panelmap preset"), "{text}");
+        assert!(
+            !text.lines().any(|l| l.trim() == "panelmap preset"),
+            "{text}"
+        );
+        // The dialog's parser keeps it as a comment, not a live preset line.
+        let doc = super::super::parser::parse_config(&text);
+        assert!(doc.lines.iter().all(|l| !matches!(
+            l,
+            ConfigLine::PanelMap(p) if p.parsed == super::super::panelmap::PanelLine::Preset
+        )));
+        assert_eq!(serialize(&doc), text);
+    }
 }
