@@ -51,8 +51,9 @@ fn reading(mock: &MockTextEdit, op: &str) -> String {
     };
     let folded: Vec<String> = mock.folded_lines().iter().map(i32::to_string).collect();
     format!(
-        "v={} undo={} redo={} carets={} folded={} text={}",
+        "v={} saved={} undo={} redo={} carets={} folded={} text={}",
         mock.get_version(),
+        mock.get_saved_version(),
         u8::from(mock.has_undo()),
         u8::from(mock.has_redo()),
         carets.join(","),
@@ -93,6 +94,7 @@ fn mock_trace(steps: &str) -> Vec<String> {
             "close" => mock.start_action(EditAction::None),
             "undo" => mock.undo(),
             "redo" => mock.redo(),
+            "tag" => mock.tag_saved_version(),
             "caret" => {
                 mock.deselect();
                 mock.remove_secondary_carets();

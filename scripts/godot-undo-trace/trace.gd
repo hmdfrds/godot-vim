@@ -44,8 +44,9 @@ func reading(op: String) -> String:
 	var folded := PackedStringArray()
 	for l in ce.get_folded_lines():
 		folded.append(str(l))
-	return "v=%d undo=%d redo=%d carets=%s folded=%s text=%s" % [
+	return "v=%d saved=%d undo=%d redo=%d carets=%s folded=%s text=%s" % [
 		ce.get_version() - base_version,
+		ce.get_saved_version() - base_version,
 		int(ce.has_undo()),
 		int(ce.has_redo()),
 		",".join(carets),
@@ -71,6 +72,7 @@ func run_steps(steps_path: String, out_path: String) -> int:
 			"text":
 				ce.text = unescape(rest)
 				ce.clear_undo_history()
+				ce.tag_saved_version()
 				base_version = ce.get_version()
 			"fold_region":
 				continue
@@ -90,6 +92,8 @@ func run_steps(steps_path: String, out_path: String) -> int:
 				ce.undo()
 			"redo":
 				ce.redo()
+			"tag":
+				ce.tag_saved_version()
 			"caret":
 				ce.deselect()
 				ce.remove_secondary_carets()
