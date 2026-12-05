@@ -28,7 +28,7 @@
 //!   ▼                              ▼
 //! controller::process_single_key   KeyEvent
 //!   │
-//!   ├─1─▶ bridge::godot_host::refresh_from_editor  (sync text/cursor/viewport)
+//!   ├─1─▶ controller::sync::begin_entry  (pull Godot's edits, cursor, viewport)
 //!   │
 //!   ├─2─▶ VimSession<GodotHost>::process_key(KeyEvent)
 //!   │         │
@@ -216,6 +216,113 @@ mod tests {
             "{needle} at {}",
             sites[0].0
         );
+    }
+
+    /// `pull` only observes Godot: it never opens an edit action or a
+    /// complex operation, which would chain into Godot's undo.
+    #[test]
+    fn sync_opens_no_godot_action_or_complex_operation() {
+        let src = include_str!("controller/sync.rs");
+        for needle in [
+            ["start", "_action("].concat(),
+            ["end", "_action("].concat(),
+            ["begin_complex", "_operation("].concat(),
+            ["end_complex", "_operation("].concat(),
+            ["ComplexOp", "Guard"].concat(),
+        ] {
+            assert!(!src.contains(&needle), "{needle} in controller/sync.rs");
+        }
+    }
+
+    /// Every engine entry catches up with Godot first: an engine call may
+    /// stand only in a function that takes the open `Entry` or opens one
+    /// with `begin_entry` above it. `controller.<call>` is the controller's
+    /// own wrapper, which opens the entry. `src/testing` is test scaffolding.
+    #[test]
+    fn engine_entries_go_through_begin_entry() {
+        let calls = [
+            ".process_key(",
+            ".resolve_timeout(",
+            ".drain_and_process_one(",
+            ".process_mouse_selection(",
+            ".process_click(",
+            ".complete_request(",
+            ".feed_keys(",
+        ];
+        let is_fn_start = |line: &str| {
+            let t = line.trim_start();
+            ["fn ", "pub fn ", "pub(crate) fn ", "pub(super) fn "]
+                .iter()
+                .any(|p| t.starts_with(p))
+        };
+        let mut outside = Vec::new();
+        for (path, src) in rust_sources() {
+            if path.components().any(|c| c.as_os_str() == "testing") {
+                continue;
+            }
+            let production = src
+                .split_once("\n#[cfg(test)]\nmod ")
+                .map_or(src.as_str(), |(head, _)| head);
+            let lines: Vec<&str> = production.lines().collect();
+            let mut signature = String::new();
+            let mut opened = false;
+            for (i, line) in lines.iter().enumerate() {
+                if is_fn_start(line) {
+                    signature = lines[i..]
+                        .iter()
+                        .take_while(|l| !l.contains('{'))
+                        .chain(lines[i..].iter().find(|l| l.contains('{')))
+                        .copied()
+                        .collect();
+                    opened = false;
+                }
+                let code = line.trim_start();
+                if code.starts_with("//") {
+                    continue;
+                }
+                if code.contains("begin_entry(") {
+                    opened = true;
+                }
+                let calls_engine = calls
+                    .iter()
+                    .any(|c| code.contains(c) && !code.contains(&format!("controller{c}")));
+                if calls_engine && !opened && !signature.contains("Entry<") {
+                    outside.push(format!("{}:{}: {}", path.display(), i + 1, code));
+                }
+            }
+        }
+        assert!(
+            outside.is_empty(),
+            "engine calls outside an entry:\n{}",
+            outside.join("\n")
+        );
+    }
+
+    /// Line spacing and the code font reach the CodeEdit as a theme change
+    /// or an editor settings change, so both handlers drop the cached rows
+    /// and columns. Godot's signals cannot run under `cargo test`.
+    #[test]
+    fn the_theme_and_settings_handlers_measure_the_view_again() {
+        let plugin = include_str!("plugin/mod.rs");
+        let body = |name: &str| {
+            let start = plugin
+                .find(&format!("fn {name}(&mut self)"))
+                .unwrap_or_else(|| panic!("{name} missing"));
+            let rest = &plugin[start..];
+            &rest[..rest.find("\n    }\n").expect("end of fn")]
+        };
+        for handler in ["on_editor_theme_changed", "on_editor_settings_notified"] {
+            assert!(
+                body(handler).contains(".invalidate_view_metrics();"),
+                "{handler} does not invalidate the view metrics"
+            );
+        }
+        let attach = include_str!("plugin/attach.rs");
+        assert!(attach.contains("callable(\"on_editor_theme_changed\")"));
+        assert!(
+            attach.contains("connect_deferred(&mut editor, SIG_THEME_CHANGED, &theme_callable)")
+        );
+        assert!(plugin.contains("call_deferred(\"on_editor_settings_notified\""));
     }
 
     /// `godot::sys` is gdext's private API and is renamed without notice.

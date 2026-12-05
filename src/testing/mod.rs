@@ -19,6 +19,12 @@ mod cmdline_judge_tests;
 mod history_tests;
 
 #[cfg(test)]
+mod sync_tests;
+
+#[cfg(test)]
+mod view_tests;
+
+#[cfg(test)]
 mod undo_rules_tests;
 
 #[cfg(test)]

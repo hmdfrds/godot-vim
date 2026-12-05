@@ -881,11 +881,46 @@ impl GodotVimCore {
         }
     }
 
+    /// Deferred from a left-button release on the attached editor.
+    #[func]
+    fn on_pointer_released(&mut self) {
+        if self.controller.is_none() {
+            return;
+        }
+        let ok = panic_guard(
+            "on_pointer_released",
+            || {
+                self.on_pointer_released_impl();
+                true
+            },
+            false,
+        );
+        if !ok {
+            self.recover_controller_from_panic();
+        }
+    }
+
+    /// The attached editor lost focus: a pointer gesture ends with it,
+    /// unless a press gave the focus back before this deferred call.
+    #[func]
+    fn on_editor_focus_exited(&mut self) {
+        if self
+            .attached_editor
+            .as_ref()
+            .is_some_and(|e| e.is_instance_valid() && e.has_focus())
+        {
+            return;
+        }
+        if let Some(controller) = &mut self.controller {
+            controller.reset_pointer();
+        }
+    }
+
     /// Signal handler for `text_set`. Fired when `CodeEdit.set_text()` is
-    /// called programmatically (file reload, VCS revert). Differs from
-    /// `text_changed`: Godot destroys its undo stack, resets the caret to
-    /// (0,0), and clears selections. We fence our undo tree, clear the
-    /// UndoStore, remap marks through the diff, and restore the cursor.
+    /// called programmatically (file reload, VCS revert). `set_text` is one
+    /// undoable operation, so the reload is pulled as an edit; only when
+    /// Godot has also cleared its history are our undo tree and UndoStore
+    /// fenced, marks remapped through the diff and the cursor restored.
     #[func]
     fn on_text_set(&mut self) {
         if self.processing_key {
@@ -940,10 +975,17 @@ impl GodotVimCore {
                     return true;
                 }
                 let controller = self.controller.as_mut().unwrap();
-                if controller.reconcile_external_edit(editor) {
+                let mode_before = controller.mode();
+                if controller.pull_signal() {
                     log::debug!("on_text_changed: reconciled external text change");
                     self.caret_reconciler
                         .expect_vim_move(editor.get_caret_line(), editor.get_caret_column());
+                    // Godot's undo leaves Visual, and Visual follows other edits:
+                    // the bar and the overlays show it now, not at the next key.
+                    let mode = controller.mode();
+                    if mode != mode_before || mode.is_visual_or_select() {
+                        self.refresh_ui();
+                    }
                 }
                 true
             },
@@ -1133,6 +1175,7 @@ impl GodotVimCore {
                     if editor.is_instance_valid() {
                         if let Some(controller) = &mut self.controller {
                             attach::resync_indent_from_editor(editor, controller);
+                            controller.invalidate_view_metrics();
                         }
                     }
                 }
@@ -1142,6 +1185,15 @@ impl GodotVimCore {
         );
         if !ok {
             self.recover_controller_from_panic();
+        }
+    }
+
+    /// The attached CodeEdit's `theme_changed`: its line height or font may
+    /// have changed, so the visible rows and columns are measured again.
+    #[func]
+    fn on_editor_theme_changed(&mut self) {
+        if let Some(controller) = &mut self.controller {
+            controller.invalidate_view_metrics();
         }
     }
 }

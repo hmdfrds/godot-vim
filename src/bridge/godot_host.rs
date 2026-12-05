@@ -93,7 +93,8 @@ pub(crate) struct GodotHost {
     text_cache: String,
     line_index: LineIndex,
     cache_editor_id: InstanceId,
-    cached_generation: u64,
+    /// The editor version the text cache was read at.
+    cached_version: u32,
 
     // ── VimHost state ───────────────────────────────────────────────────
     cursor_offset: usize,
@@ -129,6 +130,56 @@ pub(crate) struct GodotHost {
     // ── Vimdebug support ───────────────────────────────────────────────
     /// Whether vimdebug needs the effects summary captured this cycle.
     vimdebug_enabled: bool,
+
+    /// The entry guard and the drift counter (`controller::sync`).
+    sync: crate::state::sync::HostSync,
+
+    /// Visible rows and columns, kept while their inputs are unchanged:
+    /// Godot's `get_visible_line_count` and the font queries cost more than
+    /// the rest of an entry together.
+    view_metrics: ViewMetrics,
+}
+
+/// What the rows and columns were measured with. A taller line can change
+/// Godot's line height, hence the version; the horizontal scrollbar takes
+/// rows (`text_edit.cpp` `_get_control_height`). Line spacing and the font
+/// face are not read per key: a theme or editor settings change drops the
+/// cache instead ([`GodotHost::invalidate_view_metrics`]).
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub(crate) struct ViewKey {
+    pub(crate) size: Vector2,
+    pub(crate) font_size: i32,
+    pub(crate) version: u32,
+    pub(crate) h_scroll: bool,
+}
+
+/// What [`GodotHost::refresh_from_editor`] keeps between entries: the rows
+/// and columns that fit, and the [`ViewKey`] they were measured with.
+#[derive(Default)]
+pub(crate) struct ViewMetrics {
+    cached: Option<(ViewKey, usize, usize)>,
+}
+
+impl ViewMetrics {
+    /// The cached rows and columns while `key` holds, else `measure()`.
+    pub(crate) fn get(
+        &mut self,
+        key: ViewKey,
+        measure: impl FnOnce() -> (usize, usize),
+    ) -> (usize, usize) {
+        match self.cached {
+            Some((k, rows, columns)) if k == key => (rows, columns),
+            _ => {
+                let (rows, columns) = measure();
+                self.cached = Some((key, rows, columns));
+                (rows, columns)
+            }
+        }
+    }
+
+    pub(crate) fn invalidate(&mut self) {
+        self.cached = None;
+    }
 }
 
 // ═══════════════════════════════════════════════════════════════════════════════
@@ -255,7 +306,7 @@ impl VimHost for GodotHost {
             clipboard,
             text_cache,
             line_index,
-            cached_generation,
+            cached_version,
             cursor_offset,
             pending_ui_actions,
             ..
@@ -291,7 +342,7 @@ impl VimHost for GodotHost {
         if has_text_mutation {
             *text_cache = editor.get_text().to_string();
             *line_index = LineIndex::new(text_cache);
-            *cached_generation = editor.get_version() as u64;
+            *cached_version = editor.get_version();
         }
 
         // Update cursor offset from editor.
@@ -313,6 +364,14 @@ impl VimHost for GodotHost {
             text_before,
             &self.text_cache,
         );
+        if self.sync.drift.record() {
+            godot_warn!(
+                "godot-vim: the engine found text it had not seen (a Godot edit it was \
+                 not told about, or a macro replaying an accepted completion) and gave that \
+                 change an undo step of its own, so undo may take one step more than \
+                 expected. :perf counts these."
+            );
+        }
     }
 
     fn handle_request(&mut self, request: &HostRequest) -> RequestDisposition {
@@ -447,7 +506,7 @@ impl GodotHost {
         let cursor_offset =
             line_index.line_col_to_byte(&text, editor.get_caret_line(), editor.get_caret_column());
         let editor_id = editor.instance_id();
-        let generation = editor.get_version() as u64;
+        let version = editor.get_version();
         let pass_start = (Caret::of(&text, cursor_offset), editor.get_version());
         Self {
             fold_provider: OwnedGodotFoldProvider::new(editor.clone()),
@@ -456,7 +515,7 @@ impl GodotHost {
             text_cache: text,
             line_index,
             cache_editor_id: editor_id,
-            cached_generation: generation,
+            cached_version: version,
             cursor_offset,
             viewport: ViewportInfo::new(0, 0, 0),
             state: ShellState::default(),
@@ -476,47 +535,95 @@ impl GodotHost {
             brace_pair_cache: None,
             pending_ui_actions: Vec::new(),
             vimdebug_enabled: false,
+            sync: crate::state::sync::HostSync::default(),
+            view_metrics: ViewMetrics::default(),
         }
     }
 
     // ── Sync from editor ────────────────────────────────────────────────
 
-    /// Sync text cache, cursor, and viewport from the live CodeEdit.
-    ///
-    /// Called before every engine pass to ensure the host's document snapshot
-    /// matches the editor's authoritative state, and the start of the pass
-    /// [`Self::follow_completion`] compares against.
+    /// Caret and viewport from the live CodeEdit. The text cache is
+    /// `controller::sync::pull`'s: an entry pulls first, so it is current.
     pub(crate) fn refresh_from_editor(&mut self) {
-        let editor_id = self.editor.instance_id();
-        let live_generation_raw = self.editor.get_version();
-        let live_generation = u64::from(live_generation_raw);
-        if editor_id != self.cache_editor_id {
-            // Buffer switch — full refresh.
-            self.text_cache = self.editor.get_text().to_string();
-            self.line_index = LineIndex::new(&self.text_cache);
-            self.cache_editor_id = editor_id;
-            self.cached_generation = live_generation;
-        } else if live_generation != self.cached_generation {
-            // Text mutated externally (completion, IME, formatter, etc.)
-            self.text_cache = self.editor.get_text().to_string();
-            self.line_index = LineIndex::new(&self.text_cache);
-            self.cached_generation = live_generation;
-        }
         self.cursor_offset = self.line_index.line_col_to_byte(
             &self.text_cache,
             self.editor.get_caret_line(),
             self.editor.get_caret_column(),
         );
-        self.pass_start = (
-            Caret::of(&self.text_cache, self.cursor_offset),
-            live_generation_raw,
-        );
-        // Viewport.
+        let key = ViewKey {
+            size: self.editor.get_size(),
+            font_size: self.editor.get_theme_font_size("font_size"),
+            version: self.cached_version,
+            h_scroll: self
+                .editor
+                .get_h_scroll_bar()
+                .is_some_and(|h| h.is_visible_in_tree()),
+        };
+        let editor = &self.editor;
+        let (rows, columns) = self.view_metrics.get(key, || {
+            (
+                editor.safe_visible_line_count(),
+                approximate_viewport_width(editor, key.size.x, key.font_size),
+            )
+        });
         self.viewport = ViewportInfo::new(
             codec::i32_to_usize(self.editor.get_first_visible_line()),
-            self.editor.safe_visible_line_count(),
-            approximate_viewport_width(&self.editor),
+            rows,
+            columns,
         );
+    }
+
+    /// Forget the measured rows and columns, for a change the cache key does
+    /// not see: line spacing, the font face, word wrap.
+    pub(crate) fn invalidate_view_metrics(&mut self) {
+        self.view_metrics.invalidate();
+    }
+
+    /// The start of the pass [`Self::follow_completion`] compares against.
+    /// After a pull the cached version is the live one.
+    pub(crate) fn take_pass_start(&mut self) {
+        self.pass_start = (
+            Caret::of(&self.text_cache, self.cursor_offset),
+            self.cached_version,
+        );
+    }
+
+    pub(crate) fn cached_version(&self) -> u32 {
+        self.cached_version
+    }
+
+    pub(crate) fn set_cached_version(&mut self, version: u32) {
+        self.cached_version = version;
+    }
+
+    pub(crate) fn adopt_text_cache(&mut self, text: String, version: u32) {
+        self.line_index = LineIndex::new(&text);
+        self.text_cache = text;
+        self.cached_version = version;
+    }
+
+    /// Keep the agreed text in the buffer while the tab is not attached.
+    pub(crate) fn park_agreed_text(&mut self) {
+        let editor_id = self.cache_editor_id;
+        let parked = (self.text_cache.clone(), self.cached_version);
+        self.state.buffer(editor_id).sync_mut().parked = Some(parked);
+    }
+
+    /// Take the agreed text parked at the last detach as the text cache, so
+    /// the next pull records what Godot changed meanwhile.
+    pub(crate) fn restore_parked_text(&mut self) {
+        let editor_id = self.cache_editor_id;
+        if let Some((text, version)) = self.state.buffer(editor_id).sync_mut().parked.take() {
+            self.adopt_text_cache(text, version);
+        }
+    }
+
+    pub(crate) fn host_sync_mut(&mut self) -> &mut crate::state::sync::HostSync {
+        &mut self.sync
+    }
+
+    pub(crate) fn drift_nodes(&self) -> u64 {
+        self.sync.drift.drift_nodes
     }
 
     /// Re-derive Godot's completion popup from what this engine pass did.
@@ -544,7 +651,7 @@ impl GodotHost {
     pub(crate) fn invalidate_cache(&mut self) {
         self.text_cache = self.editor.get_text().to_string();
         self.line_index = LineIndex::new(&self.text_cache);
-        self.cached_generation = self.editor.get_version() as u64;
+        self.cached_version = self.editor.get_version();
     }
 
     // ── Configuration setters ───────────────────────────────────────────
@@ -664,8 +771,7 @@ impl GodotHost {
         &self.line_index
     }
 
-    /// Mutable access to the editor for multi-cursor sync operations.
-    #[allow(dead_code)]
+    /// Mutable access to the editor.
     pub(crate) fn editor_mut(&mut self) -> &mut Gd<CodeEdit> {
         &mut self.editor
     }
@@ -712,10 +818,9 @@ impl GodotHost {
 /// space-character advance. Exact for monospace fonts (the code editor case);
 /// only approximate if a proportional font is somehow configured. Falls back
 /// to 80 columns when font metrics are unavailable or degenerate.
-fn approximate_viewport_width(editor: &Gd<CodeEdit>) -> usize {
+fn approximate_viewport_width(editor: &Gd<CodeEdit>, pixel_width: f32, font_size: i32) -> usize {
     const DEFAULT_VIEWPORT_WIDTH: usize = 80;
 
-    let pixel_width = editor.get_size().x;
     if pixel_width <= 0.0 {
         return DEFAULT_VIEWPORT_WIDTH;
     }
@@ -723,7 +828,6 @@ fn approximate_viewport_width(editor: &Gd<CodeEdit>) -> usize {
     let Some(font) = editor.get_theme_font("font") else {
         return DEFAULT_VIEWPORT_WIDTH;
     };
-    let font_size = editor.get_theme_font_size("font_size");
     let char_width = font.get_char_size(' ' as u32, font_size).x;
     if char_width <= 0.0 {
         return DEFAULT_VIEWPORT_WIDTH;
@@ -847,5 +951,47 @@ mod panel_command_tests {
         for cmd in ["", "map", "mappings", "source", "panel", "unmap panelmap"] {
             assert_eq!(parse_panel_command(cmd), None, "{cmd}");
         }
+    }
+}
+
+#[cfg(test)]
+mod view_metrics_tests {
+    use super::{ViewKey, ViewMetrics};
+    use godot::builtin::Vector2;
+
+    fn key() -> ViewKey {
+        ViewKey {
+            size: Vector2::new(800.0, 600.0),
+            font_size: 14,
+            version: 3,
+            h_scroll: false,
+        }
+    }
+
+    #[test]
+    fn an_unchanged_key_keeps_the_rows_and_columns() {
+        let mut m = ViewMetrics::default();
+        assert_eq!(m.get(key(), || (30, 100)), (30, 100));
+        assert_eq!(m.get(key(), || panic!("measured again")), (30, 100));
+    }
+
+    #[test]
+    fn a_line_spacing_change_measures_again_under_the_same_key() {
+        let mut m = ViewMetrics::default();
+        assert_eq!(m.get(key(), || (30, 100)), (30, 100));
+        // A theme change: size, font size and text are unchanged.
+        m.invalidate();
+        assert_eq!(m.get(key(), || (20, 100)), (20, 100));
+    }
+
+    #[test]
+    fn the_horizontal_scrollbar_appearing_measures_again() {
+        let mut m = ViewMetrics::default();
+        assert_eq!(m.get(key(), || (30, 100)), (30, 100));
+        let shown = ViewKey {
+            h_scroll: true,
+            ..key()
+        };
+        assert_eq!(m.get(shown, || (29, 100)), (29, 100));
     }
 }

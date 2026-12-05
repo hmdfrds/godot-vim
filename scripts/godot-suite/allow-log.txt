@@ -11,3 +11,11 @@
 4 override-config-path ^WARNING: GodotVim ignores this project's editor_overrides for plugins/GodotVim/mapping/config_file_path\.
 4 override-file-access ^WARNING: GodotVim ignores this project's editor_overrides for plugins/GodotVim/security/file_access_scope\.
 4 override-shell ^WARNING: GodotVim ignores this project's editor_overrides for plugins/GodotVim/security/shell_execution\.
+
+# godot-vim's one drift warning per session. Replaying an accepted
+# completion, vim-core inserts the recorded text without its shadow knowing,
+# and its drift gate then gives that text an undo node of its own.
+4 macro-accept-enter ^WARNING: godot-vim: the engine found text it had not seen
+4 macro-accept-ctrl-y ^WARNING: godot-vim: the engine found text it had not seen
+4 comp-enter-macro ^WARNING: godot-vim: the engine found text it had not seen
+4 comp-replace-macro ^WARNING: godot-vim: the engine found text it had not seen

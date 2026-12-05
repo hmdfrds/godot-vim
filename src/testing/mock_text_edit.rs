@@ -123,6 +123,7 @@ pub(crate) struct MockTextEdit {
     /// The newest op, pushed onto the stack by the next `push_current_op`.
     current_op: TextOp,
     version: u32,
+    saved_version: u32,
     complex_operation_count: u32,
     next_operation_is_complex: bool,
     current_action: EditAction,
@@ -154,6 +155,8 @@ pub(crate) struct MockTextEdit {
     pub(crate) popup_open: bool,
     pub(crate) popup_paths: bool,
     pub(crate) in_string: bool,
+    /// `Input.is_mouse_button_pressed(LEFT)`.
+    pub(crate) left_button_held: bool,
 }
 
 impl MockTextEdit {
@@ -173,6 +176,7 @@ impl MockTextEdit {
             undo_pos: None,
             current_op: TextOp::none(),
             version: 0,
+            saved_version: 0,
             complex_operation_count: 0,
             next_operation_is_complex: false,
             current_action: EditAction::None,
@@ -192,6 +196,7 @@ impl MockTextEdit {
             popup_open: false,
             popup_paths: false,
             in_string: false,
+            left_button_held: false,
         }
     }
 
@@ -1222,6 +1227,15 @@ impl MockTextEdit {
 
     pub(crate) fn get_version(&self) -> u32 {
         self.current_op.version
+    }
+
+    /// `TextEdit::tag_saved_version`, as Godot's save calls it.
+    pub(crate) fn tag_saved_version(&mut self) {
+        self.saved_version = self.get_version();
+    }
+
+    pub(crate) fn get_saved_version(&self) -> u32 {
+        self.saved_version
     }
 
     /// Outermost complex operations that closed with no op inside.

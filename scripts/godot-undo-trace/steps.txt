@@ -82,3 +82,16 @@ end
 caret 4 0
 undo
 redo
+# a save tags the version it reads: undo moves away from it, redo comes
+# back, and a later edit takes a version no save has
+tag
+undo
+redo
+caret 0 0
+begin
+insert 0 0 s
+caret 0 1
+end
+undo
+tag
+redo

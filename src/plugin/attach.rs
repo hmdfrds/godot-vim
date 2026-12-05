@@ -23,6 +23,8 @@ const SIG_VISIBILITY_CHANGED: &str = "visibility_changed";
 const SIG_MINIMUM_SIZE_CHANGED: &str = "minimum_size_changed";
 const SIG_TEXT_CHANGED: &str = "text_changed";
 const SIG_TEXT_SET: &str = "text_set";
+const SIG_THEME_CHANGED: &str = "theme_changed";
+const SIG_FOCUS_EXITED: &str = "focus_exited";
 
 impl GodotVimCore {
     pub(super) fn attach(&mut self, editor: Gd<CodeEdit>) {
@@ -61,6 +63,10 @@ impl GodotVimCore {
         // that accesses host state (restore_buffer, etc.).
         if let Some(controller) = &mut self.controller {
             controller.attach_session(editor.clone());
+            controller.seed_pointer(
+                godot::classes::Input::singleton()
+                    .is_mouse_button_pressed(godot::global::MouseButton::LEFT),
+            );
         }
 
         // gui_input MUST be immediate -- deferred delivery would miss the
@@ -73,17 +79,27 @@ impl GodotVimCore {
         let caret_callable = self.base().callable("on_caret_changed");
         connect_deferred(&mut editor, SIG_CARET_CHANGED, &caret_callable);
 
-        // Godot requires the connected handler to exist; the handler is a
-        // no-op (engine-handled insert keeps state in sync via effects).
+        // Godot's own edits between keys (Find and Replace, a completion row
+        // clicked); a key in the same frame pulls them first instead.
         let text_changed_callable = self.base().callable("on_text_changed");
         connect_deferred(&mut editor, SIG_TEXT_CHANGED, &text_changed_callable);
 
         // text_set fires when CodeEdit.set_text() is called programmatically
-        // (e.g. external script reload, VCS revert). Uses a dedicated handler
-        // because set_text() has different semantics: Godot destroys its undo
-        // stack, resets the caret to (0,0), and clears selections.
+        // (e.g. external script reload, VCS revert). Its handler notes the
+        // version so the reload is classified as one, and restores the caret
+        // when Godot has also cleared its history.
         let text_set_callable = self.base().callable("on_text_set");
         connect_deferred(&mut editor, SIG_TEXT_SET, &text_set_callable);
+
+        // Line spacing arrives as a theme override (`code_editor.cpp`
+        // `update_editor_settings`), the code font with the editor theme.
+        let theme_callable = self.base().callable("on_editor_theme_changed");
+        connect_deferred(&mut editor, SIG_THEME_CHANGED, &theme_callable);
+
+        // Deferred: `:focus` moves focus inside a key pass, while this
+        // object is borrowed.
+        let focus_exited_callable = self.base().callable("on_editor_focus_exited");
+        connect_deferred(&mut editor, SIG_FOCUS_EXITED, &focus_exited_callable);
 
         if let Some(controller) = &mut self.controller {
             controller.restore_buffer_engine_state(new_id);
@@ -106,6 +122,12 @@ impl GodotVimCore {
         // normal execution and shadow macro replay.
         if let Some(controller) = &mut self.controller {
             controller.sync_auto_pairs(&editor);
+        }
+
+        // After the restore, filetype, indent and auto-pairs, so the edit is
+        // recorded with this buffer's own state.
+        if let Some(controller) = &mut self.controller {
+            controller.pull_on_attach();
         }
 
         self.ui.attach(&mut editor);
@@ -225,6 +247,12 @@ impl GodotVimCore {
 
                 let text_set_callable = self.base().callable("on_text_set");
                 safe_disconnect(&mut editor, SIG_TEXT_SET, &text_set_callable);
+
+                let theme_callable = self.base().callable("on_editor_theme_changed");
+                safe_disconnect(&mut editor, SIG_THEME_CHANGED, &theme_callable);
+
+                let focus_exited_callable = self.base().callable("on_editor_focus_exited");
+                safe_disconnect(&mut editor, SIG_FOCUS_EXITED, &focus_exited_callable);
 
                 let scrollbar_callable = self.base().callable("on_scrollbar_changed");
                 if let Some(mut vscroll) = editor.get_v_scroll_bar() {

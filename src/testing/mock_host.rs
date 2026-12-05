@@ -1,11 +1,10 @@
-//! vim-core's engine on `MockTextEdit` through the production dispatch and
-//! `UndoStore`. `MockHost` and `Harness` copy only the CodeEdit glue of
+//! vim-core's engine on `MockTextEdit` through the production dispatch,
+//! `UndoStore` and catch-up (`controller::sync`: every key opens a real
+//! `begin_entry`). `MockHost` and `Harness` copy only the CodeEdit glue of
 //! `bridge::godot_host` and `controller::process`; keep them in step.
 //!
 //! Not modelled: the completion popup, syntax queries (all code), and the fold
-//! and indent providers (new lines get vim-core's autoindent). The
-//! `get_version()` check in `GodotHost::refresh_from_editor` is not exercised:
-//! `MockHost` compares the text instead.
+//! and indent providers (new lines get vim-core's autoindent).
 
 use godot::prelude::InstanceId;
 use vim_core::document::{Document, Providers};
@@ -14,15 +13,18 @@ use vim_core::execution::{
     parse_keys_from_string, ExternalEditKind, HostCapability, HostCapabilitySet, HostRequest,
     HostResult, RequestDisposition, ViewportInfo, VimEngine, VimHost, VimSession,
 };
-use vim_core::primitives::{
-    AutoPairs, Mode, NodeId, Offset, Pair, Position, SelectionRange, UndoCursorStrategy,
-};
+use vim_core::primitives::{AutoPairs, Mode, NodeId, Offset, Pair, Position, SelectionRange};
 
 use crate::bridge::clipboard::MockClipboard;
 use crate::bridge::codec::{self, LineIndex};
 use crate::bridge::port::TextEditorPort;
 use crate::bridge::{AutoBraceSnapshot, SyntaxRegion};
+use crate::controller::sync::{
+    self, begin_entry, Entry, GodotSelection, Pulled, Reason, SelectionMode, SyncHost, SyncPort,
+};
+use crate::controller::view::{self, PointerEvent, Route};
 use crate::effects::dispatch::AutoBraceMode;
+use crate::state::sync::{HostSync, SyncRecord};
 use crate::state::ShellState;
 use crate::testing::MockTextEdit;
 
@@ -47,7 +49,13 @@ struct MockHost {
     editor: MockTextEdit,
     text_cache: String,
     line_index: LineIndex,
+    /// Bumped whenever the text cache changes, for vim-core's drift gate.
     generation: u64,
+    /// The editor version the text cache was read at.
+    version: u32,
+    sync: HostSync,
+    /// What `GodotHost` would `godot_warn!` about drift.
+    drift_warnings: usize,
     cursor_offset: usize,
     state: ShellState,
     clipboard: MockClipboard,
@@ -65,11 +73,15 @@ impl MockHost {
         let editor = MockTextEdit::new(text);
         let text_cache = editor.get_text();
         let line_index = LineIndex::new(&text_cache);
+        let version = editor.get_version();
         Self {
             editor,
             text_cache,
             line_index,
             generation: 0,
+            version,
+            sync: HostSync::default(),
+            drift_warnings: 0,
             cursor_offset: 0,
             state: ShellState::default(),
             clipboard: MockClipboard::new(),
@@ -85,26 +97,10 @@ impl MockHost {
         InstanceId::from_i64(EDITOR_ID)
     }
 
-    /// `GodotHost::refresh_from_editor`, comparing text in place of `get_version()`.
-    fn refresh_from_editor(&mut self) {
-        let live = self.editor.get_text();
-        if live != self.text_cache {
-            self.text_cache = live;
-            self.line_index = LineIndex::new(&self.text_cache);
-            self.generation += 1;
-        }
-        self.cursor_offset = self.line_index.line_col_to_byte(
-            &self.text_cache,
-            self.editor.get_caret_line(),
-            self.editor.get_caret_column(),
-        );
-    }
-
     /// `GodotHost::invalidate_cache`.
     fn invalidate_cache(&mut self) {
-        self.text_cache = self.editor.get_text();
-        self.line_index = LineIndex::new(&self.text_cache);
-        self.generation += 1;
+        let (text, version) = (self.editor.get_text(), self.editor.get_version());
+        self.adopt_text(text, version);
     }
 
     fn auto_brace_snapshot(&self) -> AutoBraceSnapshot {
@@ -231,6 +227,7 @@ impl VimHost for MockHost {
             self.text_cache = self.editor.get_text();
             self.line_index = LineIndex::new(&self.text_cache);
             self.generation += 1;
+            self.version = self.editor.get_version();
         }
         self.cursor_offset = self.line_index.line_col_to_byte(
             &self.text_cache,
@@ -244,6 +241,9 @@ impl VimHost for MockHost {
             .buffer(Self::editor_id())
             .undo_store_mut()
             .record(node_id, text_before, &self.text_cache);
+        if self.sync.drift.record() {
+            self.drift_warnings += 1;
+        }
     }
 
     fn handle_request(&mut self, request: &HostRequest) -> RequestDisposition {
@@ -259,12 +259,138 @@ impl VimHost for MockHost {
     }
 }
 
+impl SyncPort for MockTextEdit {
+    fn version(&self) -> u32 {
+        self.get_version()
+    }
+
+    fn saved_version(&self) -> u32 {
+        self.get_saved_version()
+    }
+
+    fn has_undo(&self) -> bool {
+        MockTextEdit::has_undo(self)
+    }
+
+    fn has_redo(&self) -> bool {
+        MockTextEdit::has_redo(self)
+    }
+
+    fn text(&self) -> String {
+        self.get_text()
+    }
+
+    fn caret(&self) -> (i32, i32) {
+        (self.get_caret_line(), self.get_caret_column())
+    }
+
+    /// `TextEdit::select` leaves the selection mode alone, so a selection a
+    /// test makes reads as Godot's programmatic one.
+    fn selection(&self) -> Option<GodotSelection> {
+        let (line, col, origin) = self.carets_with_selection().into_iter().next()?;
+        origin.map(|origin| GodotSelection {
+            origin,
+            caret: (line, col),
+            mode: SelectionMode::None,
+        })
+    }
+
+    fn remove_secondary_carets(&mut self) {
+        TextEditorPort::remove_secondary_carets(self);
+    }
+
+    fn select(&mut self, origin: (i32, i32), caret: (i32, i32)) {
+        TextEditorPort::select(
+            self,
+            crate::types::CharLineCol::new(origin.0, origin.1),
+            crate::types::CharLineCol::new(caret.0, caret.1),
+        );
+    }
+
+    fn deselect(&mut self) {
+        TextEditorPort::deselect(self);
+    }
+
+    fn set_caret(&mut self, caret: (i32, i32)) {
+        self.set_caret_line(caret.0);
+        self.set_caret_column(caret.1);
+    }
+
+    fn left_button_held(&self) -> bool {
+        self.left_button_held
+    }
+}
+
+impl SyncHost for MockHost {
+    type Port = MockTextEdit;
+
+    fn port(&self) -> &MockTextEdit {
+        &self.editor
+    }
+
+    fn port_mut(&mut self) -> &mut MockTextEdit {
+        &mut self.editor
+    }
+
+    fn host_sync(&mut self) -> &mut HostSync {
+        &mut self.sync
+    }
+
+    fn sync_record(&mut self) -> &mut SyncRecord {
+        self.state.buffer(Self::editor_id()).sync_mut()
+    }
+
+    fn has_pending_undo(&self) -> bool {
+        MockHost::has_pending_undo(self)
+    }
+
+    fn clear_undo_store(&mut self) {
+        self.state
+            .buffer(Self::editor_id())
+            .undo_store_mut()
+            .clear();
+    }
+
+    fn agreed_version(&self) -> u32 {
+        self.version
+    }
+
+    fn set_agreed_version(&mut self, version: u32) {
+        self.version = version;
+    }
+
+    fn adopt_text(&mut self, text: String, version: u32) {
+        self.line_index = LineIndex::new(&text);
+        self.text_cache = text;
+        self.version = version;
+        self.generation += 1;
+    }
+
+    fn configure_pass(&mut self, mode: Mode, auto_pairs_active: bool, scrolloff: i32) {
+        self.auto_brace_eligible = mode.is_insert();
+        self.engine_auto_pairs_active = auto_pairs_active;
+        self.scrolloff = scrolloff;
+    }
+
+    fn refresh_view(&mut self) {
+        self.cursor_offset = self.line_index.line_col_to_byte(
+            &self.text_cache,
+            self.editor.get_caret_line(),
+            self.editor.get_caret_column(),
+        );
+    }
+
+    fn snapshot_pass_start(&mut self) {}
+}
+
 /// One attached editor: keys go through the same steps as a key that reaches
 /// the engine in `controller::process::process_cycle_impl`.
 pub(crate) struct Harness {
     session: VimSession<MockHost>,
     /// Pending undo groups `finish_undo_entry` had to throw away.
     orphaned_undo_groups: usize,
+    /// Where the last press put the caret: a drag selects from there.
+    press_at: (i32, i32),
 }
 
 impl Harness {
@@ -289,6 +415,7 @@ impl Harness {
         Self {
             session,
             orphaned_undo_groups: 0,
+            press_at: (0, 0),
         }
     }
 
@@ -330,22 +457,66 @@ impl Harness {
         for key in parse_keys_from_string(keys) {
             let session = &mut self.session;
             session.host_mut().state.globals_mut().clear_message();
-            let mode = session.engine().mode();
-            let auto_pairs_active = session.engine().options().auto_pairs().is_some();
-            let scrolloff = codec::usize_to_i32(session.engine().options().scrolloff());
-            let host = session.host_mut();
-            host.refresh_from_editor();
-            host.auto_brace_eligible = mode.is_insert();
-            host.engine_auto_pairs_active = auto_pairs_active;
-            host.scrolloff = scrolloff;
-            let _ = session.process_key(key);
-            self.finish_undo_entry();
-            assert_eq!(
-                self.editor().empty_complex_pairs(),
-                0,
-                "empty complex operation"
-            );
+            let mut entry = begin_entry(session, Reason::Key);
+            run_key(&mut entry, key);
+            drop(entry);
+            self.finish_entry();
         }
+    }
+
+    /// A popup key while a mapping prefix may be pending, as
+    /// `process_cycle_impl` takes it: a key that does not continue the
+    /// prefix flushes it first, inside the same entry.
+    pub(crate) fn popup_key(&mut self, keys: &str) {
+        let [key] = parse_keys_from_string(keys)[..] else {
+            panic!("one key: {keys}");
+        };
+        let mut entry = begin_entry(&mut self.session, Reason::Key);
+        if entry.engine().has_pending_mapping()
+            && !crate::controller::completion::continues_pending_mapping(entry.engine(), key)
+        {
+            crate::controller::drain_timeout(&mut entry);
+        }
+        run_key(&mut entry, key);
+        drop(entry);
+        self.finish_entry();
+    }
+
+    /// Keys after a path took Godot's text into the cache without
+    /// reconciling it, so vim-core's drift gate finds the change.
+    pub(crate) fn feed_after_silent_refresh(&mut self, keys: &str) {
+        self.session.host_mut().invalidate_cache();
+        for key in parse_keys_from_string(keys) {
+            let _ = self.session.process_key(key);
+            self.finish_entry();
+        }
+    }
+
+    /// `VimController::pull_on_attach`, on the buffer as it was left.
+    pub(crate) fn attach_pull(&mut self) -> Pulled {
+        let pulled = sync::pull_now(&mut self.session, Reason::Attach);
+        self.finish_undo_entry();
+        pulled
+    }
+
+    /// `VimController::note_host_key`.
+    pub(crate) fn note_host_key(&mut self, insert_like: bool, popup_open: bool) {
+        sync::note_host_key(&mut self.session, insert_like, popup_open);
+    }
+
+    /// An entry opened while another is open.
+    pub(crate) fn nested_entry(&mut self) {
+        let mut outer = begin_entry(&mut self.session, Reason::Key);
+        let _inner = begin_entry(&mut outer, Reason::Timeout);
+    }
+
+    fn finish_entry(&mut self) {
+        self.finish_undo_entry();
+        assert_eq!(
+            self.editor().empty_complex_pairs(),
+            0,
+            "empty complex operation"
+        );
     }
 
     /// `GodotHost::finish_undo_entry`, counted instead of logged.
@@ -363,6 +534,115 @@ impl Harness {
         store.finish_entry(&pruned, |id| tree.node_info(id).map(|n| n.sequence()));
     }
 
+    /// A left-button event as `GodotVimCore::handle_pointer` takes it,
+    /// before Godot handles it. `mode` is Godot's selection mode then.
+    pub(crate) fn pointer(&mut self, event: PointerEvent, mode: SelectionMode) {
+        match event {
+            PointerEvent::Press => self.editor_mut().left_button_held = true,
+            PointerEvent::Release => self.editor_mut().left_button_held = false,
+            PointerEvent::Motion => {}
+        }
+        let in_visual = self.session.engine().mode().is_visual_or_select();
+        let gesture = &mut self.session.host_mut().sync.gesture;
+        if view::record_pointer(gesture, event, mode, in_visual) {
+            let mut entry = begin_entry(&mut self.session, Reason::Caret);
+            view::click_out(&mut entry);
+            drop(entry);
+            self.finish_entry();
+        }
+    }
+
+    /// Attached while the left button is down (`VimController::seed_pointer`),
+    /// as a click on a script tab or the script list does.
+    pub(crate) fn attach_with_button_down(&mut self) {
+        self.editor_mut().left_button_held = true;
+        self.session.host_mut().sync.gesture = crate::state::sync::PointerGesture::pressed();
+    }
+
+    /// The left button comes up over another control: the editor never
+    /// sees the release.
+    pub(crate) fn release_elsewhere(&mut self) {
+        self.editor_mut().left_button_held = false;
+    }
+
+    pub(crate) fn gesture(&self) -> crate::state::sync::PointerGesture {
+        self.session.host().sync.gesture
+    }
+
+    /// `VimController::caret_step`.
+    pub(crate) fn caret_step(&mut self, route: Route) {
+        let mut entry = begin_entry(&mut self.session, Reason::Caret);
+        view::caret_step(&mut entry, route);
+        drop(entry);
+        self.finish_entry();
+    }
+
+    /// A left press at (line, column): the gesture sees it first, then
+    /// TextEdit drops the selection and moves the caret, then the deferred
+    /// `caret_changed` runs if anything moved.
+    pub(crate) fn press(&mut self, line: i32, col: i32) {
+        self.pointer(PointerEvent::Press, SelectionMode::None);
+        let before = (self.caret(), self.editor().has_selection());
+        let editor = &mut self.session.host_mut().editor;
+        TextEditorPort::remove_secondary_carets(editor);
+        TextEditorPort::deselect(editor);
+        editor.set_caret_line(line);
+        editor.set_caret_column(col);
+        self.press_at = self.caret();
+        if (self.caret(), self.editor().has_selection()) != before {
+            self.caret_step(Route::Caret);
+        }
+    }
+
+    /// Motion with the button held to (line, column): TextEdit selects from
+    /// the press point, which `select` drops when the two meet.
+    pub(crate) fn drag(&mut self, line: i32, col: i32, mode: SelectionMode) {
+        self.pointer(PointerEvent::Motion, mode);
+        let origin = self.press_at;
+        SyncPort::select(&mut self.session.host_mut().editor, origin, (line, col));
+        self.caret_step(Route::Caret);
+    }
+
+    /// The same as Godot 4.5 extends it: from the selection's current
+    /// origin, which may be one godot-vim drew.
+    pub(crate) fn drag_from_origin(&mut self, line: i32, col: i32, mode: SelectionMode) {
+        self.pointer(PointerEvent::Motion, mode);
+        let origin = self.selection().map_or(self.press_at, |(origin, _)| origin);
+        SyncPort::select(&mut self.session.host_mut().editor, origin, (line, col));
+        self.caret_step(Route::Caret);
+    }
+
+    /// The release, then the caret step deferred from it.
+    pub(crate) fn release(&mut self, mode: SelectionMode) {
+        self.pointer(PointerEvent::Release, mode);
+        self.caret_step(Route::Release);
+    }
+
+    /// Godot's own selection (Find bar, Select All), then `caret_changed`.
+    pub(crate) fn godot_select(&mut self, origin: (i32, i32), caret: (i32, i32)) {
+        SyncPort::select(&mut self.session.host_mut().editor, origin, caret);
+        self.caret_step(Route::Caret);
+    }
+
+    /// Godot's selection as origin and caret, if any.
+    pub(crate) fn selection(&self) -> Option<((i32, i32), (i32, i32))> {
+        SyncPort::selection(self.editor()).map(|s| (s.origin, s.caret))
+    }
+
+    pub(crate) fn jumplist_len(&self) -> usize {
+        self.session.engine().state().jump_list().len()
+    }
+
+    pub(crate) fn register(&self, name: char) -> Option<String> {
+        let name = vim_core::primitives::RegisterName::new(name)?;
+        let content = self.session.engine().state().registers().get(name)?;
+        Some(content.text().to_owned())
+    }
+
+    pub(crate) fn pending_requests(&self) -> usize {
+        self.session.pending_request_count()
+    }
+
     /// Move Godot's caret, as a click does, without telling the engine.
     pub(crate) fn place_caret(&mut self, line: i32, col: i32) {
         let editor = &mut self.session.host_mut().editor;
@@ -377,24 +657,26 @@ impl Harness {
     }
 
     /// The same edit, then the deferred `text_changed` signal:
-    /// `GodotVimCore::on_text_changed` and `VimController::reconcile_external_edit`.
+    /// `GodotVimCore::on_text_changed` and `VimController::pull_signal`.
     pub(crate) fn godot_edit_notified(&mut self, edit: impl FnOnce(&mut MockTextEdit)) {
         self.godot_edit(edit);
-        let old_text = self.session.host().text().to_owned();
-        let new_text = self.session.host().editor.get_text();
-        if old_text == new_text {
-            return;
-        }
-        let cursor_byte = self.live_caret_byte(&new_text);
-        crate::controller::reconcile::reconcile_external_text_change(
-            self.session.engine_mut(),
-            &old_text,
-            &new_text,
-            cursor_byte,
-            ExternalEditKind::HostNotified,
-        );
-        self.session.host_mut().invalidate_cache();
-        self.sync_undo_nodes_after_external_edit(&old_text);
+        self.pull_signal();
+    }
+
+    /// The deferred `text_changed` signal on its own.
+    pub(crate) fn pull_signal(&mut self) -> Pulled {
+        sync::pull_now(&mut self.session, Reason::Signal)
+    }
+
+    /// The deferred `text_set` signal, Godot's history kept:
+    /// `VimController::reconcile_text_set`.
+    pub(crate) fn text_set_signal(&mut self) -> Pulled {
+        sync::pull_text_set(&mut self.session)
+    }
+
+    /// `Ctrl+S`: Godot tags the saved version and changes no text.
+    pub(crate) fn godot_save(&mut self) {
+        self.session.host_mut().editor.tag_saved_version();
     }
 
     /// Ctrl+Z or Edit > Undo: Godot's own `undo()`, then `text_changed`.
@@ -430,7 +712,7 @@ impl Harness {
                 ExternalEditKind::Completion,
             );
         }
-        self.sync_undo_nodes_after_external_edit(&before_text);
+        sync::sync_undo_nodes_after_external_edit(&mut self.session, &before_text);
     }
 
     fn live_caret_byte(&self, text: &str) -> usize {
@@ -440,38 +722,6 @@ impl Harness {
             editor.get_caret_line(),
             editor.get_caret_column(),
         )
-    }
-
-    /// `controller::sync_undo_nodes_after_external_edit`, including its
-    /// debug check that the shadow matches the host.
-    fn sync_undo_nodes_after_external_edit(&mut self, pre_edit_text: &str) {
-        let session = &mut self.session;
-        let fc_node = session.engine_mut().take_last_force_committed_node();
-        let ext_node = session.engine_mut().take_last_external_edit_node();
-        if let Some(fc_id) = fc_node {
-            if session.host().has_pending_undo() {
-                session.host_mut().apply_effects(&[Effect::EndUndoGroup {
-                    node_id: Some(fc_id),
-                }]);
-            }
-        }
-        if let Some(ext_id) = ext_node {
-            session
-                .host_mut()
-                .record_internal_undo_node(ext_id, pre_edit_text);
-        }
-        if fc_node.is_some() && session.engine().mode().is_insert() {
-            session.host_mut().apply_effects(&[Effect::BeginUndoGroup {
-                cursor_strategy: UndoCursorStrategy::FirstEdit,
-            }]);
-        }
-        if let Some(shadow) = session.engine().shadow_text() {
-            assert_eq!(
-                shadow,
-                session.host().text(),
-                "shadow document out of sync after undo node sync"
-            );
-        }
     }
 
     pub(crate) fn text(&self) -> String {
@@ -500,8 +750,24 @@ impl Harness {
         &self.session.host().editor
     }
 
+    pub(crate) fn editor_mut(&mut self) -> &mut MockTextEdit {
+        &mut self.session.host_mut().editor
+    }
+
     pub(crate) fn orphaned_undo_groups(&self) -> usize {
         self.orphaned_undo_groups
+    }
+
+    pub(crate) fn pulls(&self) -> u64 {
+        self.session.host().sync.pulls
+    }
+
+    pub(crate) fn drift_nodes(&self) -> u64 {
+        self.session.host().sync.drift.drift_nodes
+    }
+
+    pub(crate) fn drift_warnings(&self) -> usize {
+        self.session.host().drift_warnings
     }
 
     pub(crate) fn engine(&self) -> &VimEngine {
@@ -517,6 +783,10 @@ impl Harness {
     pub(crate) fn requests(&self) -> &[HostRequest] {
         &self.session.host().requests
     }
+}
+
+fn run_key(entry: &mut Entry<'_, MockHost>, key: vim_core::keymap::KeyEvent) {
+    let _ = entry.process_key(key);
 }
 
 /// One `dispatch` of `effects` to `editor` in Insert mode with this
