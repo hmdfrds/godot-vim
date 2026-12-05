@@ -28,7 +28,7 @@
 //!   ▼                              ▼
 //! controller::process_single_key   KeyEvent
 //!   │
-//!   ├─1─▶ bridge::godot_host::refresh_from_editor  (sync text/cursor/viewport)
+//!   ├─1─▶ controller::sync::begin_entry  (pull Godot's edits, cursor, viewport)
 //!   │
 //!   ├─2─▶ VimSession<GodotHost>::process_key(KeyEvent)
 //!   │         │
@@ -296,6 +296,33 @@ mod tests {
             "engine calls outside an entry:\n{}",
             outside.join("\n")
         );
+    }
+
+    /// Line spacing and the code font reach the CodeEdit as a theme change
+    /// or an editor settings change, so both handlers drop the cached rows
+    /// and columns. Godot's signals cannot run under `cargo test`.
+    #[test]
+    fn the_theme_and_settings_handlers_measure_the_view_again() {
+        let plugin = include_str!("plugin/mod.rs");
+        let body = |name: &str| {
+            let start = plugin
+                .find(&format!("fn {name}(&mut self)"))
+                .unwrap_or_else(|| panic!("{name} missing"));
+            let rest = &plugin[start..];
+            &rest[..rest.find("\n    }\n").expect("end of fn")]
+        };
+        for handler in ["on_editor_theme_changed", "on_editor_settings_notified"] {
+            assert!(
+                body(handler).contains(".invalidate_view_metrics();"),
+                "{handler} does not invalidate the view metrics"
+            );
+        }
+        let attach = include_str!("plugin/attach.rs");
+        assert!(attach.contains("callable(\"on_editor_theme_changed\")"));
+        assert!(
+            attach.contains("connect_deferred(&mut editor, SIG_THEME_CHANGED, &theme_callable)")
+        );
+        assert!(plugin.contains("call_deferred(\"on_editor_settings_notified\""));
     }
 
     /// `godot::sys` is gdext's private API and is renamed without notice.

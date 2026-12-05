@@ -1173,6 +1173,13 @@ impl VimController {
         }
     }
 
+    /// The attached editor's theme or editor settings changed.
+    pub(crate) fn invalidate_view_metrics(&mut self) {
+        if let ControllerPhase::Attached { session } = &mut self.phase {
+            session.host_mut().invalidate_view_metrics();
+        }
+    }
+
     // ── External text change reconciliation ─────────────────────────────
 
     /// Reconcile a `text_set` signal: `CodeEdit.set_text()` replaced the

@@ -136,7 +136,7 @@ mod deferred_delivery_contract {
     /// assertion below fails the day a tenth file appears.
     const PLUGIN_FILES: &[(&str, &str, usize)] = &[
         ("android.rs", include_str!("android.rs"), 0),
-        ("attach.rs", include_str!("attach.rs"), 6),
+        ("attach.rs", include_str!("attach.rs"), 7),
         ("caret_reconcile.rs", include_str!("caret_reconcile.rs"), 0),
         (
             "completion_delay.rs",

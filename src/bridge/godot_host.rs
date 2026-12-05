@@ -133,6 +133,53 @@ pub(crate) struct GodotHost {
 
     /// The entry guard and the drift counter (`controller::sync`).
     sync: crate::state::sync::HostSync,
+
+    /// Visible rows and columns, kept while their inputs are unchanged:
+    /// Godot's `get_visible_line_count` and the font queries cost more than
+    /// the rest of an entry together.
+    view_metrics: ViewMetrics,
+}
+
+/// What the rows and columns were measured with. A taller line can change
+/// Godot's line height, hence the version; the horizontal scrollbar takes
+/// rows (`text_edit.cpp` `_get_control_height`). Line spacing and the font
+/// face are not read per key: a theme or editor settings change drops the
+/// cache instead ([`GodotHost::invalidate_view_metrics`]).
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub(crate) struct ViewKey {
+    pub(crate) size: Vector2,
+    pub(crate) font_size: i32,
+    pub(crate) version: u32,
+    pub(crate) h_scroll: bool,
+}
+
+/// What [`GodotHost::refresh_from_editor`] keeps between entries: the rows
+/// and columns that fit, and the [`ViewKey`] they were measured with.
+#[derive(Default)]
+pub(crate) struct ViewMetrics {
+    cached: Option<(ViewKey, usize, usize)>,
+}
+
+impl ViewMetrics {
+    /// The cached rows and columns while `key` holds, else `measure()`.
+    pub(crate) fn get(
+        &mut self,
+        key: ViewKey,
+        measure: impl FnOnce() -> (usize, usize),
+    ) -> (usize, usize) {
+        match self.cached {
+            Some((k, rows, columns)) if k == key => (rows, columns),
+            _ => {
+                let (rows, columns) = measure();
+                self.cached = Some((key, rows, columns));
+                (rows, columns)
+            }
+        }
+    }
+
+    pub(crate) fn invalidate(&mut self) {
+        self.cached = None;
+    }
 }
 
 // ═══════════════════════════════════════════════════════════════════════════════
@@ -489,6 +536,7 @@ impl GodotHost {
             pending_ui_actions: Vec::new(),
             vimdebug_enabled: false,
             sync: crate::state::sync::HostSync::default(),
+            view_metrics: ViewMetrics::default(),
         }
     }
 
@@ -502,18 +550,41 @@ impl GodotHost {
             self.editor.get_caret_line(),
             self.editor.get_caret_column(),
         );
+        let key = ViewKey {
+            size: self.editor.get_size(),
+            font_size: self.editor.get_theme_font_size("font_size"),
+            version: self.cached_version,
+            h_scroll: self
+                .editor
+                .get_h_scroll_bar()
+                .is_some_and(|h| h.is_visible_in_tree()),
+        };
+        let editor = &self.editor;
+        let (rows, columns) = self.view_metrics.get(key, || {
+            (
+                editor.safe_visible_line_count(),
+                approximate_viewport_width(editor, key.size.x, key.font_size),
+            )
+        });
         self.viewport = ViewportInfo::new(
             codec::i32_to_usize(self.editor.get_first_visible_line()),
-            self.editor.safe_visible_line_count(),
-            approximate_viewport_width(&self.editor),
+            rows,
+            columns,
         );
     }
 
+    /// Forget the measured rows and columns, for a change the cache key does
+    /// not see: line spacing, the font face, word wrap.
+    pub(crate) fn invalidate_view_metrics(&mut self) {
+        self.view_metrics.invalidate();
+    }
+
     /// The start of the pass [`Self::follow_completion`] compares against.
+    /// After a pull the cached version is the live one.
     pub(crate) fn take_pass_start(&mut self) {
         self.pass_start = (
             Caret::of(&self.text_cache, self.cursor_offset),
-            self.editor.get_version(),
+            self.cached_version,
         );
     }
 
@@ -747,10 +818,9 @@ impl GodotHost {
 /// space-character advance. Exact for monospace fonts (the code editor case);
 /// only approximate if a proportional font is somehow configured. Falls back
 /// to 80 columns when font metrics are unavailable or degenerate.
-fn approximate_viewport_width(editor: &Gd<CodeEdit>) -> usize {
+fn approximate_viewport_width(editor: &Gd<CodeEdit>, pixel_width: f32, font_size: i32) -> usize {
     const DEFAULT_VIEWPORT_WIDTH: usize = 80;
 
-    let pixel_width = editor.get_size().x;
     if pixel_width <= 0.0 {
         return DEFAULT_VIEWPORT_WIDTH;
     }
@@ -758,7 +828,6 @@ fn approximate_viewport_width(editor: &Gd<CodeEdit>) -> usize {
     let Some(font) = editor.get_theme_font("font") else {
         return DEFAULT_VIEWPORT_WIDTH;
     };
-    let font_size = editor.get_theme_font_size("font_size");
     let char_width = font.get_char_size(' ' as u32, font_size).x;
     if char_width <= 0.0 {
         return DEFAULT_VIEWPORT_WIDTH;
@@ -882,5 +951,47 @@ mod panel_command_tests {
         for cmd in ["", "map", "mappings", "source", "panel", "unmap panelmap"] {
             assert_eq!(parse_panel_command(cmd), None, "{cmd}");
         }
+    }
+}
+
+#[cfg(test)]
+mod view_metrics_tests {
+    use super::{ViewKey, ViewMetrics};
+    use godot::builtin::Vector2;
+
+    fn key() -> ViewKey {
+        ViewKey {
+            size: Vector2::new(800.0, 600.0),
+            font_size: 14,
+            version: 3,
+            h_scroll: false,
+        }
+    }
+
+    #[test]
+    fn an_unchanged_key_keeps_the_rows_and_columns() {
+        let mut m = ViewMetrics::default();
+        assert_eq!(m.get(key(), || (30, 100)), (30, 100));
+        assert_eq!(m.get(key(), || panic!("measured again")), (30, 100));
+    }
+
+    #[test]
+    fn a_line_spacing_change_measures_again_under_the_same_key() {
+        let mut m = ViewMetrics::default();
+        assert_eq!(m.get(key(), || (30, 100)), (30, 100));
+        // A theme change: size, font size and text are unchanged.
+        m.invalidate();
+        assert_eq!(m.get(key(), || (20, 100)), (20, 100));
+    }
+
+    #[test]
+    fn the_horizontal_scrollbar_appearing_measures_again() {
+        let mut m = ViewMetrics::default();
+        assert_eq!(m.get(key(), || (30, 100)), (30, 100));
+        let shown = ViewKey {
+            h_scroll: true,
+            ..key()
+        };
+        assert_eq!(m.get(shown, || (29, 100)), (29, 100));
     }
 }

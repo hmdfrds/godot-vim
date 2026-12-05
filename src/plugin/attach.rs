@@ -23,6 +23,7 @@ const SIG_VISIBILITY_CHANGED: &str = "visibility_changed";
 const SIG_MINIMUM_SIZE_CHANGED: &str = "minimum_size_changed";
 const SIG_TEXT_CHANGED: &str = "text_changed";
 const SIG_TEXT_SET: &str = "text_set";
+const SIG_THEME_CHANGED: &str = "theme_changed";
 
 impl GodotVimCore {
     pub(super) fn attach(&mut self, editor: Gd<CodeEdit>) {
@@ -84,6 +85,11 @@ impl GodotVimCore {
         // when Godot has also cleared its history.
         let text_set_callable = self.base().callable("on_text_set");
         connect_deferred(&mut editor, SIG_TEXT_SET, &text_set_callable);
+
+        // Line spacing arrives as a theme override (`code_editor.cpp`
+        // `update_editor_settings`), the code font with the editor theme.
+        let theme_callable = self.base().callable("on_editor_theme_changed");
+        connect_deferred(&mut editor, SIG_THEME_CHANGED, &theme_callable);
 
         if let Some(controller) = &mut self.controller {
             controller.restore_buffer_engine_state(new_id);
@@ -231,6 +237,9 @@ impl GodotVimCore {
 
                 let text_set_callable = self.base().callable("on_text_set");
                 safe_disconnect(&mut editor, SIG_TEXT_SET, &text_set_callable);
+
+                let theme_callable = self.base().callable("on_editor_theme_changed");
+                safe_disconnect(&mut editor, SIG_THEME_CHANGED, &theme_callable);
 
                 let scrollbar_callable = self.base().callable("on_scrollbar_changed");
                 if let Some(mut vscroll) = editor.get_v_scroll_bar() {

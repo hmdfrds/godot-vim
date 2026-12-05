@@ -1133,6 +1133,7 @@ impl GodotVimCore {
                     if editor.is_instance_valid() {
                         if let Some(controller) = &mut self.controller {
                             attach::resync_indent_from_editor(editor, controller);
+                            controller.invalidate_view_metrics();
                         }
                     }
                 }
@@ -1142,6 +1143,15 @@ impl GodotVimCore {
         );
         if !ok {
             self.recover_controller_from_panic();
+        }
+    }
+
+    /// The attached CodeEdit's `theme_changed`: its line height or font may
+    /// have changed, so the visible rows and columns are measured again.
+    #[func]
+    fn on_editor_theme_changed(&mut self) {
+        if let Some(controller) = &mut self.controller {
+            controller.invalidate_view_metrics();
         }
     }
 }
