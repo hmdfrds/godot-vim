@@ -66,9 +66,13 @@ struct MockHost {
     scrolloff: i32,
     /// Every request the engine made, in order.
     requests: Vec<HostRequest>,
-    /// Answer `:w`, `:q` and `:wq` `Deferred`, as `GodotHost` does.
+    /// Answer file requests `Deferred`, as `GodotHost` does.
     defer_files: bool,
     file_requests: Vec<crate::host::file::FileRequest>,
+    /// `GodotHost::switched`.
+    switched: bool,
+    /// Tab switches run inside the key.
+    inline_switches: usize,
 }
 
 impl MockHost {
@@ -95,35 +99,66 @@ impl MockHost {
             requests: Vec::new(),
             defer_files: false,
             file_requests: Vec::new(),
+            switched: false,
+            inline_switches: 0,
         }
     }
 
-    /// `GodotHost::defer_file_step`, with no unnamed script.
+    /// `GodotHost::defer_file_step`, with no unnamed script; the tab's
+    /// own file is `res://main.gd`.
     fn defer_file_step(
         &mut self,
-        request: &HostRequest,
+        request: Option<&HostRequest>,
         step: crate::host::file::FileStep,
-    ) -> RequestDisposition {
-        use crate::host::file::{refuse_at_once, FileRequest, StepFacts};
+    ) -> Option<RequestDisposition> {
+        use crate::host::file::{disposition, Disposition, FileRequest, FileStep, StepFacts};
         let editor = Self::editor_id();
+        let retarget = self.switched
+            || self
+                .file_requests
+                .iter()
+                .any(|r| r.step == FileStep::Switch)
+            || crate::plugin::switch_ahead();
         let facts = StepFacts {
             modified: self.editor.get_version() != self.editor.get_saved_version(),
             unnamed_script: false,
             pending: crate::plugin::pending_for(editor)
                 || self.file_requests.iter().any(|r| r.editor == editor),
+            any_pending: crate::plugin::any_pending() || !self.file_requests.is_empty(),
+            retarget,
         };
-        if let Some(error) = refuse_at_once(step, facts) {
-            return RequestDisposition::Completed(crate::host::host_failure(
-                request.id(),
-                error.to_string(),
-            ));
+        match disposition(step, facts) {
+            Disposition::Inline => None,
+            Disposition::Refuse(error) => Some(match request {
+                Some(request) => RequestDisposition::Completed(crate::host::host_failure(
+                    request.id(),
+                    error.to_string(),
+                )),
+                None => {
+                    self.state.globals_mut().set_error(error.to_string());
+                    RequestDisposition::Deferred
+                }
+            }),
+            Disposition::Defer => {
+                self.file_requests.push(FileRequest {
+                    request: request.map(HostRequest::id),
+                    step,
+                    editor,
+                    version: self.editor.get_version(),
+                    retarget,
+                    scope: crate::settings::FileAccessScope::default(),
+                    switch: (step == FileStep::Switch)
+                        .then(|| request.cloned().map(Box::new))
+                        .flatten(),
+                });
+                Some(RequestDisposition::Deferred)
+            }
         }
-        self.file_requests.push(FileRequest {
-            request: request.id(),
-            step,
-            editor,
-        });
-        RequestDisposition::Deferred
+    }
+
+    /// `GodotHost::queue_close_window`.
+    fn queue_close_window(&mut self) {
+        let _ = self.defer_file_step(None, crate::host::file::FileStep::Close);
     }
 
     fn editor_id() -> InstanceId {
@@ -282,8 +317,16 @@ impl VimHost for MockHost {
     fn handle_request(&mut self, request: &HostRequest) -> RequestDisposition {
         self.requests.push(request.clone());
         if self.defer_files {
-            if let Some(step) = crate::host::file::file_step(request) {
-                return self.defer_file_step(request, step);
+            let step = crate::host::file::file_step(request, |path| {
+                crate::host::file::names_own(path, Some("res://main.gd"), "/project/")
+            });
+            if let Some(step) = step {
+                if let Some(disposition) = self.defer_file_step(Some(request), step) {
+                    return disposition;
+                }
+                self.switched = true;
+                self.inline_switches += 1;
+                return RequestDisposition::Completed(crate::host::host_success(request.id()));
             }
         }
         // A no-op in `host::dispatch` too: the command line is read from the engine.
@@ -478,7 +521,27 @@ impl Harness {
     }
 
     pub(crate) fn take_file_requests(&mut self) -> Vec<crate::host::file::FileRequest> {
+        self.session.host_mut().switched = false;
         std::mem::take(&mut self.session.host_mut().file_requests)
+    }
+
+    /// Tab switches the host ran inside the key.
+    pub(crate) fn inline_switches(&self) -> usize {
+        self.session.host().inline_switches
+    }
+
+    /// `VimController::cancel_file_request`.
+    pub(crate) fn cancel_file_request(&mut self, id: vim_core::execution::HostRequestId) {
+        let mut entry = begin_entry(&mut self.session, Reason::Request);
+        let _ = entry.cancel_request(id);
+        drop(entry);
+        self.finish_entry();
+    }
+
+    /// Keys typed while the engine waits, left in typeahead as the next
+    /// `process_key` or completion finds them.
+    pub(crate) fn type_ahead(&mut self, keys: &str) {
+        self.session.engine_mut().feed_keys(keys, true);
     }
 
     /// `VimController::complete_file_request`.
@@ -943,8 +1006,17 @@ impl Harness {
     }
 }
 
+/// `process_cycle_impl`'s engine call, `:close` included.
 fn run_key(entry: &mut Entry<'_, MockHost>, key: vim_core::keymap::KeyEvent) {
-    let _ = entry.process_key(key);
+    use vim_core::execution::host_api::{DeferredAction, WindowNavAction};
+    let result = entry.process_key(key);
+    for action in &result.deferred_actions {
+        if matches!(action, DeferredAction::WindowNav(WindowNavAction::Close))
+            && entry.host().defer_files
+        {
+            entry.host_mut().queue_close_window();
+        }
+    }
 }
 
 /// One `dispatch` of `effects` to `editor` in Insert mode with this

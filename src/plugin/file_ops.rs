@@ -22,13 +22,14 @@ use godot::classes::{
 };
 use godot::obj::InstanceId;
 use godot::prelude::*;
-use vim_core::execution::{HostRequestId, HostResult};
+use vim_core::execution::{HostRequest, HostRequestId, HostResult};
 use vim_core::VimString;
 
 use super::GodotVimCore;
 use crate::host::editor_host::{FileOp, Trigger};
 use crate::host::error::HostError;
 use crate::host::file::{FileRequest, FileStep};
+use crate::settings::FileAccessScope;
 
 thread_local! {
     static IN_FLIGHT: Cell<bool> = const { Cell::new(false) };
@@ -79,6 +80,18 @@ pub(crate) fn with_queue<R>(f: impl FnOnce(&mut FileQueue) -> R) -> R {
 /// E37 of a `:q` then waits for its Close to run.
 pub(crate) fn pending_for(editor: InstanceId) -> bool {
     with_queue(|q| q.pending_for(editor))
+}
+
+/// Whether any op is queued, armed, running or finishing: a tab switch
+/// then waits its turn.
+pub(crate) fn any_pending() -> bool {
+    with_queue(|q| q.any())
+}
+
+/// Whether a tab switch is queued or runs: a request now acts on the tab
+/// attached when it runs.
+pub(crate) fn switch_ahead() -> bool {
+    with_queue(|q| q.has_switch())
 }
 
 /// The plugin handlers the in-flight flag concerns.
@@ -151,18 +164,45 @@ impl<T> HeldCalls<T> {
 
 // ── The queue ───────────────────────────────────────────────────────────
 
+/// How many frames an op behind a tab switch waits for the new tab to
+/// attach before it is refused.
+const MAX_WAITS: u8 = 10;
+
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Op {
     pub(crate) id: u64,
     pub(crate) generation: u64,
-    pub(crate) request: HostRequestId,
+    /// The engine pass that asked for it: a failed op drops the rest of
+    /// its batch, as Vim drops the rest of a `|` line or a mapping.
+    pub(crate) batch: u64,
+    /// `None` for `:close`, which vim-core answered itself.
+    pub(crate) request: Option<HostRequestId>,
     pub(crate) step: FileStep,
     /// The editor attached when the request was made.
     pub(crate) editor: InstanceId,
+    /// Its version then.
+    pub(crate) version: u32,
+    /// Behind a tab switch: acts on the editor attached when it runs.
+    pub(crate) retarget: bool,
+    pub(crate) scope: FileAccessScope,
+    pub(crate) switch: Option<Box<HostRequest>>,
+    /// Frames waited for the attach after a switch.
+    pub(crate) waits: u8,
     /// What a Close answers with: `:wq`'s written message.
     pub(crate) message: Option<VimString>,
     /// Paths of `resource_saved` and `scene_saved` during the action.
     pub(crate) evidence: Vec<String>,
+}
+
+/// The editor before a Save, for its confirmation.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub(crate) struct Before {
+    /// Godot showed it unsaved.
+    pub(crate) modified: bool,
+    /// Edited after the request, in the same key, mapping or frame.
+    pub(crate) later_edits: bool,
+    /// A clean tab whose file another program changed: the text on disk.
+    pub(crate) changed_on_disk: Option<String>,
 }
 
 /// How an action ended, for `finish_file_op`.
@@ -170,11 +210,16 @@ pub(crate) struct Op {
 pub(crate) enum Outcome {
     /// Refused before acting; the request waits for this error.
     Refused(String),
-    /// A Save ran the menu call; `activated` is its return value.
-    Ran { activated: bool },
-    /// A Close step whose request was answered before the action:
-    /// `closing` when it was answered with success.
-    Answered { closing: bool, activated: bool },
+    /// A Save or Save All ran the menu call; `activated` is its return value.
+    Ran {
+        menu: FileOp,
+        activated: bool,
+        before: Before,
+    },
+    /// A Close whose request was answered before the action.
+    Closed { activated: bool },
+    /// Answered before any action; nothing is left to do.
+    Done,
 }
 
 #[derive(Debug, Default)]
@@ -188,6 +233,15 @@ enum Head {
     Running(Op),
     /// The action ended; `finish_file_op` is deferred.
     Finishing(Op, Outcome),
+}
+
+impl Head {
+    fn op(&self) -> Option<&Op> {
+        match self {
+            Head::Idle => None,
+            Head::Armed(op) | Head::Running(op) | Head::Finishing(op, _) => Some(op),
+        }
+    }
 }
 
 /// The head's state, for logs and tests.
@@ -208,18 +262,32 @@ pub(crate) struct FileQueue {
     queued: VecDeque<Op>,
     generation: u64,
     next_id: u64,
+    next_batch: u64,
 }
 
 impl FileQueue {
+    /// A batch number for the requests of one engine pass.
+    pub(crate) fn new_batch(&mut self) -> u64 {
+        self.next_batch += 1;
+        self.next_batch
+    }
+
     /// Queue `request`. `Some` is the op to arm a runner for now.
-    pub(crate) fn request(&mut self, request: FileRequest) -> Option<Op> {
+    pub(crate) fn request(&mut self, request: FileRequest, batch: u64) -> Option<Op> {
         self.next_id += 1;
+        let retarget = request.retarget || self.has_switch();
         let op = Op {
             id: self.next_id,
             generation: self.generation,
+            batch,
             request: request.request,
             step: request.step,
             editor: request.editor,
+            version: request.version,
+            retarget,
+            scope: request.scope,
+            switch: request.switch,
+            waits: 0,
             message: None,
             evidence: Vec::new(),
         };
@@ -246,6 +314,11 @@ impl FileQueue {
         self.queued.len()
     }
 
+    #[cfg(test)]
+    pub(crate) fn queued(&self) -> Vec<Op> {
+        self.queued.iter().cloned().collect()
+    }
+
     fn is_current(&self, op: &Op, id: u64) -> bool {
         op.id == id && op.generation == self.generation
     }
@@ -261,6 +334,22 @@ impl FileQueue {
             other => {
                 self.head = other;
                 None
+            }
+        }
+    }
+
+    /// Op `id`, behind a tab switch, waits one more frame for the attach:
+    /// Running becomes Armed again.
+    pub(crate) fn wait(&mut self, id: u64) -> bool {
+        match std::mem::take(&mut self.head) {
+            Head::Running(mut op) if self.is_current(&op, id) && op.retarget => {
+                op.waits += 1;
+                self.head = Head::Armed(op);
+                true
+            }
+            other => {
+                self.head = other;
+                false
             }
         }
     }
@@ -313,12 +402,22 @@ impl FileQueue {
         next
     }
 
-    /// A detach: the Queued ops requested in `editor` go. The head stays,
-    /// whether or not its own action caused the detach.
+    /// The queued ops of `batch` go; the head, which failed, stays.
+    pub(crate) fn cancel_batch(&mut self, batch: u64) -> Vec<Op> {
+        let (gone, kept): (Vec<Op>, Vec<Op>) = std::mem::take(&mut self.queued)
+            .into_iter()
+            .partition(|op| op.batch == batch);
+        self.queued = kept.into();
+        gone
+    }
+
+    /// A detach: the Queued ops requested in `editor` go, except those
+    /// behind a switch, which never belonged to it. The head stays, whether
+    /// or not its own action caused the detach.
     pub(crate) fn cancel_queued_for(&mut self, editor: InstanceId) -> Vec<Op> {
         let (gone, kept): (Vec<Op>, Vec<Op>) = std::mem::take(&mut self.queued)
             .into_iter()
-            .partition(|op| op.editor == editor);
+            .partition(|op| op.editor == editor && !op.retarget);
         self.queued = kept.into();
         gone
     }
@@ -327,23 +426,27 @@ impl FileQueue {
     /// late runner or `finish_file_op` of the old generation does nothing.
     pub(crate) fn cancel_all(&mut self) -> Vec<Op> {
         self.generation += 1;
-        let head = match std::mem::take(&mut self.head) {
-            Head::Idle => None,
-            Head::Armed(op) | Head::Running(op) | Head::Finishing(op, _) => Some(op),
-        };
+        let head = std::mem::take(&mut self.head).op().cloned();
         head.into_iter()
             .chain(std::mem::take(&mut self.queued))
             .collect()
     }
 
+    fn ops(&self) -> impl Iterator<Item = &Op> {
+        self.head.op().into_iter().chain(&self.queued)
+    }
+
     pub(crate) fn pending_for(&self, editor: InstanceId) -> bool {
-        let head = match &self.head {
-            Head::Idle => None,
-            Head::Armed(op) | Head::Running(op) | Head::Finishing(op, _) => Some(op),
-        };
-        head.into_iter()
-            .chain(&self.queued)
-            .any(|op| op.editor == editor)
+        self.ops().any(|op| op.editor == editor)
+    }
+
+    pub(crate) fn any(&self) -> bool {
+        self.ops().next().is_some()
+    }
+
+    /// A tab switch is queued or runs: a request now lands behind it.
+    pub(crate) fn has_switch(&self) -> bool {
+        self.ops().any(|op| op.step == FileStep::Switch)
     }
 }
 
@@ -378,6 +481,17 @@ pub(crate) enum RouteError {
     NotCurrent,
 }
 
+/// Where the attached editor's tab keeps its text on disk.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum OwnFile {
+    /// A file of its own, with its text on disk (`None`: unreadable).
+    Disk(Option<String>),
+    /// A built-in script, saved with its scene.
+    BuiltIn { scene: String },
+    /// Godot names no file for it.
+    Unknown,
+}
+
 /// The attached editor after a Save, for the confirmation.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Saved {
@@ -385,18 +499,68 @@ pub(crate) struct Saved {
     pub(crate) saved: bool,
     pub(crate) label: String,
     pub(crate) text: String,
+    pub(crate) file: OwnFile,
 }
 
 impl Saved {
     /// Vim's write message, counted on the saved (formatted) text.
-    fn message(&self) -> String {
-        format!(
+    fn message(&self, later_edits: bool) -> String {
+        let written = format!(
             "\"{}\" {}L, {}B written",
             self.label,
             self.text.lines().count(),
             self.text.len()
-        )
+        );
+        if later_edits {
+            format!("{written} (includes later edits from the same command)")
+        } else {
+            written
+        }
     }
+}
+
+/// What Godot's Save did to the tab.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Verdict {
+    Written,
+    Skipped,
+    /// The tab took the text another program wrote: Godot reloaded the
+    /// file instead of writing it (4.6 and 4.7 on a clean tab).
+    Reloaded,
+}
+
+fn lf(text: &str) -> String {
+    text.replace("\r\n", "\n")
+}
+
+/// Whether Godot's Save wrote the tab. A modified buffer: its saved
+/// version moved to its version. A clean one has no version to move, so
+/// its file must hold the buffer afterwards: no mtime is read, so two saves
+/// within the disk clock's second both confirm. A built-in script has no
+/// file of its own: Godot must have said it saved the scene.
+pub(crate) fn verdict(before: &Before, saved: &Saved, evidence: &[String]) -> Verdict {
+    let written = |yes: bool| {
+        if yes {
+            Verdict::Written
+        } else {
+            Verdict::Skipped
+        }
+    };
+    if before.modified {
+        return written(saved.saved);
+    }
+    if before
+        .changed_on_disk
+        .as_deref()
+        .is_some_and(|disk| lf(disk) == saved.text)
+    {
+        return Verdict::Reloaded;
+    }
+    written(match &saved.file {
+        OwnFile::Disk(Some(disk)) => lf(disk) == saved.text,
+        OwnFile::BuiltIn { scene } => evidence.iter().any(|path| path == scene),
+        OwnFile::Disk(None) | OwnFile::Unknown => false,
+    })
 }
 
 /// What the steps need of the plugin and of Godot.
@@ -404,38 +568,55 @@ pub(crate) trait Port {
     type Action;
     fn attached(&self) -> Option<InstanceId>;
     /// Find the File-menu item for `op` and check the editor is its
-    /// owner's current tab.
+    /// owner's current tab. Save All needs neither.
     fn route(&mut self, op: FileOp) -> Result<Self::Action, RouteError>;
     fn is_modified(&self) -> bool;
+    fn version(&self) -> Option<u32>;
+    /// The attached editor's text.
+    fn text(&self) -> Option<String>;
+    /// The text of the attached tab's own file on disk.
+    fn own_disk_text(&self) -> Option<String>;
     /// Answer through `complete_once`. Returns whether the engine waited.
     fn complete(&mut self, result: &HostResult) -> bool;
+    /// `cancel_request`: silent, with the kind's fallback.
+    fn cancel(&mut self, request: HostRequestId);
+    /// Run a tab switch now; the result answers its request.
+    fn switch(&mut self, request: &HostRequest, scope: FileAccessScope) -> HostResult;
     /// The attached editor after a Save; `evidence` names the files Godot
     /// reported saved.
     fn saved(&self, evidence: &[String]) -> Option<Saved>;
-    /// An error no request answers any more.
+    /// The files of the tabs Godot still shows unsaved.
+    fn unsaved_tabs(&self) -> Vec<String>;
+    /// An error no request answers.
     fn report(&mut self, error: &str);
 }
 
+/// A Godot action found, with what its end needs.
+pub(crate) struct Act<A> {
+    pub(crate) action: A,
+    pub(crate) menu: FileOp,
+    pub(crate) before: Before,
+}
+
 pub(crate) enum Prepared<A> {
-    Act(A),
+    Act(Act<A>),
     Done(Outcome),
+    /// Behind a switch whose tab has not attached yet: try next frame.
+    Wait,
 }
 
 fn not_done(op: FileOp) -> &'static str {
     match op {
         FileOp::Close => "not closed",
-        FileOp::Save => "not written",
+        FileOp::Save | FileOp::SaveAll => "not written",
     }
 }
 
 fn refusal(op: FileOp, error: RouteError) -> String {
     match (op, error) {
         (FileOp::Close, RouteError::NoMenu) => HostError::NotClosed.to_string(),
-        (_, RouteError::NoMenu) => format!(
-            "{}: no File menu of Godot's {}s this editor from here",
-            not_done(op),
-            op.label().to_lowercase()
-        ),
+        (FileOp::Save, RouteError::NoMenu) => HostError::NoSaveMenu.to_string(),
+        (FileOp::SaveAll, _) => "not written: no Save All item in Godot's script editor".to_owned(),
         (_, RouteError::NotCurrent) => format!(
             "{}: this tab is not the current tab of its editor",
             not_done(op)
@@ -443,68 +624,170 @@ fn refusal(op: FileOp, error: RouteError) -> String {
     }
 }
 
-fn failure(op: &Op, error: impl Into<VimString>) -> HostResult {
-    HostResult::Failure {
-        id: op.request,
-        error: error.into(),
+/// Answer `op` with `result`, or show the error when vim-core answered it
+/// already (`:close`).
+fn answer<P: Port>(
+    port: &mut P,
+    op: &Op,
+    result: impl FnOnce(HostRequestId) -> HostResult,
+) -> bool {
+    match op.request {
+        Some(id) => {
+            let result = result(id);
+            port.complete(&result)
+        }
+        None => {
+            if let HostResult::Failure { error, .. } = result(HostRequestId::new(0)) {
+                port.report(error.as_str());
+            }
+            true
+        }
     }
 }
 
-/// The runner's step inside the plugin, before the in-flight flag: route
-/// the op on the attached editor. A Close is answered here, E37 decided
-/// included, because the Close frees the editor and the detach that
-/// follows leaves no session to answer through.
+/// `op` failed: the rest of its batch is cancelled first, silently, then
+/// `op` is answered with `error`. That completion drains what typeahead
+/// still holds, so typed keys run after the cancel (vim-core
+/// `complete_request` ends with `drain_pending`; `cancel_request` does not
+/// drain).
+fn fail<P: Port>(port: &mut P, op: &Op, error: &str) {
+    for rest in with_queue(|q| q.cancel_batch(op.batch)) {
+        if let Some(request) = rest.request {
+            port.cancel(request);
+        }
+    }
+    answer(port, op, |id| HostResult::Failure {
+        id,
+        error: error.into(),
+    });
+}
+
+/// The runner's step inside the plugin, before the in-flight flag. A Close
+/// is answered here, E37 decided included, because the Close frees the
+/// editor and the detach that follows leaves no session to answer through.
+/// A switch runs here as it ran inside the key.
 pub(crate) fn prepare<P: Port>(port: &mut P, op: &Op) -> Prepared<P::Action> {
-    let menu_op = op.step.menu_op();
-    let routed = match port.attached() {
-        Some(editor) if editor == op.editor => port.route(menu_op).map_err(|e| refusal(menu_op, e)),
+    match op.step {
+        FileStep::Switch => return prepare_switch(port, op),
+        FileStep::SaveAll => {
+            return match port.route(FileOp::SaveAll) {
+                Ok(action) => Prepared::Act(Act {
+                    action,
+                    menu: FileOp::SaveAll,
+                    before: Before::default(),
+                }),
+                Err(e) => Prepared::Done(Outcome::Refused(refusal(FileOp::SaveAll, e))),
+            };
+        }
+        _ => {}
+    }
+    let mut menu = match op.step {
+        FileStep::Close => FileOp::Close,
+        _ => FileOp::Save,
+    };
+    let target = match port.attached() {
+        Some(editor) if editor == op.editor || op.retarget => Ok(()),
         Some(_) => Err(format!(
             "{}: the tab changed before Godot's {} ran",
-            not_done(menu_op),
-            menu_op.label()
+            not_done(menu),
+            menu.label()
         )),
-        None => Err(format!("{}: no editor is attached", not_done(menu_op))),
+        None => Err(format!("{}: no editor is attached", not_done(menu))),
     };
-    if menu_op != FileOp::Close {
+    if target.is_ok() && !port.is_modified() {
+        match op.step {
+            // Vim's `:update` writes nothing then and says nothing.
+            FileStep::Update => {
+                answer(port, op, |id| HostResult::Success { id, message: None });
+                return Prepared::Done(Outcome::Done);
+            }
+            FileStep::SaveThenClose => menu = FileOp::Close,
+            _ => {}
+        }
+    }
+    let routed = target.and_then(|()| port.route(menu).map_err(|e| refusal(menu, e)));
+    if routed.is_err() && op.retarget && op.waits < MAX_WAITS {
+        return Prepared::Wait;
+    }
+    if menu == FileOp::Save {
         return match routed {
-            Ok(action) => Prepared::Act(action),
+            Ok(action) => {
+                let modified = port.is_modified();
+                let changed_on_disk = if modified {
+                    None
+                } else {
+                    let text = port.text();
+                    port.own_disk_text().filter(|disk| Some(lf(disk)) != text)
+                };
+                Prepared::Act(Act {
+                    action,
+                    menu,
+                    before: Before {
+                        modified,
+                        later_edits: !op.retarget
+                            && port.version().is_some_and(|v| v != op.version),
+                        changed_on_disk,
+                    },
+                })
+            }
             Err(error) => Prepared::Done(Outcome::Refused(error)),
         };
     }
-    let (result, action) = match routed {
-        Err(error) => (failure(op, error), None),
-        Ok(_) if port.is_modified() => (failure(op, HostError::UnsavedChanges.to_string()), None),
-        Ok(action) => (
-            HostResult::Success {
-                id: op.request,
-                message: op.message.clone(),
-            },
-            Some(action),
-        ),
+    let action = match routed {
+        Ok(_) if port.is_modified() => Err(HostError::UnsavedChanges.to_string()),
+        other => other,
     };
-    let answered = port.complete(&result);
     match action {
-        Some(action) if answered => Prepared::Act(action),
-        _ => Prepared::Done(Outcome::Answered {
-            closing: false,
-            activated: false,
-        }),
+        Err(error) => {
+            fail(port, op, &error);
+            Prepared::Done(Outcome::Done)
+        }
+        Ok(action) => {
+            let message = op.message.clone();
+            if answer(port, op, |id| HostResult::Success { id, message }) {
+                Prepared::Act(Act {
+                    action,
+                    menu,
+                    before: Before::default(),
+                })
+            } else {
+                Prepared::Done(Outcome::Done)
+            }
+        }
     }
+}
+
+fn prepare_switch<P: Port, A>(port: &mut P, op: &Op) -> Prepared<A> {
+    let result = match &op.switch {
+        Some(request) => port.switch(request, op.scope),
+        None => HostResult::Failure {
+            id: op.request.unwrap_or(HostRequestId::new(0)),
+            error: "not switched: the request is missing".into(),
+        },
+    };
+    match result {
+        HostResult::Failure { error, .. } => fail(port, op, error.as_str()),
+        result => {
+            port.complete(&result);
+        }
+    }
+    Prepared::Done(Outcome::Done)
 }
 
 /// Run the Godot action with the in-flight flag set. `act` returns the
 /// menu call's result.
-pub(crate) fn run<A>(op: &Op, action: A, act: impl FnOnce(A) -> bool) -> Outcome {
+pub(crate) fn run<A>(act: Act<A>, call: impl FnOnce(A) -> bool) -> Outcome {
     let activated = {
         let _flag = InFlight::set();
-        act(action)
+        call(act.action)
     };
-    match op.step.menu_op() {
-        FileOp::Close => Outcome::Answered {
-            closing: true,
+    match act.menu {
+        FileOp::Close => Outcome::Closed { activated },
+        menu => Outcome::Ran {
+            menu,
             activated,
+            before: act.before,
         },
-        FileOp::Save => Outcome::Ran { activated },
     }
 }
 
@@ -515,41 +798,59 @@ pub(crate) fn finish<P: Port>(port: &mut P, id: u64) -> Option<Op> {
     let (op, outcome) = with_queue(|q| q.finishing(id))?;
     let mut then = None;
     match outcome {
-        Outcome::Refused(error) => {
-            port.complete(&failure(&op, error));
+        Outcome::Refused(error) => fail(port, &op, &error),
+        Outcome::Ran {
+            menu,
+            activated: false,
+            ..
+        } => fail(
+            port,
+            &op,
+            &format!("{}: Godot's {} did not run", not_done(menu), menu.label()),
+        ),
+        Outcome::Ran {
+            menu: FileOp::SaveAll,
+            ..
+        } => {
+            let unsaved = port.unsaved_tabs();
+            if unsaved.is_empty() {
+                answer(port, &op, |id| HostResult::Success { id, message: None });
+            } else {
+                fail(port, &op, &format!("not written: {}", unsaved.join(", ")));
+            }
         }
-        Outcome::Ran { activated: false } => {
-            port.complete(&failure(&op, "not written: Godot's Save did not run"));
-        }
-        Outcome::Ran { activated: true } => match port.saved(&op.evidence) {
-            Some(saved) if saved.saved => {
-                let message = VimString::from(saved.message());
+        Outcome::Ran { before, .. } => match port.saved(&op.evidence) {
+            Some(saved) if verdict(&before, &saved, &op.evidence) == Verdict::Written => {
+                let message = VimString::from(saved.message(before.later_edits));
                 if op.step == FileStep::SaveThenClose {
                     then = Some(Op {
                         step: FileStep::Close,
+                        editor: port.attached().unwrap_or(op.editor),
+                        retarget: false,
+                        waits: 0,
                         message: Some(message),
                         evidence: Vec::new(),
                         ..op.clone()
                     });
                 } else {
-                    port.complete(&HostResult::Success {
-                        id: op.request,
+                    answer(port, &op, |id| HostResult::Success {
+                        id,
                         message: Some(message),
                     });
                 }
             }
-            Some(_) => {
-                port.complete(&failure(&op, "not written: Godot skipped the save"));
-            }
-            None => {
-                port.complete(&failure(&op, "not written: the editor is gone"));
-            }
+            Some(saved) if verdict(&before, &saved, &op.evidence) == Verdict::Reloaded => fail(
+                port,
+                &op,
+                "not written: the file changed on disk and Godot reloaded it",
+            ),
+            Some(_) => fail(port, &op, "not written: Godot skipped the save"),
+            None => fail(port, &op, "not written: the editor is gone"),
         },
-        Outcome::Answered {
-            closing: true,
-            activated: false,
-        } => port.report("not closed: Godot's Close did not run"),
-        Outcome::Answered { .. } => {}
+        Outcome::Closed { activated: false } => {
+            port.report("not closed: Godot's Close did not run")
+        }
+        Outcome::Closed { activated: true } | Outcome::Done => {}
     }
     log::debug!("file op {} finished: {:?}", op.id, op.step);
     with_queue(|q| q.end(id, then))
@@ -610,6 +911,17 @@ impl Port for GodotPort<'_> {
     }
 
     fn route(&mut self, op: FileOp) -> Result<Activation, RouteError> {
+        if op == FileOp::SaveAll {
+            let (popup, shortcut) =
+                crate::host::editor_host::save_all_action().ok_or(RouteError::NoMenu)?;
+            let viewport = popup.get_viewport().ok_or(RouteError::NoMenu)?;
+            return Ok(Activation {
+                popup,
+                shortcut,
+                viewport,
+                trigger: Trigger::Menu,
+            });
+        }
         let editor = self.editor().ok_or(RouteError::NoMenu)?;
         let (popup, shortcut, viewport) =
             crate::host::editor_host::file_action(&editor, op).ok_or(RouteError::NoMenu)?;
@@ -630,6 +942,22 @@ impl Port for GodotPort<'_> {
             .is_some_and(|e| e.get_version() != e.get_saved_version())
     }
 
+    fn version(&self) -> Option<u32> {
+        self.editor().map(|e| e.get_version())
+    }
+
+    fn text(&self) -> Option<String> {
+        self.editor().map(|e| e.get_text().to_string())
+    }
+
+    fn own_disk_text(&self) -> Option<String> {
+        let path = crate::host::editor_host::own_file_path(&self.editor()?)?;
+        if crate::host::file::is_built_in(&path) {
+            return None;
+        }
+        crate::host::editor_host::disk_text(&path)
+    }
+
     fn complete(&mut self, result: &HostResult) -> bool {
         let Some(controller) = self.core.controller.as_mut() else {
             return false;
@@ -647,19 +975,52 @@ impl Port for GodotPort<'_> {
         answered
     }
 
+    fn cancel(&mut self, request: HostRequestId) {
+        let Some(controller) = self.core.controller.as_mut() else {
+            return;
+        };
+        match self.core.attached_editor.clone() {
+            Some(mut editor) if editor.is_instance_valid() && controller.is_attached() => {
+                let _guard =
+                    super::processing_guard::ProcessingKeyGuard::new(&mut self.core.processing_key);
+                controller.cancel_file_request(request, &mut editor);
+            }
+            _ => {
+                controller.remove_file_request(request);
+            }
+        }
+    }
+
+    fn switch(&mut self, request: &HostRequest, scope: FileAccessScope) -> HostResult {
+        let mut editor = self.editor();
+        crate::host::run_switch(request, editor.as_mut(), scope)
+    }
+
     fn saved(&self, evidence: &[String]) -> Option<Saved> {
         let editor = self.editor()?;
+        let own = crate::host::editor_host::own_file_path(&editor);
+        let file = match &own {
+            Some(path) if crate::host::file::is_built_in(path) => OwnFile::BuiltIn {
+                scene: path.split("::").next().unwrap_or_default().to_owned(),
+            },
+            Some(path) => OwnFile::Disk(crate::host::editor_host::disk_text(path)),
+            None => OwnFile::Unknown,
+        };
         let label = evidence
             .last()
             .cloned()
-            .or_else(|| crate::host::editor_host::attached_script_path(&editor))
-            .or_else(|| crate::host::editor_host::script_list_path(&editor))
+            .or(own)
             .unwrap_or_else(|| "[No Name]".to_owned());
         Some(Saved {
             saved: editor.get_version() == editor.get_saved_version(),
             label,
             text: editor.get_text().to_string(),
+            file,
         })
+    }
+
+    fn unsaved_tabs(&self) -> Vec<String> {
+        crate::host::editor_host::unsaved_tabs()
     }
 
     fn report(&mut self, error: &str) {
@@ -757,8 +1118,18 @@ impl FileOpRunner {
         };
         let prepared = plugin.bind_mut().prepare_file_op(&op);
         let outcome = match prepared {
-            Prepared::Act(action) => run(&op, action, Activation::activate),
+            Prepared::Act(act) => run(act, Activation::activate),
             Prepared::Done(outcome) => outcome,
+            Prepared::Wait => {
+                log::debug!("file op {}: the switched tab is not attached yet", op.id);
+                if with_queue(|q| q.wait(op.id)) {
+                    if connect_runner(&me) {
+                        return;
+                    }
+                    with_queue(|q| q.begin(op.id));
+                }
+                Outcome::Refused("not run: cannot wait for the switched tab".to_owned())
+            }
         };
         log::debug!("file op {}: {outcome:?}", op.id);
         if with_queue(|q| q.ended(op.id, outcome)) {
@@ -775,8 +1146,13 @@ impl GodotVimCore {
         let Some(controller) = self.controller.as_mut() else {
             return;
         };
-        for request in controller.take_file_requests() {
-            if let Some(op) = with_queue(|q| q.request(request)) {
+        let requests = controller.take_file_requests();
+        if requests.is_empty() {
+            return;
+        }
+        let batch = with_queue(FileQueue::new_batch);
+        for request in requests {
+            if let Some(op) = with_queue(|q| q.request(request, batch)) {
                 self.arm_runner(&op);
             }
         }
@@ -798,11 +1174,7 @@ impl GodotVimCore {
             q.begin(op.id);
             q.ended(
                 op.id,
-                Outcome::Refused(format!(
-                    "{}: cannot schedule Godot's {}",
-                    not_done(op.step.menu_op()),
-                    op.step.menu_op().label()
-                )),
+                Outcome::Refused(format!("not run: cannot schedule {:?}", op.step)),
             )
         });
         let id = i64::try_from(op.id).unwrap_or(i64::MAX);
@@ -863,8 +1235,8 @@ impl GodotVimCore {
         let requests = controller.take_file_requests();
         for request in ops
             .iter()
-            .map(|op| op.request)
-            .chain(requests.iter().map(|r| r.request))
+            .filter_map(|op| op.request)
+            .chain(requests.iter().filter_map(|r| r.request))
         {
             controller.remove_file_request(request);
         }
@@ -878,7 +1250,8 @@ impl GodotVimCore {
     }
 
     /// A detach of `editor`: its Queued ops and unqueued requests go,
-    /// silently, through the bare engine. The head stays.
+    /// silently, through the bare engine, except those behind a switch.
+    /// The head stays.
     pub(super) fn cancel_file_ops_for(&mut self, editor: InstanceId) {
         let ops = with_queue(|q| q.cancel_queued_for(editor));
         let Some(controller) = self.controller.as_mut() else {
@@ -887,11 +1260,11 @@ impl GodotVimCore {
         let (gone, kept): (Vec<_>, Vec<_>) = controller
             .take_file_requests()
             .into_iter()
-            .partition(|r| r.editor == editor);
+            .partition(|r| r.editor == editor && !r.retarget);
         for request in ops
             .iter()
-            .map(|op| op.request)
-            .chain(gone.iter().map(|r| r.request))
+            .filter_map(|op| op.request)
+            .chain(gone.iter().filter_map(|r| r.request))
         {
             controller.remove_file_request(request);
         }

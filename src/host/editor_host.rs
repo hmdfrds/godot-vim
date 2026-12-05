@@ -43,12 +43,14 @@ pub(crate) trait EditorHost {
     /// Emits `name_changed` on the ScriptEditorBase to refresh the tab title.
     fn notify_name_changed(&self);
 
-    /// Save pipeline: editor text -> Script resource -> ResourceSaver -> disk.
-    /// Returns the actual save path, or a typed `HostError`.
+    /// `:w {file}` to another file: editor text -> Script resource ->
+    /// ResourceSaver -> disk. Returns the actual save path, or a typed
+    /// `HostError`. The tab's own file is written by Godot's own Save from
+    /// the file-op queue instead.
     ///
-    /// The one sink for `:w`, `:wq`, `:x`, `ZZ`, `:wqa` and `:save`: refuses
-    /// with `HostError::NotCurrentScript` unless the attached CodeEdit is the
-    /// editor of the script editor's current script, the script it writes.
+    /// Refuses with `HostError::NotCurrentScript` unless the attached
+    /// CodeEdit is the editor of the script editor's current script, the
+    /// script it writes.
     fn save_script(&mut self, explicit_path: Option<&str>) -> Result<String, HostError>;
 
     /// Open a script in the editor via ResourceLoader -> edit_script().
@@ -84,6 +86,8 @@ pub(crate) fn attached_script_path(
 pub(crate) enum FileOp {
     Save,
     Close,
+    /// The script editor's Save All.
+    SaveAll,
 }
 
 impl FileOp {
@@ -92,6 +96,7 @@ impl FileOp {
         match self {
             Self::Save => "script_editor/save",
             Self::Close => crate::bridge::godot_calls::SHORTCUT_CLOSE_FILE,
+            Self::SaveAll => "script_editor/save_all",
         }
     }
 
@@ -103,6 +108,7 @@ impl FileOp {
         match self {
             Self::Save => &["Save", "Save File"],
             Self::Close => &["Close", "Close File"],
+            Self::SaveAll => &["Save All"],
         }
     }
 
@@ -111,8 +117,27 @@ impl FileOp {
         match self {
             Self::Save => "Save",
             Self::Close => "Close",
+            Self::SaveAll => "Save All",
         }
     }
+}
+
+/// The first enabled item of a popup whose Shortcut is `op`'s: the very
+/// object `wanted` on 4.6+, a name match on 4.5.
+pub(crate) fn op_item<S: PartialEq>(
+    items: impl IntoIterator<Item = (bool, Option<S>)>,
+    op: FileOp,
+    wanted: Option<&S>,
+    name: impl Fn(&S) -> String,
+) -> Option<S> {
+    items
+        .into_iter()
+        .filter(|(disabled, _)| !disabled)
+        .filter_map(|(_, shortcut)| shortcut)
+        .find(|shortcut| match wanted {
+            Some(wanted) => shortcut == wanted,
+            None => op.names().contains(&name(shortcut).as_str()),
+        })
 }
 
 /// What a node is, as far as finding the current editor goes.
@@ -187,7 +212,6 @@ pub(crate) fn find_file_action<T: NodeTree>(
     if !tree.is_visible_in_tree(editor) {
         return None;
     }
-    // The very Shortcut object on 4.6+, a name match on 4.5.
     let wanted = tree.editor_shortcut(op.path());
     tree.menu_buttons()
         .into_iter()
@@ -199,15 +223,9 @@ pub(crate) fn find_file_action<T: NodeTree>(
                     .is_some_and(|ctx| tree.holds(ctx, editor) && tree.holds(ctx, focus))
         })
         .find_map(|menu| {
-            let shortcut = tree
-                .menu_items(menu)
-                .into_iter()
-                .filter(|(disabled, _)| !disabled)
-                .filter_map(|(_, shortcut)| shortcut)
-                .find(|shortcut| match &wanted {
-                    Some(wanted) => shortcut == wanted,
-                    None => op.names().contains(&tree.shortcut_name(shortcut).as_str()),
-                })?;
+            let shortcut = op_item(tree.menu_items(menu), op, wanted.as_ref(), |s| {
+                tree.shortcut_name(s)
+            })?;
             Some(FileAction { menu, shortcut })
         })
 }
@@ -250,6 +268,29 @@ pub(crate) fn trigger() -> Trigger {
     TRIGGER.with(std::cell::Cell::get)
 }
 
+/// The row of a file list that names tab `tab`: the row whose metadata is
+/// the tab's index (the script list, `script_editor_plugin.cpp`
+/// `_update_script_names`), else row `tab` of a list with one row per tab
+/// (the shader list, `shader_editor_plugin.cpp` `_update_shader_list`).
+pub(crate) fn file_list_row(
+    metadata: &[Option<i64>],
+    tab_count: usize,
+    tab: usize,
+) -> Option<usize> {
+    if metadata.iter().any(Option::is_some) {
+        let tab = i64::try_from(tab).ok()?;
+        return metadata.iter().position(|m| *m == Some(tab));
+    }
+    (metadata.len() == tab_count && tab < tab_count).then_some(tab)
+}
+
+/// A list tooltip that is a file's path.
+pub(crate) fn is_file_path(text: &str) -> bool {
+    ["res://", "user://", "/"]
+        .iter()
+        .any(|p| text.starts_with(p))
+}
+
 /// `:vimdebug filetrigger menu|push`: the message, `None` for another word.
 pub(crate) fn set_trigger_from(arg: &str) -> Option<&'static str> {
     let (trigger, msg) = match arg.trim() {
@@ -264,9 +305,9 @@ pub(crate) fn set_trigger_from(arg: &str) -> Option<&'static str> {
 mod godot_impl {
     use godot::classes::file_access::ModeFlags;
     use godot::classes::{
-        CodeEdit, EditorInterface, EditorSettings, FileAccess, InputEventShortcut, MenuButton,
-        PopupMenu, ResourceLoader, ResourceSaver, Script, ScriptEditor, ScriptEditorBase, Shortcut,
-        TabContainer, Viewport,
+        CodeEdit, Control, EditorInterface, EditorSettings, FileAccess, InputEventShortcut,
+        ItemList, MenuButton, PopupMenu, ResourceLoader, ResourceSaver, Script, ScriptEditor,
+        ScriptEditorBase, Shortcut, TabContainer, Viewport,
     };
     use godot::prelude::*;
     use vim_core::VimString;
@@ -490,6 +531,134 @@ mod godot_impl {
         GodotTree::new(editor).is_some_and(|tree| super::is_owner_current(&tree))
     }
 
+    /// The Save All item of Godot's script editor, whatever has focus:
+    /// `PopupMenu.activate_item_by_event` reads neither focus nor
+    /// visibility (`popup_menu.cpp`), and Save All acts on no one tab.
+    pub(crate) fn save_all_action() -> Option<(Gd<PopupMenu>, Gd<Shortcut>)> {
+        let iface = EditorInterface::singleton();
+        let script_editor = iface.get_script_editor()?;
+        let wanted = iface
+            .get_editor_settings()
+            .and_then(|mut s| godot_calls::get_shortcut_quiet(&mut s, FileOp::SaveAll.path()));
+        script_editor
+            .find_children_ex("*")
+            .type_("MenuButton")
+            .recursive(true)
+            .owned(false)
+            .done()
+            .iter_shared()
+            .filter_map(|node| node.try_cast::<MenuButton>().ok())
+            .find_map(|menu| {
+                let popup = menu.get_popup()?;
+                let items = (0..popup.get_item_count())
+                    .map(|i| (popup.is_item_disabled(i), popup.get_item_shortcut(i)));
+                let shortcut = super::op_item(items, FileOp::SaveAll, wanted.as_ref(), |s| {
+                    s.get_name().to_string()
+                })?;
+                Some((popup, shortcut))
+            })
+    }
+
+    /// The file of the tab `editor` is in, any tab of the script or shader
+    /// editor: the nearest TabContainer above it, and the file list next to
+    /// it that names that tab.
+    pub(crate) fn tab_file_path(editor: &Gd<CodeEdit>) -> Option<String> {
+        let mut child: Gd<Node> = editor.clone().upcast();
+        let tabs = loop {
+            let parent = child.get_parent()?;
+            if let Ok(tabs) = parent.clone().try_cast::<TabContainer>() {
+                break tabs;
+            }
+            child = parent;
+        };
+        let tab = tabs.get_tab_idx_from_control(&child.try_cast::<Control>().ok()?);
+        let tab = usize::try_from(tab).ok()?;
+        let count = usize::try_from(tabs.get_tab_count()).ok()?;
+        let mut scope = tabs.get_parent()?;
+        for _ in 0..3 {
+            if let Some(path) = list_path(&scope, &tabs, tab, count) {
+                return Some(path);
+            }
+            scope = scope.get_parent()?;
+        }
+        None
+    }
+
+    fn list_path(
+        scope: &Gd<Node>,
+        tabs: &Gd<TabContainer>,
+        tab: usize,
+        count: usize,
+    ) -> Option<String> {
+        scope
+            .find_children_ex("*")
+            .type_("ItemList")
+            .recursive(true)
+            .owned(false)
+            .done()
+            .iter_shared()
+            .filter(|node| !tabs.is_ancestor_of(node))
+            .filter_map(|node| node.try_cast::<ItemList>().ok())
+            .find_map(|list| {
+                let metadata: Vec<Option<i64>> = (0..list.get_item_count())
+                    .map(|i| list.get_item_metadata(i).try_to::<i64>().ok())
+                    .collect();
+                let row = super::file_list_row(&metadata, count, tab)?;
+                let tooltip = list.get_item_tooltip(i32::try_from(row).ok()?).to_string();
+                super::is_file_path(&tooltip).then_some(tooltip)
+            })
+    }
+
+    /// The file `editor`'s tab saves to, when Godot's lists name one.
+    pub(crate) fn own_file_path(editor: &Gd<CodeEdit>) -> Option<String> {
+        super::attached_script_path(editor)
+            .or_else(|| tab_file_path(editor))
+            .or_else(|| script_list_path(editor))
+    }
+
+    /// The text of the file at `path` on disk; `None` when it cannot be read.
+    pub(crate) fn disk_text(path: &str) -> Option<String> {
+        if crate::host::file::is_godot_path(path) {
+            if !FileAccess::file_exists(&GString::from(path)) {
+                return None;
+            }
+            return read_via_godot(path).ok();
+        }
+        std::fs::read_to_string(path).ok()
+    }
+
+    /// The files of the script and shader editor tabs Godot shows unsaved.
+    pub(crate) fn unsaved_tabs() -> Vec<String> {
+        let Some(base) = EditorInterface::singleton().get_base_control() else {
+            return Vec::new();
+        };
+        let mut names: Vec<String> = Vec::new();
+        let edits = base
+            .find_children_ex("*")
+            .type_("CodeEdit")
+            .recursive(true)
+            .owned(false)
+            .done();
+        for edit in edits
+            .iter_shared()
+            .filter_map(|node| node.try_cast::<CodeEdit>().ok())
+        {
+            // A CodeTextEditor holds the CodeEdit of every script, text and
+            // shader tab; a visual shader's Expression node has none.
+            let in_tab = edit
+                .get_parent()
+                .is_some_and(|p| p.is_class("CodeTextEditor"));
+            if !in_tab || edit.get_version() == edit.get_saved_version() {
+                continue;
+            }
+            let name = tab_file_path(&edit).unwrap_or_else(|| "[No Name]".to_owned());
+            if !names.contains(&name) {
+                names.push(name);
+            }
+        }
+        names
+    }
+
     /// Pushes the File menu's Close for `editor`'s tab at the end of the
     /// frame: Close frees `editor` at once, and the push runs this plugin's
     /// own `_input`, so neither may happen inside the key that asked for it.
@@ -658,7 +827,8 @@ mod godot_impl {
 }
 
 pub(crate) use godot_impl::{
-    file_action, is_unnamed_script, owner_current, script_list_path, GodotEditorHost,
+    disk_text, file_action, is_unnamed_script, own_file_path, owner_current, save_all_action,
+    unsaved_tabs, GodotEditorHost,
 };
 
 #[cfg(test)]
@@ -858,15 +1028,15 @@ pub(super) mod mock {
 #[cfg(test)]
 mod tests {
     use super::{
-        find_file_action, is_attached_owner, is_owner_current, set_trigger_from, trigger, FileOp,
-        NodeKind, NodeTree, Trigger,
+        file_list_row, find_file_action, is_attached_owner, is_owner_current, op_item,
+        set_trigger_from, trigger, FileOp, NodeKind, NodeTree, Trigger,
     };
     use godot::obj::InstanceId;
     use std::collections::HashMap;
 
     #[test]
     fn file_op_name_sets_and_paths_are_disjoint() {
-        let ops = [FileOp::Save, FileOp::Close];
+        let ops = [FileOp::Save, FileOp::Close, FileOp::SaveAll];
         for a in ops {
             for b in ops.into_iter().filter(|&b| b != a) {
                 assert!(
@@ -876,6 +1046,41 @@ mod tests {
                 assert_ne!(a.path(), b.path());
             }
         }
+    }
+
+    /// The script list keeps each row's tab index as metadata and may be
+    /// sorted or filtered; the shader list has one row per tab, in order.
+    #[test]
+    fn a_file_list_row_names_its_tab() {
+        let script_list = [Some(2), Some(0), Some(1)];
+        assert_eq!(file_list_row(&script_list, 3, 0), Some(1));
+        assert_eq!(file_list_row(&script_list, 3, 2), Some(0));
+        let filtered = [Some(2)];
+        assert_eq!(file_list_row(&filtered, 3, 0), None);
+        let shader_list = [None, None];
+        assert_eq!(file_list_row(&shader_list, 2, 1), Some(1));
+        assert_eq!(
+            file_list_row(&shader_list, 3, 1),
+            None,
+            "rows and tabs differ"
+        );
+        assert_eq!(file_list_row(&shader_list, 2, 2), None);
+    }
+
+    #[test]
+    fn save_all_is_found_by_its_object_or_its_45_name() {
+        let items = vec![(false, Some(1)), (true, Some(2)), (false, Some(3))];
+        let name = |s: &u32| ["", "Save", "Save All", "Save All"][*s as usize].to_owned();
+        assert_eq!(
+            op_item(items.clone(), FileOp::SaveAll, Some(&3), name),
+            Some(3)
+        );
+        assert_eq!(
+            op_item(items.clone(), FileOp::SaveAll, None, name),
+            Some(3),
+            "the disabled item is skipped"
+        );
+        assert_eq!(op_item(items, FileOp::SaveAll, Some(&9), name), None);
     }
 
     #[test]

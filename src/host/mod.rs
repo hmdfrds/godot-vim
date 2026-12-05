@@ -16,8 +16,8 @@ mod eval;
 mod external;
 pub(crate) mod file;
 
-pub(crate) use dispatch::execute;
 pub(crate) use dispatch::SecurityPolicy;
+pub(crate) use dispatch::{execute, run_switch};
 pub(crate) use editor_host::GodotEditorHost;
 
 use vim_core::execution::{HostRequestId, HostResult};

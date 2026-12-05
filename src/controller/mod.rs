@@ -1250,6 +1250,23 @@ impl VimController {
         answered
     }
 
+    /// Cancel a deferred file request as Vim drops the rest of a failed
+    /// command line: silently, with vim-core's fallback for its kind.
+    /// Detached, it is only forgotten.
+    pub(crate) fn cancel_file_request(
+        &mut self,
+        id: vim_core::execution::HostRequestId,
+        editor: &mut Gd<CodeEdit>,
+    ) {
+        let ControllerPhase::Attached { ref mut session } = self.phase else {
+            self.remove_file_request(id);
+            return;
+        };
+        let mut entry = sync::begin_entry(session, sync::Reason::Request);
+        let _ = entry.cancel_request(id);
+        process::finish_request_pass(&mut entry, &mut self.ctx, editor);
+    }
+
     /// Drop a deferred file request without an engine pass, showing its
     /// result in the status bar. Returns whether the engine waited for it.
     pub(crate) fn drop_file_request(&mut self, result: &vim_core::execution::HostResult) -> bool {

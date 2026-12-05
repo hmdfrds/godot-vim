@@ -28,6 +28,10 @@ pub(crate) enum HostError {
     /// into that script. Vim's E382 refuses a buffer that is not a file.
     NotCurrentScript,
 
+    /// E382: Cannot write. No File menu of Godot's saves the attached
+    /// CodeEdit (an addon's editor).
+    NoSaveMenu,
+
     /// E484: Can't open file — file not found, access denied, too large, etc.
     CantOpenFile {
         path: VimString,
@@ -68,6 +72,11 @@ impl fmt::Display for HostError {
                 f,
                 "E382: Cannot write, this editor is not the script editor's current script; \
                  use its own Save"
+            ),
+
+            HostError::NoSaveMenu => write!(
+                f,
+                "E382: Cannot write, no File menu of Godot's saves this editor"
             ),
 
             HostError::CantOpenFile { path, detail } => match detail {

@@ -181,50 +181,124 @@ pub(super) fn handle_write_file(
     }
 }
 
-/// A request that runs Godot's own Save or Close from the plugin's file-op
-/// queue instead of answering inside the key.
+/// A request that runs from the plugin's file-op queue instead of inside
+/// the key: Godot's own Save, Save All or Close, or a tab switch kept in
+/// order behind them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum FileStep {
-    /// `:w`
+    /// `:w`, `:w!`, `:w %`, `:save`
     Save,
-    /// `:q`
+    /// `:up[date]`: Save only when Godot says the tab is unsaved.
+    Update,
+    /// `:q`, `:tabclose`, `:bd`, `:qa`, `:close`, `<C-w>c`, `<C-w>q`
     Close,
-    /// `:wq`: Save, then Close once the save is confirmed.
+    /// `:x`, `ZZ`, `:wq`, `:wqa`: Save when unsaved, then Close.
     SaveThenClose,
-}
-
-impl FileStep {
-    /// The File-menu item the step runs first.
-    pub(crate) const fn menu_op(self) -> super::editor_host::FileOp {
-        match self {
-            Self::Save | Self::SaveThenClose => super::editor_host::FileOp::Save,
-            Self::Close => super::editor_host::FileOp::Close,
-        }
-    }
+    /// `:wa`
+    SaveAll,
+    /// A request that changes the visible tab.
+    Switch,
 }
 
 /// A deferred file request, as the host hands it to the queue.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub(crate) struct FileRequest {
-    pub(crate) request: HostRequestId,
+    /// `None` for `:close` and `<C-w>c`, which vim-core answers itself.
+    pub(crate) request: Option<HostRequestId>,
     pub(crate) step: FileStep,
     /// The editor attached when the request was made.
     pub(crate) editor: godot::obj::InstanceId,
+    /// Its version then, to tell later edits of the same command.
+    pub(crate) version: u32,
+    /// A tab switch comes before it: it acts on the tab attached when it
+    /// runs, not on `editor`.
+    pub(crate) retarget: bool,
+    pub(crate) scope: FileAccessScope,
+    /// The switch request itself, for [`FileStep::Switch`].
+    pub(crate) switch: Option<Box<vim_core::execution::HostRequest>>,
 }
 
-/// The queued step for `request`: `:w` with no file name, `:q` without `!`,
-/// and `:wq`. Every other request is answered inside the key as before.
-pub(crate) fn file_step(request: &vim_core::execution::HostRequest) -> Option<FileStep> {
-    use vim_core::execution::HostRequest;
+/// The queued step for `request`. `names_own` tells whether a path names
+/// the attached tab's own file. Every other request is answered inside the
+/// key as before; so are `:q!` and the other forced closes.
+pub(crate) fn file_step(
+    request: &vim_core::execution::HostRequest,
+    names_own: impl Fn(&str) -> bool,
+) -> Option<FileStep> {
+    use vim_core::execution::HostRequest as R;
     match request {
-        HostRequest::WriteFile { path: None, .. } => Some(FileStep::Save),
-        HostRequest::Quit { force: false, .. } => Some(FileStep::Close),
-        HostRequest::WriteQuit { .. } => Some(FileStep::SaveThenClose),
+        R::WriteFile { path: None, .. } => Some(FileStep::Save),
+        R::WriteFile { path: Some(p), .. } if names_own(p) => Some(FileStep::Save),
+        R::UpdateFile { path: None, .. } => Some(FileStep::Update),
+        R::UpdateFile { path: Some(p), .. } if names_own(p) => Some(FileStep::Update),
+        R::CustomExCommand { command, .. } if command.trim() == "save" => Some(FileStep::Save),
+        R::Quit { force: false, .. }
+        | R::TabClose { force: false, .. }
+        | R::QuitAll { force: false, .. }
+        | R::CloseBuffer { force: false, .. } => Some(FileStep::Close),
+        R::WriteQuit { .. } | R::WriteQuitAll { .. } => Some(FileStep::SaveThenClose),
+        R::WriteAll { .. } => Some(FileStep::SaveAll),
+        R::SwitchBuffer { .. }
+        | R::BufferNext { .. }
+        | R::BufferPrev { .. }
+        | R::BufferFirst { .. }
+        | R::BufferLast { .. }
+        | R::TabNext { .. }
+        | R::TabPrev { .. }
+        | R::JumpToBuffer { .. }
+        | R::JumpToGlobalMark { .. } => Some(FileStep::Switch),
+        R::TabNew { path: Some(p), .. } if !names_own(p) => Some(FileStep::Switch),
+        R::EditFile { path, .. } if !names_own(path) => Some(FileStep::Switch),
         _ => None,
     }
 }
 
-/// What the host knows about the attached editor when a file request comes.
+/// Whether `path`, as typed, names the file `own`: `%`, or the same path
+/// once both are written as `res://` paths.
+pub(crate) fn names_own(path: &str, own: Option<&str>, project_root: &str) -> bool {
+    let path = path.trim();
+    path == "%"
+        || own.is_some_and(|own| {
+            normalize_path(path, project_root) == normalize_path(own, project_root)
+        })
+}
+
+/// `path` with `.` and `..` resolved, backslashes as slashes, and a path in
+/// `project_root` or relative to it written from `res://`.
+fn normalize_path(path: &str, project_root: &str) -> String {
+    fn collapse(path: &str) -> String {
+        let mut parts: Vec<&str> = Vec::new();
+        for part in path.split('/') {
+            match part {
+                "" | "." => {}
+                ".." => {
+                    parts.pop();
+                }
+                p => parts.push(p),
+            }
+        }
+        parts.join("/")
+    }
+    let path = path.replace('\\', "/");
+    for scheme in ["res://", "user://"] {
+        if let Some(rest) = path.strip_prefix(scheme) {
+            return format!("{scheme}{}", collapse(rest));
+        }
+    }
+    let root = project_root.replace('\\', "/");
+    let absolute = path.starts_with('/') || path.get(1..3) == Some(":/");
+    if absolute {
+        let path = format!("/{}", collapse(&path));
+        let root = format!("/{}/", collapse(&root));
+        return match path.strip_prefix(&root) {
+            Some(rest) if root != "//" => format!("res://{rest}"),
+            _ => path,
+        };
+    }
+    format!("res://{}", collapse(&path))
+}
+
+/// What the host knows when a file request comes.
 #[derive(Debug, Clone, Copy, Default)]
 pub(crate) struct StepFacts {
     /// Version differs from the saved version.
@@ -233,18 +307,39 @@ pub(crate) struct StepFacts {
     pub(crate) unnamed_script: bool,
     /// A queued or running file op targets this editor.
     pub(crate) pending: bool,
+    /// Any file op is queued or running.
+    pub(crate) any_pending: bool,
+    /// A tab switch comes first, so the facts above describe another tab.
+    pub(crate) retarget: bool,
 }
 
-/// The errors decidable when the request comes, so they abort a mapping as
-/// in Vim. E37 waits for the Close to run whenever an op is pending for the
-/// editor: that op may be the save that makes `:q` valid.
-pub(crate) fn refuse_at_once(step: FileStep, facts: StepFacts) -> Option<HostError> {
+/// What the host does with a file request.
+#[derive(Debug)]
+pub(crate) enum Disposition {
+    /// Answer it now with this error, so it aborts a mapping as in Vim.
+    Refuse(HostError),
+    /// Queue it.
+    Defer,
+    /// Run it inside the key, as before: a tab switch with nothing queued.
+    Inline,
+}
+
+/// E37 waits for the Close to run whenever an op is pending for the
+/// editor: that op may be the save that makes `:q` valid. A tab switch is
+/// queued only behind other ops, so `:w | bn` saves before it switches.
+pub(crate) fn disposition(step: FileStep, facts: StepFacts) -> Disposition {
     match step {
-        FileStep::Save | FileStep::SaveThenClose if facts.unnamed_script => {
-            Some(HostError::NoFileName)
+        FileStep::Switch if facts.any_pending => Disposition::Defer,
+        FileStep::Switch => Disposition::Inline,
+        _ if facts.retarget => Disposition::Defer,
+        FileStep::Save if facts.unnamed_script => Disposition::Refuse(HostError::NoFileName),
+        FileStep::Update | FileStep::SaveThenClose if facts.unnamed_script && facts.modified => {
+            Disposition::Refuse(HostError::NoFileName)
         }
-        FileStep::Close if facts.modified && !facts.pending => Some(HostError::UnsavedChanges),
-        _ => None,
+        FileStep::Close if facts.modified && !facts.pending => {
+            Disposition::Refuse(HostError::UnsavedChanges)
+        }
+        _ => Disposition::Defer,
     }
 }
 
@@ -292,29 +387,8 @@ fn discard_changes(editor: &mut impl EditorHost) -> Result<(), HostError> {
 }
 
 /// Godot's `Resource::is_built_in` for a path that is not empty.
-fn is_built_in(path: &str) -> bool {
+pub(crate) fn is_built_in(path: &str) -> bool {
     path.contains("::") || path.starts_with("local://")
-}
-
-/// `:wq[!]`
-pub(super) fn handle_write_quit(
-    id: HostRequestId,
-    editor: &mut impl EditorHost,
-    force: ForceOverride,
-) -> HostResult {
-    match editor.save_script(None) {
-        Ok(path) => match editor.close_tab() {
-            Ok(()) => host_success(id),
-            Err(e) => host_failure(id, format!("\"{path}\" written. {e}")),
-        },
-        // No `:q!` hint: the editor's own Save can still keep this text.
-        Err(e @ HostError::NotCurrentScript) => host_failure(id, e.to_string()),
-        Err(e) if force.is_force() => {
-            // `:wq!` = force-write, NOT force-discard. Write failure is still an error.
-            host_failure(id, format!("{} (use :q! to discard changes)", e))
-        }
-        Err(e) => host_failure(id, e.to_string()),
-    }
 }
 
 /// `:e [path]`
@@ -482,38 +556,153 @@ mod tests {
         }
     }
 
+    fn step(r: vim_core::execution::HostRequest) -> Option<FileStep> {
+        file_step(&r, |p| names_own(p, Some("res://main.gd"), "/proj/"))
+    }
+
     #[test]
-    fn only_plain_w_q_and_wq_go_to_the_queue() {
-        use vim_core::execution::HostRequest;
-        let step = |r: HostRequest| file_step(&r);
-        let w = |path: Option<&str>, force| HostRequest::WriteFile {
+    fn write_and_close_commands_go_to_the_queue() {
+        use vim_core::execution::HostRequest as R;
+        let w = |path: Option<&str>, force| R::WriteFile {
             meta: meta(1),
             path: path.map(Into::into),
             force,
         };
         assert_eq!(step(w(None, false)), Some(FileStep::Save));
         assert_eq!(step(w(None, true)), Some(FileStep::Save));
-        assert_eq!(step(w(Some("res://copy.gd"), false)), None);
-        let q = |force| HostRequest::Quit {
-            meta: meta(2),
-            force,
+        assert_eq!(step(w(Some("%"), false)), Some(FileStep::Save));
+        assert_eq!(step(w(Some("res://main.gd"), true)), Some(FileStep::Save));
+        assert_eq!(step(w(Some("res://copy.gd"), false)), None, "a copy");
+        let custom = |c: &str| R::CustomExCommand {
+            meta: meta(1),
+            command: c.into(),
         };
-        assert_eq!(step(q(false)), Some(FileStep::Close));
-        assert_eq!(step(q(true)), None, ":q! discards inside the key");
+        assert_eq!(step(custom("save")), Some(FileStep::Save));
+        assert_eq!(step(custom("saveall")), None);
+        let up = |path: Option<&str>| R::UpdateFile {
+            meta: meta(1),
+            path: path.map(Into::into),
+            force: false,
+        };
+        assert_eq!(step(up(None)), Some(FileStep::Update));
+        assert_eq!(step(up(Some("main.gd"))), Some(FileStep::Update));
+        assert_eq!(step(up(Some("res://copy.gd"))), None);
+        for force in [false, true] {
+            let closes = [
+                R::Quit {
+                    meta: meta(2),
+                    force,
+                },
+                R::TabClose {
+                    meta: meta(2),
+                    force,
+                },
+                R::QuitAll {
+                    meta: meta(2),
+                    force,
+                },
+                R::CloseBuffer {
+                    meta: meta(2),
+                    force,
+                    wipeout: false,
+                    target: None,
+                },
+            ];
+            for close in closes {
+                let want = (!force).then_some(FileStep::Close);
+                assert_eq!(step(close), want, "forced closes discard in the key");
+            }
+        }
         assert_eq!(
-            step(HostRequest::WriteQuit {
+            step(R::WriteQuit {
                 meta: meta(3),
                 force: false
             }),
             Some(FileStep::SaveThenClose)
         );
         assert_eq!(
-            step(HostRequest::TabClose {
-                meta: meta(4),
-                force: false
+            step(R::WriteQuitAll { meta: meta(3) }),
+            Some(FileStep::SaveThenClose)
+        );
+        assert_eq!(step(R::WriteAll { meta: meta(4) }), Some(FileStep::SaveAll));
+    }
+
+    #[test]
+    fn requests_that_change_the_tab_are_switches() {
+        use vim_core::execution::HostRequest as R;
+        for r in [
+            R::SwitchBuffer {
+                meta: meta(1),
+                number: 2,
+            },
+            R::BufferNext {
+                meta: meta(1),
+                count: 1,
+            },
+            R::BufferPrev {
+                meta: meta(1),
+                count: 1,
+            },
+            R::BufferFirst { meta: meta(1) },
+            R::BufferLast { meta: meta(1) },
+            R::TabNext {
+                meta: meta(1),
+                count: 1,
+            },
+            R::TabPrev {
+                meta: meta(1),
+                count: 1,
+            },
+            R::TabNew {
+                meta: meta(1),
+                path: Some("res://other.gd".into()),
+            },
+            R::EditFile {
+                meta: meta(1),
+                path: "res://other.gd".into(),
+                force: false,
+            },
+        ] {
+            assert_eq!(step(r.clone()), Some(FileStep::Switch), "{r:?}");
+        }
+        let edit_own = R::EditFile {
+            meta: meta(1),
+            path: "res://main.gd".into(),
+            force: true,
+        };
+        assert_eq!(step(edit_own), None, "the same file stays in the key");
+        assert_eq!(
+            step(R::TabNew {
+                meta: meta(1),
+                path: None
             }),
             None
         );
+    }
+
+    #[test]
+    fn a_typed_path_is_normalised_before_it_is_compared() {
+        let own = Some("res://dir/main.gd");
+        for path in [
+            "%",
+            " res://dir/main.gd ",
+            "res://dir/./main.gd",
+            "res://other/../dir/main.gd",
+            "dir/main.gd",
+            "/proj/dir/main.gd",
+            "/proj//dir/main.gd",
+            "dir\\main.gd",
+        ] {
+            assert!(names_own(path, own, "/proj/"), "{path}");
+        }
+        for path in [
+            "res://main.gd",
+            "/elsewhere/dir/main.gd",
+            "user://dir/main.gd",
+        ] {
+            assert!(!names_own(path, own, "/proj/"), "{path}");
+        }
+        assert!(!names_own("res://dir/main.gd", None, "/proj/"));
     }
 
     #[test]
@@ -523,16 +712,25 @@ mod tests {
             ..StepFacts::default()
         };
         assert!(matches!(
-            refuse_at_once(FileStep::Close, modified),
-            Some(HostError::UnsavedChanges)
+            disposition(FileStep::Close, modified),
+            Disposition::Refuse(HostError::UnsavedChanges)
         ));
         let pending = StepFacts {
             pending: true,
             ..modified
         };
-        assert!(refuse_at_once(FileStep::Close, pending).is_none());
-        assert!(refuse_at_once(FileStep::Close, StepFacts::default()).is_none());
-        assert!(refuse_at_once(FileStep::Save, modified).is_none());
+        assert!(matches!(
+            disposition(FileStep::Close, pending),
+            Disposition::Defer
+        ));
+        assert!(matches!(
+            disposition(FileStep::Close, StepFacts::default()),
+            Disposition::Defer
+        ));
+        assert!(matches!(
+            disposition(FileStep::Save, modified),
+            Disposition::Defer
+        ));
     }
 
     #[test]
@@ -541,11 +739,57 @@ mod tests {
             unnamed_script: true,
             ..StepFacts::default()
         };
-        for step in [FileStep::Save, FileStep::SaveThenClose] {
-            let e = refuse_at_once(step, unnamed).unwrap();
+        let modified = StepFacts {
+            modified: true,
+            ..unnamed
+        };
+        for (step, facts) in [
+            (FileStep::Save, unnamed),
+            (FileStep::Update, modified),
+            (FileStep::SaveThenClose, modified),
+        ] {
+            let Disposition::Refuse(e) = disposition(step, facts) else {
+                panic!("{step:?}");
+            };
             assert!(e.to_string().starts_with("E32"), "{e}");
         }
-        assert!(refuse_at_once(FileStep::Close, unnamed).is_none());
+        for step in [FileStep::Close, FileStep::Update, FileStep::SaveThenClose] {
+            assert!(
+                matches!(disposition(step, unnamed), Disposition::Defer),
+                "{step:?}: a clean buffer has nothing to write"
+            );
+        }
+    }
+
+    #[test]
+    fn a_switch_waits_only_behind_other_ops() {
+        assert!(matches!(
+            disposition(FileStep::Switch, StepFacts::default()),
+            Disposition::Inline
+        ));
+        let busy = StepFacts {
+            any_pending: true,
+            ..StepFacts::default()
+        };
+        assert!(matches!(
+            disposition(FileStep::Switch, busy),
+            Disposition::Defer
+        ));
+    }
+
+    /// Behind a switch the facts describe the tab before it, so nothing is
+    /// decided at once.
+    #[test]
+    fn an_op_behind_a_switch_decides_nothing_at_once() {
+        let facts = StepFacts {
+            modified: true,
+            unnamed_script: true,
+            retarget: true,
+            ..StepFacts::default()
+        };
+        for step in [FileStep::Save, FileStep::Close, FileStep::SaveThenClose] {
+            assert!(matches!(disposition(step, facts), Disposition::Defer));
+        }
     }
 
     #[test]
@@ -1125,72 +1369,6 @@ mod tests {
         assert_eq!(editor.buffer_state, MockBufferState::Unmodified);
     }
 
-    #[test]
-    fn handle_write_quit_without_a_close_says_written_and_not_closed() {
-        let mut editor = MockEditorHost::new("content", Some("res://script.gd"));
-        editor.close_refused = true;
-        let result = handle_write_quit(test_id(), &mut editor, ForceOverride::Normal);
-        let msg = failure_msg(&result);
-        assert!(msg.starts_with("\"res://script.gd\" written."), "msg={msg}");
-        assert!(msg.contains("Cannot close this editor"), "msg={msg}");
-        assert_eq!(editor.buffer_state, MockBufferState::Saved);
-    }
-
-    #[test]
-    fn handle_write_quit_success_saves_and_closes() {
-        let mut editor = MockEditorHost::new("content", Some("res://script.gd"));
-        let result = handle_write_quit(test_id(), &mut editor, ForceOverride::Normal);
-        assert_success(&result);
-        assert!(editor.save_called);
-        assert!(matches!(editor.buffer_state, MockBufferState::Closed));
-    }
-
-    #[test]
-    fn handle_write_quit_save_failure_no_force_returns_error() {
-        let mut editor = MockEditorHost::new("content", Some("res://script.gd"));
-        editor.save_result = Some(Err(HostError::WriteFailed {
-            path: VimString::from("res://script.gd"),
-            detail: Some(VimString::from("save failed")),
-        }));
-        let result = handle_write_quit(test_id(), &mut editor, ForceOverride::Normal);
-        assert_failure(&result);
-        assert!(failure_msg(&result).contains("E514"));
-        assert!(!failure_msg(&result).contains("use :q!"));
-        assert!(
-            !matches!(editor.buffer_state, MockBufferState::Closed),
-            "tab should NOT be closed on save failure"
-        );
-    }
-
-    #[test]
-    fn handle_write_quit_save_failure_with_force_returns_error_with_hint() {
-        let mut editor = MockEditorHost::new("content", Some("res://script.gd"));
-        editor.save_result = Some(Err(HostError::WriteFailed {
-            path: VimString::from("res://script.gd"),
-            detail: Some(VimString::from("save failed")),
-        }));
-        let result = handle_write_quit(test_id(), &mut editor, ForceOverride::Force);
-        assert_failure(&result);
-        assert!(
-            failure_msg(&result).contains("use :q! to discard changes"),
-            "msg={}",
-            failure_msg(&result)
-        );
-        assert!(
-            !matches!(editor.buffer_state, MockBufferState::Closed),
-            "tab should NOT be closed on save failure"
-        );
-    }
-
-    #[test]
-    fn handle_write_quit_no_script_returns_e32() {
-        let mut editor = MockEditorHost::new("content", None);
-        let result = handle_write_quit(test_id(), &mut editor, ForceOverride::Normal);
-        assert_failure(&result);
-        assert!(failure_msg(&result).contains("E32"));
-        assert!(!matches!(editor.buffer_state, MockBufferState::Closed));
-    }
-
     // A shader (or any CodeEdit outside the script editor) while main.gd is
     // the script editor's current script: writing it would put the shader
     // text into main.gd.
@@ -1297,28 +1475,6 @@ mod tests {
             "shader_type canvas_item;\n"
         );
         std::fs::remove_file(&path).ok();
-    }
-
-    /// `:wq`, `:x`, `ZZ` and `:wqa` all reach `handle_write_quit`.
-    #[test]
-    fn handle_write_quit_outside_script_editor_refuses_and_keeps_tab() {
-        let mut editor = shader_over_main();
-        let result = handle_write_quit(test_id(), &mut editor, ForceOverride::Normal);
-        assert_refused_e382(&result, &editor);
-        assert!(!failure_msg(&result).contains("use :q!"));
-    }
-
-    /// `:q!` would throw the shader text away, so `:wq!` gives no such hint.
-    #[test]
-    fn handle_write_quit_force_outside_script_editor_refuses_without_hint() {
-        let mut editor = shader_over_main();
-        let result = handle_write_quit(test_id(), &mut editor, ForceOverride::Force);
-        assert_refused_e382(&result, &editor);
-        assert!(
-            !failure_msg(&result).contains("use :q!"),
-            "msg={}",
-            failure_msg(&result)
-        );
     }
 
     /// `:q` is not refused outside the script editor; whether main.gd has

@@ -130,6 +130,9 @@ pub(crate) struct GodotHost {
     /// Kept apart from `pending_ui_actions`, which a detach clears: every
     /// one of these must reach the queue or be cancelled.
     file_requests: Vec<crate::host::file::FileRequest>,
+    /// A tab switch ran inside this pass: later file requests act on the
+    /// tab attached when they run.
+    switched: bool,
 
     // ── Vimdebug support ───────────────────────────────────────────────
     /// Whether vimdebug needs the effects summary captured this cycle.
@@ -379,8 +382,18 @@ impl VimHost for GodotHost {
     }
 
     fn handle_request(&mut self, request: &HostRequest) -> RequestDisposition {
-        if let Some(step) = crate::host::file::file_step(request) {
-            return self.defer_file_step(request, step);
+        let step = crate::host::file::file_step(request, |path| {
+            let root = godot::classes::ProjectSettings::singleton()
+                .globalize_path("res://")
+                .to_string();
+            let own = crate::host::editor_host::own_file_path(&self.editor);
+            crate::host::file::names_own(path, own.as_deref(), &root)
+        });
+        if let Some(step) = step {
+            if let Some(disposition) = self.defer_file_step(Some(request), step) {
+                return disposition;
+            }
+            self.switched = true;
         }
         self.host_request_depth += 1;
         let result = self.handle_request_inner(request);
@@ -418,35 +431,72 @@ fn parse_panel_command(cmd: &str) -> Option<&str> {
 }
 
 impl GodotHost {
-    /// `:w`, `:q` and `:wq` run Godot's own Save and Close from the plugin's
-    /// queue; only the errors decidable now are answered now.
+    /// Queue a file request for the plugin's file-op queue, or answer the
+    /// errors decidable now. `None`: run it inside the key (a tab switch
+    /// with nothing queued). `request` is `None` for `:close`, which
+    /// vim-core answered itself.
     fn defer_file_step(
         &mut self,
-        request: &HostRequest,
+        request: Option<&HostRequest>,
         step: crate::host::file::FileStep,
-    ) -> RequestDisposition {
-        use crate::host::file::{refuse_at_once, FileRequest, FileStep, StepFacts};
+    ) -> Option<RequestDisposition> {
+        use crate::host::file::{disposition, Disposition, FileRequest, FileStep, StepFacts};
         let editor = self.editor.instance_id();
+        let retarget = self.switched
+            || self
+                .file_requests
+                .iter()
+                .any(|r| r.step == FileStep::Switch)
+            || crate::plugin::switch_ahead();
         let facts = StepFacts {
             modified: self.editor.get_version() != self.editor.get_saved_version(),
-            unnamed_script: step != FileStep::Close
-                && crate::host::editor_host::is_unnamed_script(&self.editor),
+            unnamed_script: matches!(
+                step,
+                FileStep::Save | FileStep::Update | FileStep::SaveThenClose
+            ) && crate::host::editor_host::is_unnamed_script(&self.editor),
             pending: crate::plugin::pending_for(editor)
                 || self.file_requests.iter().any(|r| r.editor == editor),
+            any_pending: crate::plugin::any_pending() || !self.file_requests.is_empty(),
+            retarget,
         };
-        if let Some(error) = refuse_at_once(step, facts) {
-            return RequestDisposition::Completed(crate::host::host_failure(
-                request.id(),
-                error.to_string(),
-            ));
+        match disposition(step, facts) {
+            Disposition::Inline => None,
+            Disposition::Refuse(error) => Some(match request {
+                Some(request) => RequestDisposition::Completed(crate::host::host_failure(
+                    request.id(),
+                    error.to_string(),
+                )),
+                None => {
+                    self.state.globals_mut().set_error(error.to_string());
+                    RequestDisposition::Deferred
+                }
+            }),
+            Disposition::Defer => {
+                log::debug!(
+                    "file request {:?} queued: {step:?}",
+                    request.map(HostRequest::id)
+                );
+                self.file_requests.push(FileRequest {
+                    request: request.map(HostRequest::id),
+                    step,
+                    editor,
+                    version: self.editor.get_version(),
+                    retarget,
+                    scope: self.security_policy.file_access_scope,
+                    switch: (step == FileStep::Switch)
+                        .then(|| request.cloned().map(Box::new))
+                        .flatten(),
+                });
+                Some(RequestDisposition::Deferred)
+            }
         }
-        log::debug!("file request {:?} queued: {step:?}", request.id());
-        self.file_requests.push(FileRequest {
-            request: request.id(),
-            step,
-            editor,
-        });
-        RequestDisposition::Deferred
+    }
+
+    /// `:close`, `<C-w>c` and `<C-w>q`: vim-core answers `CloseWindow`
+    /// itself, so the Close is queued with no request and E37 goes to the
+    /// status bar.
+    pub(crate) fn queue_close_window(&mut self) {
+        let _ = self.defer_file_step(None, crate::host::file::FileStep::Close);
     }
 
     fn handle_request_inner(&mut self, request: &HostRequest) -> HostResult {
@@ -573,6 +623,7 @@ impl GodotHost {
             brace_pair_cache: None,
             pending_ui_actions: Vec::new(),
             file_requests: Vec::new(),
+            switched: false,
             vimdebug_enabled: false,
             sync: crate::state::sync::HostSync::default(),
             view_metrics: ViewMetrics::default(),
@@ -728,6 +779,7 @@ impl GodotHost {
 
     /// The file requests answered `Deferred` since the last take.
     pub(crate) fn take_file_requests(&mut self) -> Vec<crate::host::file::FileRequest> {
+        self.switched = false;
         std::mem::take(&mut self.file_requests)
     }
 

@@ -179,6 +179,11 @@ pub(super) fn process_cycle_impl(
     // ── Post-processing: deferred actions ───────────────────────────
     for action in &result.deferred_actions {
         match action {
+            // vim-core answered `CloseWindow` itself; the Close joins the
+            // file-op queue behind any save of the same pass.
+            DeferredAction::WindowNav(WindowNavAction::Close) => {
+                session.host_mut().queue_close_window();
+            }
             DeferredAction::WindowNav(nav) => {
                 if let Some(nav_action) = convert_window_nav_action(*nav) {
                     let control: Gd<godot::classes::Control> = editor.clone().upcast();

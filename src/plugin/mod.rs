@@ -36,7 +36,7 @@ use godot::prelude::*;
 
 use crate::controller::VimController;
 use crate::safety::{install_panic_hook, panic_guard};
-pub(crate) use file_ops::pending_for;
+pub(crate) use file_ops::{any_pending, pending_for, switch_ahead};
 use file_ops::{gated, Handler, HeldCall};
 use source_cmd::LoadTarget;
 
