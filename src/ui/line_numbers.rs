@@ -536,7 +536,7 @@ fn can_remove_gutter(line_count: i32, index: i32) -> bool {
 
 /// Script, shader and text tabs get their gutter settings from
 /// CodeTextEditor; other CodeEdits keep what they had at attach.
-fn is_managed_by_code_text_editor(editor: &Gd<CodeEdit>) -> bool {
+pub(crate) fn is_managed_by_code_text_editor(editor: &Gd<CodeEdit>) -> bool {
     let mut node = editor.get_parent();
     for _ in 0..4 {
         let Some(n) = node else {
