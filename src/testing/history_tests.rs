@@ -229,7 +229,7 @@ fn issue_34_typing_after_an_accepted_completion_lands_at_godots_caret() {
 
 #[test]
 fn undo_takes_a_reported_completion_with_its_insert_session() {
-    for route in [Route::Overlay, Route::TextChanged] {
+    for route in [Route::Overlay, Route::TextChanged, Route::NextKey] {
         let mut h = pri_accepted(route);
         h.feed("x<Esc>u");
         assert_eq!(h.line(1), "\t", "{route:?}");
