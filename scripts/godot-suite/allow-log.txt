@@ -19,3 +19,7 @@
 4 macro-accept-ctrl-y ^WARNING: godot-vim: the engine found text it had not seen
 4 comp-enter-macro ^WARNING: godot-vim: the engine found text it had not seen
 4 comp-replace-macro ^WARNING: godot-vim: the engine found text it had not seen
+
+# godot-vim's once-per-project notice that panel keys are opt-in, printed
+# at startup by the case that starts from an older version's settings.
+4 upgrade-textwidth ^WARNING: GodotVim: panel keys are now off by default
