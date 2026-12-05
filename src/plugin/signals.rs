@@ -148,6 +148,7 @@ mod deferred_delivery_contract {
         ("input.rs", include_str!("input.rs"), 0),
         ("lifecycle.rs", include_str!("lifecycle.rs"), 2),
         ("mod.rs", include_str!("mod.rs"), 0),
+        ("notice.rs", include_str!("notice.rs"), 0),
         ("outcome.rs", include_str!("outcome.rs"), 0),
         (
             "processing_guard.rs",

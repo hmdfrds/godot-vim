@@ -28,7 +28,9 @@ use super::{defaults, keys};
 /// Idempotent: the untouched guard never overwrites a user customization,
 /// so this is safe to call on every `enter_tree` (e.g., after plugin reload).
 pub(crate) fn register_all(settings: &mut EditorSettings) {
+    // Both read before any `register_*` call adds keys of its own.
     let revision = stored_revision(settings);
+    let existing_user = has_godot_vim_keys(settings);
 
     // ── Top-level ────────────────────────────────────────────────────────
     register_enum(
@@ -185,7 +187,14 @@ pub(crate) fn register_all(settings: &mut EditorSettings) {
         defaults::status_bar_error_fg(),
     );
 
-    if revision < SETTINGS_REVISION {
+    // The ledger first: a revision bumped without it would lose the notice.
+    let ledger_ok = !panel_notice_due(existing_user, revision)
+        || super::notices::set(
+            PANEL_PRESET_NOTICE,
+            NOTICE_STATE,
+            &NOTICE_PENDING.to_variant(),
+        );
+    if revision < SETTINGS_REVISION && ledger_ok {
         settings.set_setting(keys::SETTINGS_REVISION, &SETTINGS_REVISION.to_variant());
     }
 
@@ -211,7 +220,37 @@ pub(crate) fn register_all(settings: &mut EditorSettings) {
 /// 1.8.0.
 ///
 /// - 1: Textwidth's default moved from 80 to 0.
-const SETTINGS_REVISION: i64 = 1;
+/// - 2: Panel keys moved behind `panelmap preset`.
+const SETTINGS_REVISION: i64 = 2;
+
+/// The revision whose upgraders are told that panel keys are now opt-in.
+const PANEL_PRESET_CHANGED_IN: i64 = 2;
+
+/// The notice ledger's section for that notice (see [`super::notices`]).
+pub(crate) const PANEL_PRESET_NOTICE: &str = "panel_preset";
+/// The ledger key that holds a notice's state.
+pub(crate) const NOTICE_STATE: &str = "state";
+/// The one state: the notice is owed to every project not yet told. There
+/// is no "done": each project records that it was shown.
+pub(crate) const NOTICE_PENDING: &str = "pending";
+
+/// Whether this registration owes the panel preset notice: only to a user
+/// who had GodotVim before, below the revision that moved the keys. A fresh
+/// install has no keys and starts with the new defaults.
+const fn panel_notice_due(existing_user: bool, revision: i64) -> bool {
+    existing_user && revision < PANEL_PRESET_CHANGED_IN
+}
+
+/// Whether the settings hold any GodotVim key or the revision key. Godot
+/// stores every hinted setting, so any earlier user has keys, while a
+/// missing revision key alone reads as 0 for a fresh install too.
+fn has_godot_vim_keys(settings: &EditorSettings) -> bool {
+    settings.has_setting(keys::SETTINGS_REVISION)
+        || settings.get_property_list().iter_shared().any(|info| {
+            info.get("name")
+                .is_some_and(|name| name.to_string().starts_with(keys::PREFIX))
+        })
+}
 
 /// The revision recorded in `EditorSettings`, or 0 when there is none.
 fn stored_revision(settings: &EditorSettings) -> i64 {
@@ -424,7 +463,20 @@ fn add_property_info(
 
 #[cfg(test)]
 mod tests {
-    use super::{is_untouched, legacy_defaults};
+    use super::{is_untouched, legacy_defaults, panel_notice_due};
+
+    #[test]
+    fn the_panel_notice_is_due_only_to_an_existing_user_below_revision_2() {
+        // Revision 1, written by 1.8.1 to 1.10.x.
+        assert!(panel_notice_due(true, 1));
+        // A 1.8.0 user: keys, but no revision key, which reads as 0.
+        assert!(panel_notice_due(true, 0));
+        // Already at revision 2: told before, or never needed it.
+        assert!(!panel_notice_due(true, 2));
+        assert!(!panel_notice_due(true, 3));
+        // A fresh install: no GodotVim key at all.
+        assert!(!panel_notice_due(false, 0));
+    }
 
     #[test]
     fn missing_key_is_untouched() {

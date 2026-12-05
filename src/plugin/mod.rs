@@ -19,6 +19,7 @@ mod discovery;
 mod floating;
 mod input;
 mod lifecycle;
+mod notice;
 mod outcome;
 mod processing_guard;
 mod signals;
@@ -233,6 +234,7 @@ impl INode for GodotVimCore {
                 self.init_fs_explorer_callables();
                 self.wired = false;
                 self.apply_enabled_state();
+                self.show_panel_preset_notice();
 
                 log::info!("GodotVim initialized");
             },
