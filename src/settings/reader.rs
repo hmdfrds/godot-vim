@@ -237,15 +237,15 @@ fn read_string(settings: &EditorSettings, key: &str, default: &str) -> String {
     read_enum_string(settings, key, default, &[])
 }
 
-/// Read a string setting that may be stored as an integer index by Godot.
+/// Read a string setting that may be stored as an integer index.
 ///
-/// **Why this exists:** Godot's `PropertyHint::ENUM` dropdowns silently store
-/// the user's selection as an `INT` ordinal, not the `STRING` label -- even
-/// when the setting was originally registered as a string via `set_setting`.
-/// On first launch the value is a string; after the user touches the dropdown
-/// it becomes an int. Both representations must round-trip correctly.
+/// **Why this exists:** godot-vim v0.8.19 registered its enum settings as
+/// `INT` with an ENUM hint (`src/bridge/settings/registration.rs` at that
+/// tag), so a user's `editor_settings-*.tres` can still hold an ordinal
+/// (issue #14 shows `line_number_mode = 1`). Godot itself stores a STRING
+/// enum as the label (`EditorPropertyTextEnum`). Both must read correctly.
 ///
-/// - **String variant**: returned directly (first-launch or hand-edited `.tres`).
+/// - **String variant**: returned directly.
 /// - **Int variant**: mapped back to the label via `options` (must match the
 ///   comma-separated list passed to `register_enum`). Out-of-range indices
 ///   fall through to the default.
@@ -263,9 +263,8 @@ fn read_enum_string(
     }
     let variant = fetch(settings, key);
 
-    // Godot's ENUM dropdowns silently convert STRING values to INT ordinals
-    // after the user touches the dropdown. We must check the variant's actual
-    // type first — `try_to::<GString>()` would succeed on an INT via Godot's
+    // An ordinal from v0.8.19's INT registration (issue #14). Check the type
+    // first: `try_to::<GString>()` would succeed on an INT via Godot's
     // implicit conversion, returning "5" instead of "Trace".
     if variant.get_type() == godot::builtin::VariantType::INT && !options.is_empty() {
         if let Ok(idx) = variant.try_to::<i64>() {
