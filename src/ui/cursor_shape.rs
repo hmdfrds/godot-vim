@@ -78,6 +78,12 @@ pub(crate) fn compute_cursor_geometry(
     } else {
         (editor.get_caret_line(), editor.get_caret_column())
     };
+    // chars().len() gives a UTF-32 character count, matching
+    // get_caret_column()'s semantics (not byte or grapheme count).
+    let line_len = editor.get_line(line).chars().len();
+    // A Visual head kept from before Godot replaced the text (a reload)
+    // may lie past the line's end, where Godot logs an error.
+    let col = col.min(codec::usize_to_i32(line_len));
 
     let rect = editor.get_rect_at_line_column(line, col);
     if is_invalid_rect(rect) {
@@ -113,10 +119,6 @@ pub(crate) fn compute_cursor_geometry(
             line_height
         }
     };
-
-    // chars().len() gives a UTF-32 character count, matching
-    // get_caret_column()'s semantics (not byte or grapheme count).
-    let line_len = editor.get_line(line).chars().len();
 
     let mut ctx = ShapingContext {
         shaped_cache,
