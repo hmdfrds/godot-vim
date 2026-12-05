@@ -285,13 +285,13 @@ impl SyncPort for MockTextEdit {
     }
 
     /// `TextEdit::select` leaves the selection mode alone, so a selection a
-    /// test makes reads as Godot's programmatic one.
+    /// test makes reads as Godot's programmatic one unless the test sets it.
     fn selection(&self) -> Option<GodotSelection> {
         let (line, col, origin) = self.carets_with_selection().into_iter().next()?;
         origin.map(|origin| GodotSelection {
             origin,
             caret: (line, col),
-            mode: SelectionMode::None,
+            mode: self.selection_mode,
         })
     }
 
@@ -652,6 +652,29 @@ impl Harness {
         self.caret_step(Route::Release);
     }
 
+    /// A click on a line number (`code_edit.cpp@4.7:3350-3357`): the press
+    /// selects the line in LINE mode, its `caret_changed` runs before the
+    /// release, and the release reads the mode only while a selection is
+    /// left, as `GodotVimCore::handle_pointer` does.
+    pub(crate) fn number_click(&mut self, line: i32) {
+        self.pointer(PointerEvent::Press, SelectionMode::None);
+        let before = (self.caret(), self.editor().has_selection());
+        let editor = &mut self.session.host_mut().editor;
+        TextEditorPort::remove_secondary_carets(editor);
+        editor.selection_mode = SelectionMode::Line;
+        let end = if line == editor.get_line_count() - 1 {
+            (line, i32::MAX)
+        } else {
+            (line + 1, 0)
+        };
+        SyncPort::select(editor, (line, 0), end);
+        if (self.caret(), self.editor().has_selection()) != before {
+            self.caret_step(Route::Caret);
+        }
+        let mode = SyncPort::selection(self.editor()).map_or(SelectionMode::None, |s| s.mode);
+        self.release(mode);
+    }
+
     /// Godot's own selection (Find bar, Select All), then `caret_changed`.
     pub(crate) fn godot_select(&mut self, origin: (i32, i32), caret: (i32, i32)) {
         SyncPort::select(&mut self.session.host_mut().editor, origin, caret);
@@ -671,6 +694,12 @@ impl Harness {
         let name = vim_core::primitives::RegisterName::new(name)?;
         let content = self.session.engine().state().registers().get(name)?;
         Some(content.text().to_owned())
+    }
+
+    pub(crate) fn register_motion(&self, name: char) -> Option<vim_core::primitives::MotionType> {
+        let name = vim_core::primitives::RegisterName::new(name)?;
+        let content = self.session.engine().state().registers().get(name)?;
+        Some(content.motion_type())
     }
 
     pub(crate) fn pending_requests(&self) -> usize {

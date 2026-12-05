@@ -186,7 +186,13 @@ pub(crate) fn close_lost_gesture<H: SyncHost>(entry: &mut Entry<'_, H>) {
 }
 
 /// A pointer gesture is open: its selection is Visual's.
-fn gesture_step<H: SyncHost>(entry: &mut Entry<'_, H>, gesture: PointerGesture) -> bool {
+fn gesture_step<H: SyncHost>(entry: &mut Entry<'_, H>, mut gesture: PointerGesture) -> bool {
+    // A line-number click selects in LINE mode at the press, before any
+    // motion or release records it (`code_edit.cpp@4.7:3350-3357`), and on
+    // an empty line Visual's drawing leaves no selection for the release.
+    if let Some(live) = entry.host().port().selection() {
+        gesture.record(live.mode);
+    }
     let mut changed = false;
     if entry.engine().mode().is_visual_or_select() && !gesture.entered_visual {
         // The press could not click out (a host request was pending).
@@ -246,6 +252,7 @@ fn gesture_step<H: SyncHost>(entry: &mut Entry<'_, H>, gesture: PointerGesture) 
     let drawn = entry.host().port().selection().map(|s| (s.origin, s.caret));
     let open = &mut entry.host_mut().host_sync().gesture;
     if open.is_open() {
+        open.mode = gesture.mode;
         open.entered_visual |= entered;
         open.seen = seen;
         open.drawn = drawn;

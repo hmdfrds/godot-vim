@@ -361,6 +361,37 @@ fn the_release_sets_the_shape_a_triple_click_ends_with() {
     assert_eq!(h.text(), "func f():\n\tvar beta = alpha + 2\n\tpass");
 }
 
+/// Vim `ops.c` `op_delete` yanks a Visual line selection linewise.
+#[test]
+fn a_line_number_click_is_v_line_on_every_kind_of_line() {
+    use vim_core::primitives::MotionType;
+    let text = "func f():\n\n\tvar a = 1\n\n\tpass";
+    let rows = [
+        // An empty line: Visual's drawing of it leaves Godot no selection.
+        (1, "func f():\n\tvar a = 1\n\n\tpass", "\n"),
+        (3, "func f():\n\n\tvar a = 1\n\tpass", "\n"),
+        (2, "func f():\n\n\n\tpass", "\tvar a = 1\n"),
+        (4, "func f():\n\n\tvar a = 1\n", "\tpass\n"),
+    ];
+    for (line, after, yanked) in rows {
+        let mut keys = Harness::new(text);
+        keys.place_caret(line, 0);
+        keys.feed("Vd");
+        let mut h = Harness::new(text);
+        h.number_click(line);
+        assert_eq!(h.mode(), Mode::Visual(VisualType::Line), "line {line}");
+        h.feed("d");
+        assert_eq!(h.text(), keys.text(), "line {line}: as `Vd`");
+        assert_eq!(h.text(), after, "line {line}");
+        assert_eq!(h.register('"').as_deref(), Some(yanked), "line {line}");
+        assert_eq!(
+            h.register_motion('"'),
+            Some(MotionType::LineWise),
+            "line {line}"
+        );
+    }
+}
+
 #[test]
 fn a_key_closes_a_gesture_whose_caret_step_has_not_run() {
     let mut h = Harness::new(TEXT);
