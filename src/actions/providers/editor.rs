@@ -23,15 +23,13 @@ use crate::actions::surface::{Anchor, Seal, SurfaceSpec};
 
 use super::Provider;
 
-/// The modes in which panel navigation wins over the engine.
+/// The mode in which panel navigation wins over the engine.
 ///
-/// Verbatim from `src/plugin/input.rs`. `Select` is deliberately
-/// **excluded**: it is insert-like, so Ctrl+H/J/K/L must reach the engine.
+/// Normal only: in Visual and Operator-pending Ctrl+H/J/K/L reach the
+/// engine, so `vj<C-j>` extends and `d<C-j>` deletes two lines even with the
+/// preset on. `Select` is insert-like and goes to the engine as well.
 const fn is_nav_mode(mode: Mode) -> bool {
-    matches!(
-        mode,
-        Mode::Normal | Mode::Visual(_) | Mode::OperatorPending(_)
-    )
+    matches!(mode, Mode::Normal)
 }
 
 pub(crate) static EDITOR_NAV: SurfaceSpec = SurfaceSpec {
@@ -134,20 +132,37 @@ mod tests {
     }
 
     #[test]
-    fn navigation_modes_anchor_at_editor_nav() {
+    fn only_normal_mode_anchors_at_editor_nav() {
+        assert_eq!(
+            (EDITOR_NAV.probe)(&editor(Some(Mode::Normal))),
+            Some(Anchor::Node(0))
+        );
+        assert_eq!((EDITOR_INSERT.probe)(&editor(Some(Mode::Normal))), None);
+        let nav: Vec<Mode> = every_mode()
+            .into_iter()
+            .filter(|m| (EDITOR_NAV.probe)(&editor(Some(*m))).is_some())
+            .collect();
+        assert_eq!(nav, vec![Mode::Normal]);
+    }
+
+    #[test]
+    fn visual_and_operator_pending_anchor_at_the_barrier() {
+        // With the preset on, `d<C-j>` must delete two lines rather than
+        // move focus, so these keys reach the engine.
         for mode in [
-            Mode::Normal,
             Mode::Visual(VisualType::Char),
             Mode::Visual(VisualType::Line),
             Mode::Visual(VisualType::Block),
             Mode::OperatorPending(Operator::Delete),
+            Mode::OperatorPending(Operator::Change),
+            Mode::OperatorPending(Operator::Yank),
         ] {
             assert_eq!(
-                (EDITOR_NAV.probe)(&editor(Some(mode))),
+                (EDITOR_INSERT.probe)(&editor(Some(mode))),
                 Some(Anchor::Node(0)),
                 "{mode:?}"
             );
-            assert_eq!((EDITOR_INSERT.probe)(&editor(Some(mode))), None, "{mode:?}");
+            assert_eq!((EDITOR_NAV.probe)(&editor(Some(mode))), None, "{mode:?}");
         }
     }
 

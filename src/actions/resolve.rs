@@ -1558,17 +1558,33 @@ mod tests {
         }
 
         #[test]
-        fn nav_modes_do_intercept_the_panel_chords() {
+        fn normal_mode_intercepts_the_panel_chords() {
+            assert_eq!(
+                action_of(&resolve_chain(
+                    &editor(Some(Mode::Normal)),
+                    &[ctrl('h')],
+                    NEVER
+                )),
+                Some("godotvim.focus.left")
+            );
+        }
+
+        #[test]
+        fn visual_and_operator_pending_leave_the_panel_chords_to_vim() {
+            // With the preset on, `vj<C-j>` extends and `d<C-j>` deletes.
             for mode in [
-                Mode::Normal,
                 Mode::Visual(VisualType::Char),
+                Mode::Visual(VisualType::Line),
+                Mode::Visual(VisualType::Block),
                 Mode::OperatorPending(Operator::Delete),
             ] {
-                assert_eq!(
-                    action_of(&resolve_chain(&editor(Some(mode)), &[ctrl('h')], NEVER)),
-                    Some("godotvim.focus.left"),
-                    "{mode:?} must navigate"
-                );
+                for key in [ctrl('h'), ctrl('j'), ctrl('k'), ctrl('l')] {
+                    assert_eq!(
+                        stop_of(&resolve_chain(&editor(Some(mode)), &[key], NEVER)),
+                        Some(Stop::Barrier),
+                        "{mode:?} must not intercept {key}"
+                    );
+                }
             }
         }
 

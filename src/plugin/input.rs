@@ -470,7 +470,7 @@ impl GodotVimCore {
                 .as_ref()
                 .filter(|e| e.is_instance_valid())
                 .map(Gd::instance_id),
-            self.controller.as_ref().map(VimController::mode),
+            self.controller.as_ref().map(VimController::key_mode),
             self.fs_explorer.prompt_instance(),
             self.bindings.generation,
         );
