@@ -900,6 +900,41 @@ impl Harness {
         self.session.host_mut().editor.tag_saved_version();
     }
 
+    /// godot-vim tags the buffer saved itself (`:q!` in a text tab), as
+    /// `GodotHost::handle_request` notes it.
+    pub(crate) fn self_tag(&mut self) {
+        self.session.host_mut().editor.tag_saved_version();
+        sync::note_self_tag(self.session.host_mut());
+    }
+
+    /// `:e!` from the file-op queue: `file::reload` puts `disk` in with
+    /// `set_text` (one undoable operation, caret to (0, 0)) and tags it,
+    /// then `VimController::pull_reload`.
+    pub(crate) fn reload(&mut self, disk: &str) -> Pulled {
+        let editor = &mut self.session.host_mut().editor;
+        let last = editor.get_line_count() - 1;
+        let end = editor.get_line(last).chars().count() as i32;
+        editor.begin_complex_operation();
+        editor.remove_text(0, 0, last, end);
+        editor.insert_text(disk, 0, 0);
+        editor.end_complex_operation();
+        editor.set_caret_line(0);
+        editor.set_caret_column(0);
+        editor.tag_saved_version();
+        let pulled = sync::pull_reload(&mut self.session);
+        self.finish_undo_entry();
+        pulled
+    }
+
+    /// `:earlier {count}f` would walk this many undo steps back to a save.
+    pub(crate) fn steps_to_save(&self, count: usize) -> Option<u32> {
+        self.session
+            .engine()
+            .undo_tree()
+            .earlier_by_saves(count)
+            .map(|(steps, _)| steps)
+    }
+
     /// Ctrl+Z or Edit > Undo: Godot's own `undo()`, then `text_changed`.
     pub(crate) fn godot_undo(&mut self) {
         self.godot_edit_notified(MockTextEdit::undo);

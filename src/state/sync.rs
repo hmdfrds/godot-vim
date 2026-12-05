@@ -27,9 +27,12 @@ pub(crate) struct SyncRecord {
     pub(crate) saved_version: Option<u32>,
     /// Set by the deferred `text_set` handler: the version when it ran.
     pub(crate) text_set_poke: Option<u32>,
-    /// Set when godot-vim tagged the buffer saved itself, so the save-point
-    /// step can tell that save from Godot's.
+    /// Set when godot-vim tagged the buffer saved itself (`:q!`, `:e!`), so
+    /// the next pull does not count it as a save. Consumed by every pull.
     pub(crate) self_tag_poke: bool,
+    /// A save seen while an undo group was open: the version it saved, to
+    /// mark once the group is sealed if nothing was typed since.
+    pub(crate) save_unmarked: Option<u32>,
     pub(crate) host_note: Option<HostNote>,
 }
 
