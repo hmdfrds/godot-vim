@@ -860,7 +860,8 @@ impl GodotVimCore {
 
     /// Run the UI actions the last engine pass deferred, then draw what they
     /// changed: the pass's own UI update ran before them.
-    fn run_pending_ui_actions(&mut self) {
+    pub(super) fn run_pending_ui_actions(&mut self) {
+        self.enqueue_file_requests();
         let Some(controller) = &mut self.controller else {
             return;
         };

@@ -101,6 +101,8 @@ pub(crate) enum Reason {
     Signal,
     /// The buffer was reloaded on purpose (`:e!`).
     Reload,
+    /// A deferred host request is answered.
+    Request,
 }
 
 /// Who made an edit `pull` found.
@@ -237,6 +239,36 @@ pub(crate) fn begin_entry<H: SyncHost>(
     }
     entry.host_mut().snapshot_pass_start();
     entry
+}
+
+/// Answer a deferred host request only while the engine still waits for
+/// it, so no id is answered twice ("unexpected host result id"). The one
+/// way godot-vim completes a request: `complete_request_checked` exists
+/// only on vim-core's own `SessionHost`.
+pub(crate) fn complete_once<H: SyncHost>(
+    entry: &mut Entry<'_, H>,
+    result: &vim_core::execution::HostResult,
+) -> bool {
+    if !entry.engine().has_pending_host_request(result.id()) {
+        log::debug!("complete_once: {:?} is no longer pending", result.id());
+        return false;
+    }
+    let _ = entry.complete_request(result);
+    true
+}
+
+/// The message of a successful completion. `VimSession::complete_request`
+/// drops it (`Response::message` reaches no effect), so the host shows it.
+pub(crate) fn success_message(
+    result: &vim_core::execution::HostResult,
+) -> Option<&vim_core::VimString> {
+    match result {
+        vim_core::execution::HostResult::Success {
+            message: Some(message),
+            ..
+        } => Some(message),
+        _ => None,
+    }
 }
 
 /// The engine takes Godot's indent, silently: Godot moved it, or a config

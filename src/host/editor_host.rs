@@ -79,17 +79,200 @@ pub(crate) fn attached_script_path(
         .map(|script| script.get_path().to_string())
 }
 
+/// An item of the File menu of Godot's script and shader editors.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum FileOp {
+    Save,
+    Close,
+}
+
+impl FileOp {
+    /// The editor shortcut path, for `EditorSettings.get_shortcut` (4.6+).
+    pub(crate) const fn path(self) -> &'static str {
+        match self {
+            Self::Save => "script_editor/save",
+            Self::Close => crate::bridge::godot_calls::SHORTCUT_CLOSE_FILE,
+        }
+    }
+
+    /// Shortcut names for 4.5, where `get_shortcut` is unbound: the script
+    /// editor's and the 4.5 Shader Editor's own (`shader_editor_plugin.cpp`
+    /// "Save File", "Close File"). A Shortcut keeps its English name in
+    /// every editor language.
+    pub(crate) const fn names(self) -> &'static [&'static str] {
+        match self {
+            Self::Save => &["Save", "Save File"],
+            Self::Close => &["Close", "Close File"],
+        }
+    }
+
+    /// The word messages use: "Godot's Save did not run".
+    pub(crate) const fn label(self) -> &'static str {
+        match self {
+            Self::Save => "Save",
+            Self::Close => "Close",
+        }
+    }
+}
+
+/// What a node is, as far as finding the current editor goes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum NodeKind {
+    ScriptEditor,
+    TabContainer,
+    Other,
+}
+
+/// The part of Godot's node tree around one CodeEdit that the File-menu
+/// lookup reads, so the lookup runs on fake trees under `cargo test`.
+pub(crate) trait NodeTree {
+    type Node: Copy + Eq + std::fmt::Debug;
+    type Shortcut: Clone + PartialEq;
+
+    /// The CodeEdit the lookup is for.
+    fn editor(&self) -> Self::Node;
+    /// The focus owner of the editor's viewport.
+    fn focus_owner(&self) -> Option<Self::Node>;
+    fn parent(&self, node: Self::Node) -> Option<Self::Node>;
+    fn kind(&self, node: Self::Node) -> NodeKind;
+    fn is_visible_in_tree(&self, node: Self::Node) -> bool;
+    /// Every `MenuButton` whose viewport is the editor's.
+    fn menu_buttons(&self) -> Vec<Self::Node>;
+    fn is_disabled(&self, menu: Self::Node) -> bool;
+    fn shortcut_context(&self, menu: Self::Node) -> Option<Self::Node>;
+    /// The popup's items in order: whether each is disabled, and its Shortcut.
+    fn menu_items(&self, menu: Self::Node) -> Vec<(bool, Option<Self::Shortcut>)>;
+    fn shortcut_name(&self, shortcut: &Self::Shortcut) -> String;
+    /// `EditorSettings.get_shortcut(path)`; `None` on 4.5, where it is unbound.
+    fn editor_shortcut(&self, path: &str) -> Option<Self::Shortcut>;
+    /// `ScriptEditor.get_current_editor().get_base_editor()`.
+    fn current_base_editor(&self, script_editor: Self::Node) -> Option<Self::Node>;
+    /// `TabContainer.get_current_tab_control()`.
+    fn current_tab(&self, tabs: Self::Node) -> Option<Self::Node>;
+
+    /// `node` itself or one of its ancestors is `ancestor`.
+    fn holds(&self, ancestor: Self::Node, node: Self::Node) -> bool {
+        let mut at = Some(node);
+        while let Some(n) = at {
+            if n == ancestor {
+                return true;
+            }
+            at = self.parent(n);
+        }
+        false
+    }
+}
+
+/// The File-menu item [`find_file_action`] found.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct FileAction<N, S> {
+    pub(crate) menu: N,
+    pub(crate) shortcut: S,
+}
+
+/// The `op` item of the File menu that Godot hands a shortcut to from the
+/// tree's editor.
+///
+/// Godot gives a shortcut to a visible menu only when the focus owner is
+/// inside the menu's shortcut context, and that menu's item acts on its
+/// current tab: the editor's, when the context holds the editor too. These
+/// filters are the only routing gate: a hidden editor (another tab current)
+/// finds nothing.
+pub(crate) fn find_file_action<T: NodeTree>(
+    tree: &T,
+    op: FileOp,
+) -> Option<FileAction<T::Node, T::Shortcut>> {
+    let editor = tree.editor();
+    let focus = tree.focus_owner()?;
+    if !tree.is_visible_in_tree(editor) {
+        return None;
+    }
+    // The very Shortcut object on 4.6+, a name match on 4.5.
+    let wanted = tree.editor_shortcut(op.path());
+    tree.menu_buttons()
+        .into_iter()
+        .filter(|&menu| {
+            tree.is_visible_in_tree(menu)
+                && !tree.is_disabled(menu)
+                && tree
+                    .shortcut_context(menu)
+                    .is_some_and(|ctx| tree.holds(ctx, editor) && tree.holds(ctx, focus))
+        })
+        .find_map(|menu| {
+            let shortcut = tree
+                .menu_items(menu)
+                .into_iter()
+                .filter(|(disabled, _)| !disabled)
+                .filter_map(|(_, shortcut)| shortcut)
+                .find(|shortcut| match &wanted {
+                    Some(wanted) => shortcut == wanted,
+                    None => op.names().contains(&tree.shortcut_name(shortcut).as_str()),
+                })?;
+            Some(FileAction { menu, shortcut })
+        })
+}
+
+/// Whether the tree's editor is its owner's current editor, the one Godot's
+/// Save and Close act on. With a ScriptEditor ancestor, that editor's
+/// current tab; without one (every 4.8 shader tab), every TabContainer on
+/// the way up shows the editor's branch.
+pub(crate) fn is_owner_current<T: NodeTree>(tree: &T) -> bool {
+    let editor = tree.editor();
+    let mut child = editor;
+    let mut tabs_show = true;
+    while let Some(parent) = tree.parent(child) {
+        match tree.kind(parent) {
+            NodeKind::ScriptEditor => return tree.current_base_editor(parent) == Some(editor),
+            NodeKind::TabContainer => tabs_show &= tree.current_tab(parent) == Some(child),
+            NodeKind::Other => {}
+        }
+        child = parent;
+    }
+    tabs_show
+}
+
+/// How the found File-menu Shortcut reaches Godot.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Trigger {
+    /// `PopupMenu.activate_item_by_event` on the found menu's popup; its
+    /// return value says whether an item ran.
+    Menu,
+    /// `Viewport.push_input` into the editor's viewport. Only for a reported
+    /// failure of the menu call: nothing reports whether it ran.
+    Push,
+}
+
+thread_local! {
+    static TRIGGER: std::cell::Cell<Trigger> = const { std::cell::Cell::new(Trigger::Menu) };
+}
+
+pub(crate) fn trigger() -> Trigger {
+    TRIGGER.with(std::cell::Cell::get)
+}
+
+/// `:vimdebug filetrigger menu|push`: the message, `None` for another word.
+pub(crate) fn set_trigger_from(arg: &str) -> Option<&'static str> {
+    let (trigger, msg) = match arg.trim() {
+        "menu" => (Trigger::Menu, ":vimdebug filetrigger menu"),
+        "push" => (Trigger::Push, ":vimdebug filetrigger push"),
+        _ => return None,
+    };
+    TRIGGER.with(|t| t.set(trigger));
+    Some(msg)
+}
+
 mod godot_impl {
     use godot::classes::file_access::ModeFlags;
     use godot::classes::{
-        CodeEdit, EditorInterface, FileAccess, InputEventShortcut, MenuButton, ResourceLoader,
-        ResourceSaver, Script, ScriptEditorBase, Shortcut, Viewport,
+        CodeEdit, EditorInterface, EditorSettings, FileAccess, InputEventShortcut, MenuButton,
+        PopupMenu, ResourceLoader, ResourceSaver, Script, ScriptEditor, ScriptEditorBase, Shortcut,
+        TabContainer, Viewport,
     };
     use godot::prelude::*;
     use vim_core::VimString;
 
-    use super::EditorHost;
-    use crate::bridge::godot_calls::{self, SHORTCUT_CLOSE_FILE};
+    use super::{find_file_action, EditorHost, FileOp, NodeKind, NodeTree};
+    use crate::bridge::godot_calls;
     use crate::host::error::HostError;
 
     /// Production `EditorHost` wrapping a live `Gd<CodeEdit>`.
@@ -122,71 +305,196 @@ mod godot_impl {
         current_script().ok_or(HostError::NoFileName)
     }
 
-    /// Names of Godot's Close shortcuts, for 4.5, where
-    /// `EditorSettings.get_shortcut` is unbound: `script_editor/close_file`
-    /// and the 4.5 Shader Editor's `shader_editor/close_file`. A Shortcut
-    /// keeps its English name in every editor language.
-    const CLOSE_SHORTCUT_NAMES: [&str; 2] = ["Close", "Close File"];
-
-    /// The Close shortcut of the File menu that Godot hands a shortcut to
-    /// from `editor`, with the viewport to push it into.
-    ///
-    /// Godot gives a shortcut to a visible menu only when the focus owner is
-    /// inside the menu's shortcut context, and that menu's Close closes its
-    /// current tab: `editor`'s, when the context holds `editor` too.
-    fn close_route(editor: &Gd<CodeEdit>) -> Option<(Gd<Viewport>, Gd<Shortcut>)> {
-        let viewport = editor.get_viewport()?;
-        let focus = viewport.gui_get_focus_owner()?;
-        if !editor.is_visible_in_tree() {
-            return None;
-        }
-        // The very Shortcut object on 4.6+, a name match on 4.5.
-        let wanted = EditorInterface::singleton()
-            .get_editor_settings()
-            .and_then(|mut settings| {
-                godot_calls::get_shortcut_quiet(&mut settings, SHORTCUT_CLOSE_FILE)
-            });
-        let menus = viewport
-            .find_children_ex("*")
-            .type_("MenuButton")
-            .recursive(true)
-            .owned(false)
-            .done();
-        let shortcut = menus
-            .iter_shared()
-            .filter_map(|node| node.try_cast::<MenuButton>().ok())
-            .filter(|menu| {
-                menu.get_viewport().as_ref() == Some(&viewport)
-                    && menu.is_visible_in_tree()
-                    && !menu.is_disabled()
-                    && menu
-                        .get_shortcut_context()
-                        .is_some_and(|ctx| holds(&ctx, editor) && holds(&ctx, &focus))
-            })
-            .find_map(|menu| {
-                let popup = menu.get_popup()?;
-                (0..popup.get_item_count())
-                    .filter(|&i| !popup.is_item_disabled(i))
-                    .filter_map(|i| popup.get_item_shortcut(i))
-                    .find(|shortcut| match &wanted {
-                        Some(wanted) => shortcut == wanted,
-                        None => {
-                            CLOSE_SHORTCUT_NAMES.contains(&shortcut.get_name().to_string().as_str())
-                        }
-                    })
-            })?;
-        Some((viewport, shortcut))
+    /// The live tree around one CodeEdit, for [`find_file_action`].
+    pub(crate) struct GodotTree {
+        editor: Gd<CodeEdit>,
+        viewport: Gd<Viewport>,
+        menus: Vec<Gd<MenuButton>>,
+        settings: Option<Gd<EditorSettings>>,
     }
 
-    fn holds<T: Inherits<Node>>(ctx: &Gd<Node>, node: &Gd<T>) -> bool {
-        ctx.instance_id() == node.instance_id() || ctx.is_ancestor_of(node)
+    impl GodotTree {
+        pub(crate) fn new(editor: &Gd<CodeEdit>) -> Option<Self> {
+            let viewport = editor.get_viewport()?;
+            let menus = viewport
+                .find_children_ex("*")
+                .type_("MenuButton")
+                .recursive(true)
+                .owned(false)
+                .done()
+                .iter_shared()
+                .filter_map(|node| node.try_cast::<MenuButton>().ok())
+                .filter(|menu| menu.get_viewport().as_ref() == Some(&viewport))
+                .collect();
+            Some(Self {
+                editor: editor.clone(),
+                viewport,
+                menus,
+                settings: EditorInterface::singleton().get_editor_settings(),
+            })
+        }
+
+        fn node(id: InstanceId) -> Option<Gd<Node>> {
+            Gd::try_from_instance_id(id).ok()
+        }
+
+        fn menu(&self, id: InstanceId) -> Option<&Gd<MenuButton>> {
+            self.menus.iter().find(|m| m.instance_id() == id)
+        }
+
+        pub(crate) fn viewport(&self) -> Gd<Viewport> {
+            self.viewport.clone()
+        }
+
+        pub(crate) fn popup(&self, menu: InstanceId) -> Option<Gd<PopupMenu>> {
+            self.menu(menu)?.get_popup()
+        }
+    }
+
+    impl NodeTree for GodotTree {
+        type Node = InstanceId;
+        type Shortcut = Gd<Shortcut>;
+
+        fn editor(&self) -> InstanceId {
+            self.editor.instance_id()
+        }
+
+        fn focus_owner(&self) -> Option<InstanceId> {
+            self.viewport.gui_get_focus_owner().map(|f| f.instance_id())
+        }
+
+        fn parent(&self, node: InstanceId) -> Option<InstanceId> {
+            Self::node(node)?.get_parent().map(|p| p.instance_id())
+        }
+
+        fn kind(&self, node: InstanceId) -> NodeKind {
+            match Self::node(node) {
+                Some(n) if n.is_class("ScriptEditor") => NodeKind::ScriptEditor,
+                Some(n) if n.is_class("TabContainer") => NodeKind::TabContainer,
+                _ => NodeKind::Other,
+            }
+        }
+
+        fn is_visible_in_tree(&self, node: InstanceId) -> bool {
+            Self::node(node)
+                .and_then(|n| n.try_cast::<godot::classes::CanvasItem>().ok())
+                .is_some_and(|n| n.is_visible_in_tree())
+        }
+
+        fn menu_buttons(&self) -> Vec<InstanceId> {
+            self.menus.iter().map(|m| m.instance_id()).collect()
+        }
+
+        fn is_disabled(&self, menu: InstanceId) -> bool {
+            self.menu(menu).is_none_or(|m| m.is_disabled())
+        }
+
+        fn shortcut_context(&self, menu: InstanceId) -> Option<InstanceId> {
+            self.menu(menu)?
+                .get_shortcut_context()
+                .map(|ctx| ctx.instance_id())
+        }
+
+        fn menu_items(&self, menu: InstanceId) -> Vec<(bool, Option<Gd<Shortcut>>)> {
+            let Some(popup) = self.popup(menu) else {
+                return Vec::new();
+            };
+            (0..popup.get_item_count())
+                .map(|i| (popup.is_item_disabled(i), popup.get_item_shortcut(i)))
+                .collect()
+        }
+
+        fn shortcut_name(&self, shortcut: &Gd<Shortcut>) -> String {
+            shortcut.get_name().to_string()
+        }
+
+        fn editor_shortcut(&self, path: &str) -> Option<Gd<Shortcut>> {
+            let mut settings = self.settings.clone()?;
+            godot_calls::get_shortcut_quiet(&mut settings, path)
+        }
+
+        fn current_base_editor(&self, script_editor: InstanceId) -> Option<InstanceId> {
+            Self::node(script_editor)?
+                .try_cast::<ScriptEditor>()
+                .ok()?
+                .get_current_editor()?
+                .get_base_editor()
+                .map(|e| e.instance_id())
+        }
+
+        fn current_tab(&self, tabs: InstanceId) -> Option<InstanceId> {
+            Self::node(tabs)?
+                .try_cast::<TabContainer>()
+                .ok()?
+                .get_current_tab_control()
+                .map(|c| c.instance_id())
+        }
+    }
+
+    /// The `op` item of the File menu for `editor`'s tab: the popup to
+    /// activate it on, the Shortcut, and the viewport for the fallback push.
+    pub(crate) fn file_action(
+        editor: &Gd<CodeEdit>,
+        op: FileOp,
+    ) -> Option<(Gd<PopupMenu>, Gd<Shortcut>, Gd<Viewport>)> {
+        let tree = GodotTree::new(editor)?;
+        let found = find_file_action(&tree, op)?;
+        Some((tree.popup(found.menu)?, found.shortcut, tree.viewport()))
+    }
+
+    /// Whether `editor` is the script editor's current tab and its script
+    /// has no file yet: Godot's Save would open a Save As dialog.
+    pub(crate) fn is_unnamed_script(editor: &Gd<CodeEdit>) -> bool {
+        let owner = current_script_editor_base().and_then(|base| base.get_base_editor());
+        super::is_attached_owner(owner.map(|o| o.instance_id()), editor.instance_id())
+            && EditorInterface::singleton()
+                .get_script_editor()
+                .and_then(|se| se.get_current_script())
+                .is_some_and(|script| script.get_path().is_empty())
+    }
+
+    /// The file of the script editor tab `editor` is in, from the script
+    /// list's selected item: its tooltip is the path of a saved file
+    /// (`script_editor_plugin.cpp` `_update_script_names`).
+    pub(crate) fn script_list_path(editor: &Gd<CodeEdit>) -> Option<String> {
+        let mut at = editor.get_parent();
+        let script_editor = loop {
+            let node = at?;
+            if node.clone().try_cast::<ScriptEditor>().is_ok() {
+                break node;
+            }
+            at = node.get_parent();
+        };
+        script_editor
+            .find_children_ex("*")
+            .type_("ItemList")
+            .recursive(true)
+            .owned(false)
+            .done()
+            .iter_shared()
+            .filter_map(|node| node.try_cast::<godot::classes::ItemList>().ok())
+            .find_map(|list| {
+                let selected = list.get_selected_items();
+                let tooltip = list
+                    .get_item_tooltip(*selected.as_slice().first()?)
+                    .to_string();
+                ["res://", "user://", "/"]
+                    .iter()
+                    .any(|p| tooltip.starts_with(p))
+                    .then_some(tooltip)
+            })
+    }
+
+    /// [`super::is_owner_current`] on the live tree.
+    pub(crate) fn owner_current(editor: &Gd<CodeEdit>) -> bool {
+        GodotTree::new(editor).is_some_and(|tree| super::is_owner_current(&tree))
     }
 
     /// Pushes the File menu's Close for `editor`'s tab at the end of the
     /// frame: Close frees `editor` at once, and the push runs this plugin's
     /// own `_input`, so neither may happen inside the key that asked for it.
     fn close_editor_tab(editor: &Gd<CodeEdit>) -> Result<(), HostError> {
-        let Some((mut viewport, shortcut)) = close_route(editor) else {
+        let Some((_, shortcut, mut viewport)) = file_action(editor, FileOp::Close) else {
             log::debug!("file::close refused: no File menu closes this editor");
             return Err(HostError::NotClosed);
         };
@@ -258,7 +566,9 @@ mod godot_impl {
         }
 
         fn can_close(&self) -> Result<(), HostError> {
-            close_route(self.0).map(|_| ()).ok_or(HostError::NotClosed)
+            file_action(self.0, FileOp::Close)
+                .map(|_| ())
+                .ok_or(HostError::NotClosed)
         }
 
         fn notify_name_changed(&self) {
@@ -347,7 +657,9 @@ mod godot_impl {
     }
 }
 
-pub(crate) use godot_impl::GodotEditorHost;
+pub(crate) use godot_impl::{
+    file_action, is_unnamed_script, owner_current, script_list_path, GodotEditorHost,
+};
 
 #[cfg(test)]
 pub(super) mod mock {
@@ -545,8 +857,369 @@ pub(super) mod mock {
 
 #[cfg(test)]
 mod tests {
-    use super::is_attached_owner;
+    use super::{
+        find_file_action, is_attached_owner, is_owner_current, set_trigger_from, trigger, FileOp,
+        NodeKind, NodeTree, Trigger,
+    };
     use godot::obj::InstanceId;
+    use std::collections::HashMap;
+
+    #[test]
+    fn file_op_name_sets_and_paths_are_disjoint() {
+        let ops = [FileOp::Save, FileOp::Close];
+        for a in ops {
+            for b in ops.into_iter().filter(|&b| b != a) {
+                assert!(
+                    a.names().iter().all(|n| !b.names().contains(n)),
+                    "{a:?} and {b:?} share a name"
+                );
+                assert_ne!(a.path(), b.path());
+            }
+        }
+    }
+
+    #[test]
+    fn filetrigger_argument_picks_the_delivery() {
+        assert_eq!(trigger(), Trigger::Menu);
+        assert!(set_trigger_from("bogus").is_none());
+        assert_eq!(
+            set_trigger_from(" push "),
+            Some(":vimdebug filetrigger push")
+        );
+        assert_eq!(trigger(), Trigger::Push);
+        assert!(set_trigger_from("menu").is_some());
+        assert_eq!(trigger(), Trigger::Menu);
+    }
+
+    /// A Godot node tree made of plain data. Shortcuts are numbers with
+    /// names; a menu item holds the number, so shared objects compare equal.
+    #[derive(Default)]
+    struct FakeTree {
+        parent: Vec<Option<usize>>,
+        kind: Vec<NodeKind>,
+        visible: Vec<bool>,
+        current: HashMap<usize, usize>,
+        menus: Vec<usize>,
+        disabled: Vec<usize>,
+        context: HashMap<usize, usize>,
+        items: HashMap<usize, Vec<(bool, Option<u32>)>>,
+        names: HashMap<u32, &'static str>,
+        settings: HashMap<&'static str, u32>,
+        editor: usize,
+        focus: Option<usize>,
+    }
+
+    impl FakeTree {
+        fn add(&mut self, parent: Option<usize>, kind: NodeKind) -> usize {
+            self.parent.push(parent);
+            self.kind.push(kind);
+            self.visible.push(true);
+            self.parent.len() - 1
+        }
+
+        fn menu(&mut self, parent: usize, context: usize, items: &[u32]) -> usize {
+            let menu = self.add(Some(parent), NodeKind::Other);
+            self.menus.push(menu);
+            self.context.insert(menu, context);
+            self.items
+                .insert(menu, items.iter().map(|&s| (false, Some(s))).collect());
+            menu
+        }
+
+        fn shortcut(&mut self, id: u32, name: &'static str) -> u32 {
+            self.names.insert(id, name);
+            id
+        }
+
+        fn at(mut self, editor: usize) -> Self {
+            self.editor = editor;
+            self.focus = Some(editor);
+            self
+        }
+    }
+
+    impl NodeTree for FakeTree {
+        type Node = usize;
+        type Shortcut = u32;
+
+        fn editor(&self) -> usize {
+            self.editor
+        }
+        fn focus_owner(&self) -> Option<usize> {
+            self.focus
+        }
+        fn parent(&self, node: usize) -> Option<usize> {
+            self.parent[node]
+        }
+        fn kind(&self, node: usize) -> NodeKind {
+            self.kind[node]
+        }
+        fn is_visible_in_tree(&self, node: usize) -> bool {
+            let mut at = Some(node);
+            while let Some(n) = at {
+                if !self.visible[n] {
+                    return false;
+                }
+                at = self.parent[n];
+            }
+            true
+        }
+        fn menu_buttons(&self) -> Vec<usize> {
+            self.menus.clone()
+        }
+        fn is_disabled(&self, menu: usize) -> bool {
+            self.disabled.contains(&menu)
+        }
+        fn shortcut_context(&self, menu: usize) -> Option<usize> {
+            self.context.get(&menu).copied()
+        }
+        fn menu_items(&self, menu: usize) -> Vec<(bool, Option<u32>)> {
+            self.items.get(&menu).cloned().unwrap_or_default()
+        }
+        fn shortcut_name(&self, shortcut: &u32) -> String {
+            self.names[shortcut].to_owned()
+        }
+        fn editor_shortcut(&self, path: &str) -> Option<u32> {
+            self.settings.get(path).copied()
+        }
+        fn current_base_editor(&self, script_editor: usize) -> Option<usize> {
+            self.current.get(&script_editor).copied()
+        }
+        fn current_tab(&self, tabs: usize) -> Option<usize> {
+            self.current.get(&tabs).copied()
+        }
+    }
+
+    /// The nodes of one version's layout the rows below name.
+    struct Layout {
+        tree: FakeTree,
+        script_edit: usize,
+        script_menu: usize,
+        shader_edit: usize,
+        shader_menu: usize,
+        script_save: u32,
+        shader_save: u32,
+        shader_close: u32,
+    }
+
+    /// 4.5 to 4.7: the script editor's File menu has the ScriptEditor as
+    /// context (`script_editor_plugin.cpp` `file_menu->set_shortcut_context(this)`);
+    /// the Shader Editor's File menu sits in the current TextShaderEditor's
+    /// menu bar with `files_split` as context (`shader_editor_plugin.cpp`).
+    /// On 4.5 the shader items are its own "Save File" and "Close File"; from
+    /// 4.6 they are the shared `script_editor/save` and `close_file` objects,
+    /// found by identity through `EditorSettings.get_shortcut`.
+    fn layout_45_to_47(shared: bool) -> Layout {
+        let mut t = FakeTree::default();
+        let (save, save_all, close) = (
+            t.shortcut(1, "Save"),
+            t.shortcut(2, "Save All"),
+            t.shortcut(3, "Close"),
+        );
+        let root = t.add(None, NodeKind::Other);
+        let script_editor = t.add(Some(root), NodeKind::ScriptEditor);
+        let menu_bar = t.add(Some(script_editor), NodeKind::Other);
+        let script_menu = t.menu(menu_bar, script_editor, &[save, save_all, close]);
+        let tabs = t.add(Some(script_editor), NodeKind::TabContainer);
+        let script_tab = t.add(Some(tabs), NodeKind::Other);
+        let script_edit = t.add(Some(script_tab), NodeKind::Other);
+        t.current.insert(script_editor, script_edit);
+        t.current.insert(tabs, script_tab);
+
+        let dock = t.add(Some(root), NodeKind::Other);
+        let files_split = t.add(Some(dock), NodeKind::Other);
+        let shader_tabs = t.add(Some(files_split), NodeKind::TabContainer);
+        let shader_tab = t.add(Some(shader_tabs), NodeKind::Other);
+        let shader_bar = t.add(Some(shader_tab), NodeKind::Other);
+        let (shader_save, shader_close) = if shared {
+            t.settings.insert(FileOp::Save.path(), save);
+            t.settings.insert(FileOp::Close.path(), close);
+            t.settings.insert("script_editor/save_all", save_all);
+            (save, close)
+        } else {
+            (t.shortcut(4, "Save File"), t.shortcut(5, "Close File"))
+        };
+        let shader_menu = t.menu(shader_bar, files_split, &[shader_save, shader_close]);
+        let shader_edit = t.add(Some(shader_tab), NodeKind::Other);
+        t.current.insert(shader_tabs, shader_tab);
+        Layout {
+            tree: t,
+            script_edit,
+            script_menu,
+            shader_edit,
+            shader_menu,
+            script_save: save,
+            shader_save,
+            shader_close,
+        }
+    }
+
+    /// 4.8 (seen on 4.8-dev7 and 4.8-rc1):
+    /// both File menus sit in a `DocumentEditorContainer`, the script's under
+    /// the `Script` main screen (a ScriptEditor), the shader's under the
+    /// `Shader Editor` bottom panel, whose CodeEdit has no ScriptEditor
+    /// ancestor. Both use the shared Shortcut objects.
+    fn layout_48() -> Layout {
+        let mut t = FakeTree::default();
+        let (save, save_all, close) = (
+            t.shortcut(1, "Save"),
+            t.shortcut(2, "Save All"),
+            t.shortcut(3, "Close"),
+        );
+        t.settings.insert(FileOp::Save.path(), save);
+        t.settings.insert(FileOp::Close.path(), close);
+        t.settings.insert("script_editor/save_all", save_all);
+        let root = t.add(None, NodeKind::Other);
+        let script_editor = t.add(Some(root), NodeKind::ScriptEditor);
+        let script_docs = t.add(Some(script_editor), NodeKind::Other);
+        let script_menu = t.menu(script_docs, script_docs, &[save, save_all, close]);
+        let tabs = t.add(Some(script_docs), NodeKind::TabContainer);
+        let script_tab = t.add(Some(tabs), NodeKind::Other);
+        let script_edit = t.add(Some(script_tab), NodeKind::Other);
+        t.current.insert(script_editor, script_edit);
+        t.current.insert(tabs, script_tab);
+
+        let dock = t.add(Some(root), NodeKind::Other);
+        let shader_docs = t.add(Some(dock), NodeKind::Other);
+        let shader_menu = t.menu(shader_docs, shader_docs, &[save, close]);
+        let shader_tabs = t.add(Some(shader_docs), NodeKind::TabContainer);
+        let shader_tab = t.add(Some(shader_tabs), NodeKind::Other);
+        let shader_edit = t.add(Some(shader_tab), NodeKind::Other);
+        t.current.insert(shader_tabs, shader_tab);
+        Layout {
+            tree: t,
+            script_edit,
+            script_menu,
+            shader_edit,
+            shader_menu,
+            script_save: save,
+            shader_save: save,
+            shader_close: close,
+        }
+    }
+
+    fn layouts() -> [(&'static str, Layout); 4] {
+        [
+            ("4.5", layout_45_to_47(false)),
+            ("4.6", layout_45_to_47(true)),
+            ("4.7", layout_45_to_47(true)),
+            ("4.8", layout_48()),
+        ]
+    }
+
+    #[test]
+    fn script_tab_finds_the_script_editors_menu_on_every_version() {
+        for (version, l) in layouts() {
+            let tree = l.tree.at(l.script_edit);
+            let found = find_file_action(&tree, FileOp::Save).expect(version);
+            assert_eq!(
+                (found.menu, found.shortcut),
+                (l.script_menu, l.script_save),
+                "{version}"
+            );
+            assert!(is_owner_current(&tree), "{version}");
+        }
+    }
+
+    /// A shader's Save must never reach the script
+    /// editor's menu, whose Save would write the script editor's current tab.
+    #[test]
+    fn shader_tab_finds_only_the_shader_menu_on_every_version() {
+        for (version, l) in layouts() {
+            let tree = l.tree.at(l.shader_edit);
+            let save = find_file_action(&tree, FileOp::Save).expect(version);
+            assert_eq!(
+                (save.menu, save.shortcut),
+                (l.shader_menu, l.shader_save),
+                "{version}"
+            );
+            let close = find_file_action(&tree, FileOp::Close).expect(version);
+            assert_eq!(
+                (close.menu, close.shortcut),
+                (l.shader_menu, l.shader_close),
+                "{version}"
+            );
+            assert!(is_owner_current(&tree), "{version}");
+        }
+    }
+
+    #[test]
+    fn the_45_shader_menu_matches_by_its_own_names() {
+        let l = layout_45_to_47(false);
+        let tree = l.tree.at(l.shader_edit);
+        let save = find_file_action(&tree, FileOp::Save).unwrap();
+        assert_eq!(tree.shortcut_name(&save.shortcut), "Save File");
+        let close = find_file_action(&tree, FileOp::Close).unwrap();
+        assert_eq!(tree.shortcut_name(&close.shortcut), "Close File");
+    }
+
+    #[test]
+    fn a_disabled_item_or_menu_is_never_found() {
+        let l = layout_45_to_47(true);
+        let mut tree = l.tree.at(l.script_edit);
+        tree.items.get_mut(&l.script_menu).unwrap()[0].0 = true;
+        assert!(find_file_action(&tree, FileOp::Save).is_none());
+        assert!(find_file_action(&tree, FileOp::Close).is_some());
+        tree.disabled.push(l.script_menu);
+        assert!(find_file_action(&tree, FileOp::Close).is_none());
+    }
+
+    #[test]
+    fn focus_outside_the_menus_context_finds_nothing() {
+        let l = layout_45_to_47(true);
+        let mut tree = l.tree.at(l.script_edit);
+        tree.focus = Some(l.shader_edit);
+        assert!(find_file_action(&tree, FileOp::Save).is_none());
+        tree.focus = None;
+        assert!(find_file_action(&tree, FileOp::Save).is_none());
+    }
+
+    /// Another script tab is current: Godot hides the target's tab, and the
+    /// lookup finds nothing, so nothing is saved or closed.
+    #[test]
+    fn hidden_editor_finds_nothing() {
+        for (version, l) in layouts() {
+            let mut tree = l.tree.at(l.script_edit);
+            let tab = tree.parent(l.script_edit).unwrap();
+            let tabs = tree.parent(tab).unwrap();
+            let other_tab = tree.add(Some(tabs), NodeKind::Other);
+            let other_edit = tree.add(Some(other_tab), NodeKind::Other);
+            tree.visible[tab] = false;
+            tree.current.insert(tabs, other_tab);
+            let script_editor = (0..tree.kind.len())
+                .find(|&n| tree.kind[n] == NodeKind::ScriptEditor)
+                .unwrap();
+            tree.current.insert(script_editor, other_edit);
+            assert!(find_file_action(&tree, FileOp::Save).is_none(), "{version}");
+            assert!(
+                find_file_action(&tree, FileOp::Close).is_none(),
+                "{version}"
+            );
+            assert!(!is_owner_current(&tree), "{version}");
+        }
+    }
+
+    #[test]
+    fn script_editor_with_another_current_tab_is_refused() {
+        let l = layout_45_to_47(true);
+        let mut tree = l.tree.at(l.script_edit);
+        let script_editor = tree.parent(l.script_menu).and_then(|b| tree.parent(b));
+        tree.current.insert(script_editor.unwrap(), l.shader_edit);
+        assert!(!is_owner_current(&tree));
+    }
+
+    /// The 4.8 shader editor has no ScriptEditor; a TabContainer showing
+    /// another shader decides.
+    #[test]
+    fn shader_tab_not_shown_by_its_tab_container_is_refused() {
+        let l = layout_48();
+        let mut tree = l.tree.at(l.shader_edit);
+        let tab = tree.parent(l.shader_edit).unwrap();
+        let tabs = tree.parent(tab).unwrap();
+        let other = tree.add(Some(tabs), NodeKind::Other);
+        tree.current.insert(tabs, other);
+        assert!(!is_owner_current(&tree));
+    }
 
     #[test]
     fn attached_owner_only_when_ids_match() {

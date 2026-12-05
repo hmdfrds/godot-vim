@@ -126,6 +126,10 @@ pub(crate) struct GodotHost {
 
     // ── Deferred actions for controller ─────────────────────────────────
     pending_ui_actions: Vec<PendingUiAction>,
+    /// File requests answered `Deferred`, for the plugin's file-op queue.
+    /// Kept apart from `pending_ui_actions`, which a detach clears: every
+    /// one of these must reach the queue or be cancelled.
+    file_requests: Vec<crate::host::file::FileRequest>,
 
     // ── Vimdebug support ───────────────────────────────────────────────
     /// Whether vimdebug needs the effects summary captured this cycle.
@@ -375,6 +379,9 @@ impl VimHost for GodotHost {
     }
 
     fn handle_request(&mut self, request: &HostRequest) -> RequestDisposition {
+        if let Some(step) = crate::host::file::file_step(request) {
+            return self.defer_file_step(request, step);
+        }
         self.host_request_depth += 1;
         let result = self.handle_request_inner(request);
         self.host_request_depth -= 1;
@@ -411,6 +418,37 @@ fn parse_panel_command(cmd: &str) -> Option<&str> {
 }
 
 impl GodotHost {
+    /// `:w`, `:q` and `:wq` run Godot's own Save and Close from the plugin's
+    /// queue; only the errors decidable now are answered now.
+    fn defer_file_step(
+        &mut self,
+        request: &HostRequest,
+        step: crate::host::file::FileStep,
+    ) -> RequestDisposition {
+        use crate::host::file::{refuse_at_once, FileRequest, FileStep, StepFacts};
+        let editor = self.editor.instance_id();
+        let facts = StepFacts {
+            modified: self.editor.get_version() != self.editor.get_saved_version(),
+            unnamed_script: step != FileStep::Close
+                && crate::host::editor_host::is_unnamed_script(&self.editor),
+            pending: crate::plugin::pending_for(editor)
+                || self.file_requests.iter().any(|r| r.editor == editor),
+        };
+        if let Some(error) = refuse_at_once(step, facts) {
+            return RequestDisposition::Completed(crate::host::host_failure(
+                request.id(),
+                error.to_string(),
+            ));
+        }
+        log::debug!("file request {:?} queued: {step:?}", request.id());
+        self.file_requests.push(FileRequest {
+            request: request.id(),
+            step,
+            editor,
+        });
+        RequestDisposition::Deferred
+    }
+
     fn handle_request_inner(&mut self, request: &HostRequest) -> HostResult {
         if self.host_request_depth > MAX_HOST_REQUEST_DEPTH {
             return HostResult::Failure {
@@ -534,6 +572,7 @@ impl GodotHost {
             pass_start,
             brace_pair_cache: None,
             pending_ui_actions: Vec::new(),
+            file_requests: Vec::new(),
             vimdebug_enabled: false,
             sync: crate::state::sync::HostSync::default(),
             view_metrics: ViewMetrics::default(),
@@ -686,6 +725,11 @@ impl GodotHost {
     }
 
     // ── Deferred UI actions ─────────────────────────────────────────────
+
+    /// The file requests answered `Deferred` since the last take.
+    pub(crate) fn take_file_requests(&mut self) -> Vec<crate::host::file::FileRequest> {
+        std::mem::take(&mut self.file_requests)
+    }
 
     /// Drain all pending UI actions accumulated during the last process cycle.
     pub(crate) fn take_pending_ui_actions(&mut self) -> Vec<PendingUiAction> {

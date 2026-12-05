@@ -144,6 +144,7 @@ mod deferred_delivery_contract {
             0,
         ),
         ("discovery.rs", include_str!("discovery.rs"), 0),
+        ("file_ops.rs", include_str!("file_ops.rs"), 0),
         ("floating.rs", include_str!("floating.rs"), 1),
         ("input.rs", include_str!("input.rs"), 0),
         ("lifecycle.rs", include_str!("lifecycle.rs"), 2),

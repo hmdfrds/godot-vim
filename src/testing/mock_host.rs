@@ -66,6 +66,9 @@ struct MockHost {
     scrolloff: i32,
     /// Every request the engine made, in order.
     requests: Vec<HostRequest>,
+    /// Answer `:w`, `:q` and `:wq` `Deferred`, as `GodotHost` does.
+    defer_files: bool,
+    file_requests: Vec<crate::host::file::FileRequest>,
 }
 
 impl MockHost {
@@ -90,7 +93,37 @@ impl MockHost {
             engine_auto_pairs_active: false,
             scrolloff: 0,
             requests: Vec::new(),
+            defer_files: false,
+            file_requests: Vec::new(),
         }
+    }
+
+    /// `GodotHost::defer_file_step`, with no unnamed script.
+    fn defer_file_step(
+        &mut self,
+        request: &HostRequest,
+        step: crate::host::file::FileStep,
+    ) -> RequestDisposition {
+        use crate::host::file::{refuse_at_once, FileRequest, StepFacts};
+        let editor = Self::editor_id();
+        let facts = StepFacts {
+            modified: self.editor.get_version() != self.editor.get_saved_version(),
+            unnamed_script: false,
+            pending: crate::plugin::pending_for(editor)
+                || self.file_requests.iter().any(|r| r.editor == editor),
+        };
+        if let Some(error) = refuse_at_once(step, facts) {
+            return RequestDisposition::Completed(crate::host::host_failure(
+                request.id(),
+                error.to_string(),
+            ));
+        }
+        self.file_requests.push(FileRequest {
+            request: request.id(),
+            step,
+            editor,
+        });
+        RequestDisposition::Deferred
     }
 
     fn editor_id() -> InstanceId {
@@ -248,6 +281,11 @@ impl VimHost for MockHost {
 
     fn handle_request(&mut self, request: &HostRequest) -> RequestDisposition {
         self.requests.push(request.clone());
+        if self.defer_files {
+            if let Some(step) = crate::host::file::file_step(request) {
+                return self.defer_file_step(request, step);
+            }
+        }
         // A no-op in `host::dispatch` too: the command line is read from the engine.
         if matches!(request, HostRequest::SyncCommandLine { .. }) {
             return RequestDisposition::Completed(crate::host::host_success(request.id()));
@@ -425,6 +463,63 @@ impl Harness {
             orphaned_undo_groups: 0,
             press_at: (0, 0),
         }
+    }
+
+    /// `:w`, `:q` and `:wq` answered `Deferred`, for the file-op queue.
+    pub(crate) fn deferring_files(text: &str) -> Self {
+        let mut harness = Self::new(text);
+        harness.session.host_mut().defer_files = true;
+        harness
+    }
+
+    /// The id of the editor the harness stands for.
+    pub(crate) fn editor_id() -> InstanceId {
+        MockHost::editor_id()
+    }
+
+    pub(crate) fn take_file_requests(&mut self) -> Vec<crate::host::file::FileRequest> {
+        std::mem::take(&mut self.session.host_mut().file_requests)
+    }
+
+    /// `VimController::complete_file_request`.
+    pub(crate) fn complete_file_request(&mut self, result: &HostResult) -> bool {
+        let mut entry = begin_entry(&mut self.session, Reason::Request);
+        let answered = sync::complete_once(&mut entry, result);
+        if let Some(message) = sync::success_message(result).filter(|_| answered) {
+            entry
+                .host_mut()
+                .state
+                .globals_mut()
+                .set_message(message.clone());
+        }
+        drop(entry);
+        self.finish_entry();
+        answered
+    }
+
+    /// `VimController::remove_file_request`.
+    pub(crate) fn remove_file_request(&mut self, id: vim_core::execution::HostRequestId) -> bool {
+        self.session
+            .engine_mut()
+            .remove_pending_host_request(id)
+            .is_some()
+    }
+
+    pub(crate) fn has_pending_request(&self, id: vim_core::execution::HostRequestId) -> bool {
+        self.session.engine().has_pending_host_request(id)
+    }
+
+    /// The Esc pipeline of a detach: `VimController::exit_mode_via_pipeline`.
+    pub(crate) fn escape_pipeline(&mut self) {
+        let mut entry = begin_entry(&mut self.session, Reason::Escape);
+        for _ in 0..5 {
+            if entry.engine().mode().is_normal() {
+                break;
+            }
+            run_key(&mut entry, vim_core::keymap::KeyEvent::escape());
+        }
+        drop(entry);
+        self.finish_entry();
     }
 
     /// Godot's Auto Brace Complete on with these pairs: vim-core gets the

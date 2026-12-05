@@ -181,6 +181,73 @@ pub(super) fn handle_write_file(
     }
 }
 
+/// A request that runs Godot's own Save or Close from the plugin's file-op
+/// queue instead of answering inside the key.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum FileStep {
+    /// `:w`
+    Save,
+    /// `:q`
+    Close,
+    /// `:wq`: Save, then Close once the save is confirmed.
+    SaveThenClose,
+}
+
+impl FileStep {
+    /// The File-menu item the step runs first.
+    pub(crate) const fn menu_op(self) -> super::editor_host::FileOp {
+        match self {
+            Self::Save | Self::SaveThenClose => super::editor_host::FileOp::Save,
+            Self::Close => super::editor_host::FileOp::Close,
+        }
+    }
+}
+
+/// A deferred file request, as the host hands it to the queue.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct FileRequest {
+    pub(crate) request: HostRequestId,
+    pub(crate) step: FileStep,
+    /// The editor attached when the request was made.
+    pub(crate) editor: godot::obj::InstanceId,
+}
+
+/// The queued step for `request`: `:w` with no file name, `:q` without `!`,
+/// and `:wq`. Every other request is answered inside the key as before.
+pub(crate) fn file_step(request: &vim_core::execution::HostRequest) -> Option<FileStep> {
+    use vim_core::execution::HostRequest;
+    match request {
+        HostRequest::WriteFile { path: None, .. } => Some(FileStep::Save),
+        HostRequest::Quit { force: false, .. } => Some(FileStep::Close),
+        HostRequest::WriteQuit { .. } => Some(FileStep::SaveThenClose),
+        _ => None,
+    }
+}
+
+/// What the host knows about the attached editor when a file request comes.
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct StepFacts {
+    /// Version differs from the saved version.
+    pub(crate) modified: bool,
+    /// The script editor's current script, with no file yet.
+    pub(crate) unnamed_script: bool,
+    /// A queued or running file op targets this editor.
+    pub(crate) pending: bool,
+}
+
+/// The errors decidable when the request comes, so they abort a mapping as
+/// in Vim. E37 waits for the Close to run whenever an op is pending for the
+/// editor: that op may be the save that makes `:q` valid.
+pub(crate) fn refuse_at_once(step: FileStep, facts: StepFacts) -> Option<HostError> {
+    match step {
+        FileStep::Save | FileStep::SaveThenClose if facts.unnamed_script => {
+            Some(HostError::NoFileName)
+        }
+        FileStep::Close if facts.modified && !facts.pending => Some(HostError::UnsavedChanges),
+        _ => None,
+    }
+}
+
 /// `:q[!]`
 ///
 /// Godot keeps an open script's edits in its Script resource and shows them
@@ -407,6 +474,78 @@ mod tests {
             "expected Failure, got {:?}",
             result
         );
+    }
+
+    fn meta(n: u64) -> vim_core::execution::HostRequestMeta {
+        vim_core::execution::HostRequestMeta {
+            id: HostRequestId::new(n),
+        }
+    }
+
+    #[test]
+    fn only_plain_w_q_and_wq_go_to_the_queue() {
+        use vim_core::execution::HostRequest;
+        let step = |r: HostRequest| file_step(&r);
+        let w = |path: Option<&str>, force| HostRequest::WriteFile {
+            meta: meta(1),
+            path: path.map(Into::into),
+            force,
+        };
+        assert_eq!(step(w(None, false)), Some(FileStep::Save));
+        assert_eq!(step(w(None, true)), Some(FileStep::Save));
+        assert_eq!(step(w(Some("res://copy.gd"), false)), None);
+        let q = |force| HostRequest::Quit {
+            meta: meta(2),
+            force,
+        };
+        assert_eq!(step(q(false)), Some(FileStep::Close));
+        assert_eq!(step(q(true)), None, ":q! discards inside the key");
+        assert_eq!(
+            step(HostRequest::WriteQuit {
+                meta: meta(3),
+                force: false
+            }),
+            Some(FileStep::SaveThenClose)
+        );
+        assert_eq!(
+            step(HostRequest::TabClose {
+                meta: meta(4),
+                force: false
+            }),
+            None
+        );
+    }
+
+    #[test]
+    fn e37_waits_for_the_close_while_an_op_is_pending() {
+        let modified = StepFacts {
+            modified: true,
+            ..StepFacts::default()
+        };
+        assert!(matches!(
+            refuse_at_once(FileStep::Close, modified),
+            Some(HostError::UnsavedChanges)
+        ));
+        let pending = StepFacts {
+            pending: true,
+            ..modified
+        };
+        assert!(refuse_at_once(FileStep::Close, pending).is_none());
+        assert!(refuse_at_once(FileStep::Close, StepFacts::default()).is_none());
+        assert!(refuse_at_once(FileStep::Save, modified).is_none());
+    }
+
+    #[test]
+    fn a_script_with_no_file_gives_e32_at_once() {
+        let unnamed = StepFacts {
+            unnamed_script: true,
+            ..StepFacts::default()
+        };
+        for step in [FileStep::Save, FileStep::SaveThenClose] {
+            let e = refuse_at_once(step, unnamed).unwrap();
+            assert!(e.to_string().starts_with("E32"), "{e}");
+        }
+        assert!(refuse_at_once(FileStep::Close, unnamed).is_none());
     }
 
     #[test]

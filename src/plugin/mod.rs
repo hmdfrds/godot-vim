@@ -16,6 +16,7 @@ mod attach;
 mod caret_reconcile;
 mod completion_delay;
 mod discovery;
+mod file_ops;
 mod floating;
 mod input;
 mod lifecycle;
@@ -35,6 +36,8 @@ use godot::prelude::*;
 
 use crate::controller::VimController;
 use crate::safety::{install_panic_hook, panic_guard};
+pub(crate) use file_ops::pending_for;
+use file_ops::{gated, Handler, HeldCall};
 use source_cmd::LoadTarget;
 
 use floating::{disconnect_viewport_signals, TrackedWindow};
@@ -145,6 +148,9 @@ pub struct GodotVimCore {
     back_key: android::BackKey,
     /// Desired master-enable state (mirrors plugins/GodotVim/enabled).
     enabled: bool,
+    /// A `perform_attach` or `perform_detach` that arrived while a file
+    /// op's action ran, sent again by `finish_file_op`.
+    held_calls: file_ops::HeldCalls<Variant>,
     /// Disabled->enabled EDGE detector (NOT a correctness gate): apply_enabled_state
     /// always reconciles toward `enabled`; `wired` only fires the one-shot
     /// re-discovery + config-source exactly once per enable transition.
@@ -190,6 +196,7 @@ impl INode for GodotVimCore {
             esc_release: android::EscRelease::default(),
             back_key: android::BackKey::default(),
             enabled: true,
+            held_calls: file_ops::HeldCalls::default(),
             wired: false,
         }
     }
@@ -248,6 +255,7 @@ impl INode for GodotVimCore {
         }
         self.cancel_pending_tooltip();
         log::info!("GodotVim shutting down");
+        panic_guard("exit_tree:file_ops", || self.cancel_file_ops(), ());
         panic_guard(
             "exit_tree:floating",
             || self.teardown_floating_window_tracking(),
@@ -285,6 +293,7 @@ impl INode for GodotVimCore {
         // from a panicking teardown step fire into handlers that check
         // self.controller.is_none() and return early.
         self.wired = false;
+        self.held_calls.clear();
         self.controller = None;
         self.settings = None;
         self.last_editor_id = None;
@@ -687,6 +696,12 @@ impl GodotVimCore {
         if self.controller.is_none() {
             return;
         }
+        // A progress dialog's `Main::iteration` flushes the message queue
+        // inside the action; `finish_file_op` sends this again.
+        if gated(Handler::Attach) {
+            self.held_calls.hold(HeldCall::Attach(node));
+            return;
+        }
         let ok = panic_guard(
             "perform_attach",
             || {
@@ -736,6 +751,10 @@ impl GodotVimCore {
         if self.controller.is_none() {
             return;
         }
+        if gated(Handler::Detach) {
+            self.held_calls.hold(HeldCall::Detach);
+            return;
+        }
         let ok = panic_guard(
             "perform_detach",
             || {
@@ -783,6 +802,17 @@ impl GodotVimCore {
         if self.controller.is_none() {
             return;
         }
+        if gated(Handler::Key) {
+            if let Some(mut viewport) = self
+                .attached_editor
+                .as_ref()
+                .filter(|e| e.is_instance_valid())
+                .and_then(|e| e.get_viewport())
+            {
+                viewport.set_input_as_handled();
+            }
+            return;
+        }
         let ok = panic_guard(
             "handle_gui_input",
             || {
@@ -816,6 +846,14 @@ impl GodotVimCore {
     #[func]
     fn on_mapping_timeout(&mut self) {
         if self.controller.is_none() {
+            return;
+        }
+        if gated(Handler::MappingTimeout) {
+            // Resolved a timeout later instead.
+            if let (Some(timer), Some(controller)) = (&mut self.mapping_timer, &self.controller) {
+                timer.set_wait_time(f64::from(controller.timeoutlen()) / 1000.0);
+                timer.start();
+            }
             return;
         }
         let ok = panic_guard(
@@ -872,7 +910,7 @@ impl GodotVimCore {
 
     #[func]
     fn on_caret_changed(&mut self) {
-        if self.controller.is_none() {
+        if self.controller.is_none() || gated(Handler::CaretPoke) {
             return;
         }
         let ok = panic_guard(
@@ -891,7 +929,8 @@ impl GodotVimCore {
     /// Deferred from a left-button release on the attached editor.
     #[func]
     fn on_pointer_released(&mut self) {
-        if self.controller.is_none() {
+        // Gated like a caret poke: the next key's entry closes the gesture.
+        if self.controller.is_none() || gated(Handler::CaretPoke) {
             return;
         }
         let ok = panic_guard(
@@ -930,7 +969,7 @@ impl GodotVimCore {
     /// fenced, marks remapped through the diff and the cursor restored.
     #[func]
     fn on_text_set(&mut self) {
-        if self.processing_key {
+        if self.processing_key || gated(Handler::TextPoke) {
             return;
         }
         if self.controller.is_none() {
@@ -966,7 +1005,7 @@ impl GodotVimCore {
     #[func]
     fn on_text_changed(&mut self) {
         // Text changes caused by Vim's own effects are already tracked.
-        if self.processing_key {
+        if self.processing_key || gated(Handler::TextPoke) {
             return;
         }
         if self.controller.is_none() {
@@ -1190,6 +1229,46 @@ impl GodotVimCore {
         }
     }
 
+    /// The end of a file op, deferred by its runner.
+    #[func]
+    fn finish_file_op(&mut self, id: i64) {
+        if self.controller.is_none() {
+            return;
+        }
+        let ok = panic_guard(
+            "finish_file_op",
+            || {
+                self.finish_file_op_impl(id);
+                true
+            },
+            false,
+        );
+        if !ok {
+            self.recover_controller_from_panic();
+        }
+    }
+
+    /// The EditorPlugin's `resource_saved`. `Variant`: the Resource is only
+    /// read for its path.
+    #[func]
+    fn on_resource_saved(&mut self, resource: Variant) {
+        let path = resource
+            .try_to::<Gd<godot::classes::Resource>>()
+            .map(|r| r.get_path().to_string())
+            .unwrap_or_default();
+        panic_guard("on_resource_saved", || self.record_file_evidence(path), ());
+    }
+
+    /// The EditorPlugin's `scene_saved`.
+    #[func]
+    fn on_scene_saved(&mut self, path: GString) {
+        panic_guard(
+            "on_scene_saved",
+            || self.record_file_evidence(path.to_string()),
+            (),
+        );
+    }
+
     /// The attached CodeEdit's `theme_changed`: its line height or font may
     /// have changed, so the visible rows and columns are measured again.
     #[func]
@@ -1241,6 +1320,7 @@ impl GodotVimCore {
                     .call_deferred("on_floating_window_focused", &[]);
             }
         } else {
+            panic_guard("disable:file_ops", || self.cancel_file_ops(), ());
             panic_guard("disable:detach", || self.detach(), ());
             // §5.10 — `pending` clears on plugin disable, and the suppressed
             // `allow_search` comes back with it. A disabled plugin that left a
@@ -1365,6 +1445,8 @@ impl GodotVimCore {
     /// state. Godot state may be slightly messy but no UB occurs.
     fn recover_controller_from_panic(&mut self) {
         let mut engine_replaced = false;
+        // Recovery reset the engine's pending requests; the queue goes too.
+        panic_guard("recover:file_ops", || self.cancel_file_ops(), ());
         panic_guard(
             "recover_controller_from_panic",
             || {

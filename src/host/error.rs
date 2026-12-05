@@ -18,7 +18,6 @@ pub(crate) enum HostError {
     NoFileName,
 
     /// E37: No write since last change (add ! to override).
-    #[allow(dead_code)]
     UnsavedChanges,
 
     /// E166: Can't open linked file for writing — symlink write blocked without `!`.

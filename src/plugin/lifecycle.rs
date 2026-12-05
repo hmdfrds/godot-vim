@@ -14,6 +14,12 @@ use super::signals::{
 };
 use super::GodotVimCore;
 
+/// The parent EditorPlugin's signals that name a file Godot saved.
+const EVIDENCE_SIGNALS: [(&str, &str); 2] = [
+    ("resource_saved", "on_resource_saved"),
+    ("scene_saved", "on_scene_saved"),
+];
+
 impl GodotVimCore {
     // ── Settings ──────────────────────────────────────────────────────
 
@@ -151,6 +157,17 @@ impl GodotVimCore {
             let callable = self.base().callable("on_focus_changed");
             connect_deferred(&mut vp, SIG_GUI_FOCUS_CHANGED, &callable);
         }
+
+        // IMMEDIATE: Godot emits them inside a file op's action, which is
+        // when they are evidence. The handlers only record.
+        if let Some(mut plugin) = self.base().get_parent() {
+            for (signal, method) in EVIDENCE_SIGNALS {
+                let callable = self.base().callable(method);
+                if plugin.has_signal(signal) {
+                    connect_immediate(&mut plugin, signal, &callable);
+                }
+            }
+        }
     }
 
     /// Symmetric teardown for `connect_editor_signals`.
@@ -166,6 +183,13 @@ impl GodotVimCore {
         if let Some(mut vp) = interface.get_base_control().and_then(|c| c.get_viewport()) {
             let callable = self.base().callable("on_focus_changed");
             safe_disconnect(&mut vp, SIG_GUI_FOCUS_CHANGED, &callable);
+        }
+
+        if let Some(mut plugin) = self.base().get_parent() {
+            for (signal, method) in EVIDENCE_SIGNALS {
+                let callable = self.base().callable(method);
+                safe_disconnect(&mut plugin, signal, &callable);
+            }
         }
     }
 }
