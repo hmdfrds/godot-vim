@@ -3,6 +3,182 @@
 Notes for people arriving from an older release. Nothing here applies to a
 fresh install.
 
+## From v1.10.0
+
+**Panel keys are off unless your vimrc turns them on.** With no config,
+GodotVim no longer binds keys outside the script editor's text: Ctrl+H/J/K/L
+between panels; `h`, `j`, `k`, `l`, `/`, Enter and Esc in a dock; `a`, `d`,
+`r`, `y` and `R` in the FileSystem dock; `J`, `K`, `G` and `y` in the
+Debugger; Enter and Esc in a dock's filter box. Those keys now do what
+Godot does with them. The four completion popup keys (`Ctrl-N`, `Ctrl-P`,
+`Ctrl-Y`, `Ctrl-E`) stay on. To get the 1.10 keys back exactly, add this
+line to your vimrc, or tick **Panel keys** at the top of the Mapping
+Dialog's Presets tab, which writes it for you:
+
+```vim
+panelmap preset
+```
+
+The line acts in the active config only, and that file is per project:
+`res://.godot-vimrc` belongs to the project, and `user://.godot-vimrc`
+lives in the project's user data folder, which Godot names after the
+project. To have the keys in every project, put the line in a file named
+by **Mapping > Config File Path**, which replaces a project's
+`res://.godot-vimrc`. Your `panelunmap` and `panelmap` lines still apply on
+top, and `:panelmap` ends with `panel preset: on` or `off`. GodotVim 1.10
+ignores the line without a message, so a shared `res://.godot-vimrc` with
+it stays quiet for a teammate who has not upgraded. Each project tells you
+this once, in Output and as a toast.
+
+**Ctrl+K and Ctrl+L reach Godot in the script editor.** Without the
+preset, Ctrl+K toggles a comment in Normal mode (#42), and Ctrl+L does what
+Godot does: Go to Line on 4.5, nothing on 4.6 and later. Ctrl+H and Ctrl+J
+are Vim's: they move left and down. With the preset, Ctrl+H/J/K/L move
+between panels from Normal mode only. In Visual and Operator-pending they
+go to Vim, so `vj<C-j>` extends the selection and `d<C-j>` deletes two
+lines; 1.10 moved focus instead. A `panelmap editor.nav <C-k> native` line
+now applies in Normal mode only.
+
+**Indent follows Godot, and `:set` cannot change it.** `expandtab`,
+`shiftwidth` and `tabstop` take the script editor's values before every key:
+Editor Settings > Text Editor > Behavior > Indent, or Edit > Indentation
+(Convert Indent to Spaces and the like). A typed `:set sw=2`, `:set et`,
+`:set ts=8` or `:setlocal` of one of them is put back at the end of that
+key, with one message, `'shiftwidth' follows Godot: Editor Settings > Text
+Editor > Behavior > Indent, or Edit > Indentation`. Setting the value Godot
+already has is silent. If the same key already edited text with the
+refused value, as a mapping `nnoremap Q :set sw=2<CR>>>` does, the message
+says so and `u` undoes it. In a vimrc, a `set et`, `sw` or `ts` that
+differs from Godot is named in Output (`user://.godot-vimrc:3: 'sw'
+ignored: Godot sets indentation (...)`) and counted in the status bar,
+once per file content in each project; the rest of its line still applies.
+Change the indent in Godot's settings instead, and delete those lines.
+After Convert Indent to Spaces, `>>` now shifts with spaces, where 1.10
+mixed a tab with spaces.
+
+This retracts part of a note under [From v1.8.0](#from-v180):
+
+> **`:set` values now survive unrelated Editor Settings changes.** Every
+> change to any Editor Setting used to push all of GodotVim's settings into
+> the engine again, and copy tab size, indent size and spaces-or-tabs from the
+> script editor, which undid a `:set tw=0`, `:set ignorecase` or `:set ts=8`
+> from your vimrc or the command line. Now a setting is pushed only when it
+> changes, and the indent is copied only when the script editor's own indent
+> changes.
+
+The indent no longer survives: a `:set ts=8` or `:set et` that outlived
+Godot's indent gave a script mixed tabs and spaces, which Godot reports as
+an error and fixes only on save (#35). `:set tw=0` and `:set ignorecase`
+still survive unrelated Editor Settings changes.
+
+**`:set nu` and `:set rnu` change the gutter, in one editor.** Before, the
+column followed the **Line Numbers** setting alone and the options did
+nothing. Each editor keeps its own `number` and `relativenumber`. An editor
+you have not visited starts from Line Numbers (None is `nonu nornu`,
+Absolute `nu nornu`, Relative `nonu rnu`, Hybrid `nu rnu`; with Godot's
+Show Line Numbers off, `nonu nornu`), then your vimrc. So a vimrc
+`set nonu` hides the numbers in every editor until you change Line Numbers
+or Show Line Numbers, which resets every editor to the setting. A typed
+`:set nu` stays in its editor and shows the column even with Show Line
+Numbers off. `:set nu?` reports the global value, which after a tab switch
+can differ from what the editor shows.
+
+**`:w` is Godot's own Save.** It runs the File menu's Save for the tab, as
+Ctrl+S does, so Godot's save settings apply: with Convert Indent on Save,
+Trim Trailing Whitespace On Save or Trim Final Newlines On Save (Editor
+Settings > Text Editor > Behavior > Files), the first `:w` may reindent or
+trim the whole file. The message, `"res://main.gd" 12L, 240B written`,
+counts the text as saved. When Godot skips the save, nothing is reported
+written: the message starts with `not written:` and gives the reason. When
+another program changed an open script's file, Godot may ask in its "Files have
+been modified outside Godot" dialog instead of saving; answer it there and `:w` again.
+`:w!` saves the same way and cannot get past that dialog. `:w {other file}`
+still writes a copy.
+
+**`:w` in a built-in script saves its scene, as Godot's Save does.** Godot
+then saves every open script with unsaved changes too, after formatting
+every open tab by the settings above. The message names each file Godot
+wrote with it: `...written; Godot also saved res://main.tscn, res://b.gd`.
+On Godot 4.8-rc1 a `:w` in a built-in script with no unsaved changes writes
+nothing and says `not written`.
+
+**Shaders and text files save and close from Vim.** `:w`, `:q`, `:wq` and
+`:q!` work in the Shader Editor and in text file tabs, where 1.10 stopped
+`:w` with `E382` and asked for the Shader Editor's own Save. `:q!` puts a
+shader's text back from its file before closing, and closes a text file
+without saving it. A built-in script or shader with unsaved changes still refuses `:q!`, because
+its text is part of the scene: Scene > Reload Saved Scene discards it.
+`E382` remains where no File menu of Godot's saves the editor, such as an
+addon's own text editor.
+
+**`:x`, `ZZ` and `:wq` no longer write an unchanged file.** With no unsaved
+changes they only close the tab, and `:up` writes nothing. Vim's `:wq`
+always writes (`ex_docmd.c`); GodotVim cannot tell `:wq` from `:x` yet, so
+both act like `:x`. `:wa` runs Godot's Save All and then names any tab it
+left unsaved (`not written: ...`), such as a shader tab Godot's Save All
+skipped. `:close`, `<C-w>c` and `<C-w>q` close the tab, where they only
+logged a line. `:qa`, `:qa!` and `:wqa` still act on the current tab only.
+
+**Edits typed after `:w` in the same key, mapping or frame are saved with
+it.** Writes, closes and tab switches run in the order typed, one per frame,
+after the key that asked for them, so `:w | bn` saves the tab you typed it
+in and then switches. Text a mapping changes after its `:w` is already in
+the buffer when Godot saves, and the message ends with `(includes later
+edits from the same command)`. `:q!` waits behind a queued save, so
+`:w | q!` writes, then discards and closes. A failed save drops the rest of
+its `|` line.
+
+**`u` after `:e!` brings the discarded text back.** `:e!` on the tab's own
+file loads it from disk as one undo step. `%` and other spellings of the
+path work.
+
+**`:earlier 1f` counts Godot's saves.** Ctrl+S, Save All, autosave, `:w`
+and a tab saved while you were in another one each make a save point.
+Reloads, `:q!` and `:e!` do not.
+
+**A selection Godot makes in Normal mode stays Godot's.** The Find bar,
+Select All and Duplicate Selection used to put GodotVim in Visual mode. Now
+the selection stays as Godot shows it, the cursor goes to its start, and a
+Vim key acts at the cursor. To change a match, search with `/pattern` and
+use `cgn` or `dgn`.
+
+**Godot's undo and redo leave nothing selected.** Godot's own undo or redo
+(Ctrl+Z, or Undo and Redo in its Edit menu) outside Insert mode leaves one
+caret at the start of the text it restored. From Visual mode it leaves
+Visual first, so `gv` still selects what you had.
+
+**Visual from a mouse drag ends where Godot's highlight ends,** on the
+character before the pointer; 1.10 took one character more. A drag in
+Normal mode enters Visual once, shaped by Godot's selection: a triple click
+or a line-number click gives Visual Line in either direction. Find Next with
+Visual on selects exactly the match. A click outside the selection leaves
+Visual as Esc does: `'<`, `'>` and `gv` keep it, and no jump or macro key is
+recorded.
+
+**`u` undoes a Godot edit as its own step.** Replace All, a menu action, a
+reload from disk and the formatting Save All does to another tab each come
+back with one `u`. A completion accepted just before the next key no longer
+breaks Esc then `u` (#34).
+
+**Project Vimrc `Disabled` reads your own `user://.godot-vimrc`.** In 1.10
+a project with a `res://.godot-vimrc` under `Disabled` read no vimrc at
+all. Now the user file is the active config at startup, for a bare
+`:source` and in the Mapping Dialog. Config File Path still comes first. A
+bare `:source` with no user file says `E484: Can't open file
+user://.godot-vimrc`.
+
+**The Mapping Dialog writes only what you change.** Opening it on a missing
+vimrc writes nothing, where 1.10 wrote `let mapleader = " "` and
+`set timeoutlen=1000` at once. Your first edit creates the file with a
+header and that edit. If 1.10's dialog created your vimrc, its
+`set timeoutlen=1000` line overrides **Mapping > Timeout Length** each time
+the vimrc loads: delete it if you did not mean it.
+
+**Keys wait while Godot saves.** During `:saveall` and `:savescene`, keys
+are ignored while Godot's progress dialog shows, as without GodotVim.
+`:saveall` and `:savescene` report `E514: Failed to save scene` when Godot
+fails.
+
 ## From v1.9.3
 
 **Your vimrc now runs in full, and you see what fails.** Lines that
