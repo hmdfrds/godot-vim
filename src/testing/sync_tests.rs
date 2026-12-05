@@ -224,3 +224,22 @@ fn an_edit_that_bypasses_pull_is_drift_and_warns_once() {
     assert_eq!(h.drift_nodes(), 2);
     assert_eq!(h.drift_warnings(), 1, "one warning per session");
 }
+
+/// A known limit: replaying a macro that recorded an accepted completion,
+/// vim-core records an undo node of its own inside the replay, which no
+/// pull reconciled. The counter shows it.
+#[test]
+fn a_macro_replaying_an_accepted_completion_counts_one_drift_node() {
+    let mut h = Harness::new("\t\n\t");
+    h.feed("qaApri");
+    h.accept_completion(|m| {
+        m.remove_text(0, 1, 0, 4);
+        m.insert_text("print_orphan_nodes()", 0, 1);
+        m.set_caret_line(0);
+        m.set_caret_column(21);
+    });
+    h.feed("<Esc>qj@a");
+    assert_eq!(h.text(), "\tprint_orphan_nodes()\n\tprint_orphan_nodes()");
+    assert_eq!(h.drift_nodes(), 1);
+    assert_eq!(h.drift_warnings(), 1);
+}

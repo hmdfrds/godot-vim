@@ -15,8 +15,6 @@
 4.5-stable::enter-after-todo 59287276   # Enter after a comment that ends in a colon indents one level more; Godot ignores comments when it indents
 4.5-stable::enter-no-autoindent 950733fc   # Enter indents after if x: although Godot's Auto Indent is off
 4.5-stable::enter-no-autoindent-runtime 950733fc   # Enter indents after if x: although Godot's Auto Indent was turned off while the file is open
-4.5-stable::issue34-race 9ef5d99c   # completion accepted in the same frame as the next key: Esc u leaves greet(x), not the empty line
-4.5-stable::issue34-race-fast 9ef5d99c   # completion accepted in the same frame as the next key: Esc u leaves greet(x), not the empty line
 4.5-stable::pair-before-dot 7e878991   # ( typed right before .bar() gets no closer; Godot adds one
 4.5-stable::pair-docstring cd00a60f   # three double quotes give four quotes; Godot closes the docstring with three more
 4.5-stable::pair-in-comment 9ea60441   # ( typed in a comment gets a closer; Godot adds none in comments
@@ -37,8 +35,6 @@
 4.6.3-stable::enter-after-todo 59287276   # Enter after a comment that ends in a colon indents one level more; Godot ignores comments when it indents
 4.6.3-stable::enter-no-autoindent 950733fc   # Enter indents after if x: although Godot's Auto Indent is off
 4.6.3-stable::enter-no-autoindent-runtime 950733fc   # Enter indents after if x: although Godot's Auto Indent was turned off while the file is open
-4.6.3-stable::issue34-race 9ef5d99c   # completion accepted in the same frame as the next key: Esc u leaves greet(x), not the empty line
-4.6.3-stable::issue34-race-fast 9ef5d99c   # completion accepted in the same frame as the next key: Esc u leaves greet(x), not the empty line
 4.6.3-stable::pair-before-dot 7e878991   # ( typed right before .bar() gets no closer; Godot adds one
 4.6.3-stable::pair-docstring cd00a60f   # three double quotes give four quotes; Godot closes the docstring with three more
 4.6.3-stable::pair-in-comment 9ea60441   # ( typed in a comment gets a closer; Godot adds none in comments
@@ -58,8 +54,6 @@
 4.7.2-stable::enter-after-todo 59287276   # Enter after a comment that ends in a colon indents one level more; Godot ignores comments when it indents
 4.7.2-stable::enter-no-autoindent 950733fc   # Enter indents after if x: although Godot's Auto Indent is off
 4.7.2-stable::enter-no-autoindent-runtime 950733fc   # Enter indents after if x: although Godot's Auto Indent was turned off while the file is open
-4.7.2-stable::issue34-race 9ef5d99c   # completion accepted in the same frame as the next key: Esc u leaves greet(x), not the empty line
-4.7.2-stable::issue34-race-fast 9ef5d99c   # completion accepted in the same frame as the next key: Esc u leaves greet(x), not the empty line
 4.7.2-stable::pair-before-dot 7e878991   # ( typed right before .bar() gets no closer; Godot adds one
 4.7.2-stable::pair-docstring cd00a60f   # three double quotes give four quotes; Godot closes the docstring with three more
 4.7.2-stable::pair-in-comment 9ea60441   # ( typed in a comment gets a closer; Godot adds none in comments
@@ -79,8 +73,6 @@
 4.8-rc1::enter-after-todo 59287276   # Enter after a comment that ends in a colon indents one level more; Godot ignores comments when it indents
 4.8-rc1::enter-no-autoindent 950733fc   # Enter indents after if x: although Godot's Auto Indent is off
 4.8-rc1::enter-no-autoindent-runtime 950733fc   # Enter indents after if x: although Godot's Auto Indent was turned off while the file is open
-4.8-rc1::issue34-race 9ef5d99c   # completion accepted in the same frame as the next key: Esc u leaves greet(x), not the empty line
-4.8-rc1::issue34-race-fast 9ef5d99c   # completion accepted in the same frame as the next key: Esc u leaves greet(x), not the empty line
 4.8-rc1::pair-before-dot 7e878991   # ( typed right before .bar() gets no closer; Godot adds one
 4.8-rc1::pair-docstring cd00a60f   # three double quotes give four quotes; Godot closes the docstring with three more
 4.8-rc1::pair-in-comment 9ea60441   # ( typed in a comment gets a closer; Godot adds none in comments
