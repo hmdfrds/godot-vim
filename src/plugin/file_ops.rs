@@ -871,6 +871,37 @@ pub(crate) fn run_scenes<A>(action: A, call: impl FnOnce(A) -> bool) -> Outcome 
     Outcome::Scenes { saved }
 }
 
+/// [`run`] for the runner: a panic in the action still ends the op, so the
+/// ops behind it run.
+pub(crate) fn run_guarded<A>(act: Act<A>, call: impl FnOnce(A) -> bool) -> Outcome {
+    let menu = act.menu;
+    let failed = match menu {
+        FileOp::Close => Outcome::Closed { activated: false },
+        menu => Outcome::Ran {
+            menu,
+            activated: false,
+            before: Before::default(),
+        },
+    };
+    crate::safety::panic_guard("file op action", || run(act, call), failed)
+}
+
+/// [`run_scenes`] for the runner, as [`run_guarded`].
+pub(crate) fn run_scenes_guarded<A>(action: A, call: impl FnOnce(A) -> bool) -> Outcome {
+    crate::safety::panic_guard(
+        "file op action",
+        || run_scenes(action, call),
+        Outcome::Scenes { saved: false },
+    )
+}
+
+/// Exit, disable and panic recovery: every op goes, the head too, and the
+/// attach and detach calls held for the head's end with them.
+pub(crate) fn cancel_all<T>(held: &mut HeldCalls<T>) -> Vec<Op> {
+    held.clear();
+    with_queue(FileQueue::cancel_all)
+}
+
 /// `finish_file_op`: confirm and answer op `id`, then pop it. Returns the
 /// op to arm a runner for. A Close was answered before its action and is
 /// only popped here.
@@ -1292,8 +1323,8 @@ impl FileOpRunner {
         };
         let prepared = plugin.bind_mut().prepare_file_op(&op);
         let outcome = match prepared {
-            Prepared::Act(act) => run(act, Activation::activate),
-            Prepared::Scenes(action) => run_scenes(action, Activation::activate),
+            Prepared::Act(act) => run_guarded(act, Activation::activate),
+            Prepared::Scenes(action) => run_scenes_guarded(action, Activation::activate),
             Prepared::Done(outcome) => outcome,
             Prepared::Wait => {
                 log::debug!("file op {}: the switched tab is not attached yet", op.id);
@@ -1400,10 +1431,10 @@ impl GodotVimCore {
     }
 
     /// Exit, disable and panic recovery: disconnect the armed runner and
-    /// drop every op, the engine's requests with them.
+    /// drop every op and held call, the engine's requests with them.
     pub(super) fn cancel_file_ops(&mut self) {
         drop_armed_runner();
-        let ops = with_queue(FileQueue::cancel_all);
+        let ops = cancel_all(&mut self.held_calls);
         let Some(controller) = self.controller.as_mut() else {
             return;
         };

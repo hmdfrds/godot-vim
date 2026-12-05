@@ -1066,6 +1066,66 @@ fn panic_recovery_while_finishing() {
     assert!(!pending_for(editor()));
 }
 
+/// A panic inside the Godot action still ends the op: the flag clears, the
+/// request gets its error, and the op queued behind it runs.
+#[test]
+fn a_panic_in_the_action_ends_the_op_and_the_next_runs() {
+    let mut h = Harness::deferring_files("one\n");
+    h.feed("ix<Esc>:w<CR>");
+    let mut port = MockPort::new(&mut h);
+    let save = port.enqueue().unwrap();
+    port.h.feed(":q<CR>");
+    assert!(port.enqueue().is_none(), "queued behind the save");
+    let Fire::Run(op) = with_queue(|q| fire(q, save.id, false)) else {
+        panic!("not armed");
+    };
+    let Prepared::Act(act) = prepare(&mut port, &op) else {
+        panic!("no action");
+    };
+    let outcome = run_guarded(act, |()| -> bool { panic!("in the action") });
+    assert!(!in_flight());
+    assert!(with_queue(|q| q.ended(save.id, outcome)));
+    let close = finish(&mut port, save.id).expect("the :q runs next");
+    assert_eq!(
+        error_text(&port.status()),
+        "not written: Godot's Save did not run"
+    );
+    assert!(!port.h.has_pending_request(save.request.unwrap()));
+
+    let Fire::Run(op) = with_queue(|q| fire(q, close.id, false)) else {
+        panic!("not armed");
+    };
+    let outcome = match prepare(&mut port, &op) {
+        Prepared::Act(act) => run_guarded(act, |()| -> bool { panic!("in the action") }),
+        Prepared::Done(outcome) => outcome,
+        _ => panic!("no close"),
+    };
+    assert!(with_queue(|q| q.ended(close.id, outcome)));
+    assert!(finish(&mut port, close.id).is_none());
+    assert_eq!(with_queue(|q| q.state()), HeadState::Idle);
+}
+
+/// Panic recovery, exit and disable: a Running head and the held attach
+/// and detach go, and the next request arms at once.
+#[test]
+fn cancel_all_leaves_the_queue_usable() {
+    reset();
+    let mut held = HeldCalls::default();
+    let q_req = |n| with_queue(|q| q.request(req(n, FileStep::Save, editor()), n));
+    let op = q_req(1).unwrap();
+    assert!(q_req(2).is_none());
+    assert!(with_queue(|q| q.begin(op.id)).is_some());
+    held.hold(HeldCall::Attach(7));
+    held.hold(HeldCall::Detach);
+    assert_eq!(cancel_all(&mut held).len(), 2);
+    assert!(held.take().is_empty());
+    assert_eq!(with_queue(|q| q.state()), HeadState::Idle);
+    assert!(!with_queue(|q| q.ended(op.id, Outcome::Done)), "a late end");
+    let next = q_req(3).expect("armed at once");
+    assert_eq!(with_queue(|q| q.state()), HeadState::Armed(next.id));
+    reset();
+}
+
 /// The tab changed between the request and its frame: refuse, act on
 /// nothing.
 #[test]
