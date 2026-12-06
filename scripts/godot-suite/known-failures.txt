@@ -15,6 +15,13 @@
 4.5-stable::enter-after-todo 59287276   # Enter after a comment that ends in a colon indents one level more; Godot ignores comments when it indents
 4.5-stable::enter-no-autoindent 950733fc   # Enter indents after if x: although Godot's Auto Indent is off
 4.5-stable::enter-no-autoindent-runtime 950733fc   # Enter indents after if x: although Godot's Auto Indent was turned off while the file is open
+4.5-stable::j-count-pair 1fa8f0a4   # needs 2.0.0: insert record: 2A(x<Esc> repeats ( without the closer Godot added, giving a(x(x)
+4.5-stable::j-dot-bs-start 68d4d3d7   # needs 2.0.0: insert record: . does not repeat the Backspaces Godot typed past the insert start
+4.5-stable::j-dot-del b34065f4   # needs 2.0.0: insert record: . does not repeat the <Del> typed in Insert
+4.5-stable::j-dot-enter-todo 37904f56   # needs 2.0.0: godot typing: Enter after a comment ending in a colon indents one level more; Godot ignores comments when it indents
+4.5-stable::j-macro-cbs 88a92e9d   # needs 2.0.0: insert record: the macro replays the text typed before Ctrl+Backspace, not what Ctrl+Backspace left
+4.5-stable::j-macro-pair-comment 31313dd7   # needs 2.0.0: godot typing: ( typed and replayed in a comment gets a closer; Godot adds none in comments
+4.5-stable::j-macro-todo-enter 039e0ca4   # needs 2.0.0: godot typing: Enter after a comment ending in a colon indents one level more, typed and replayed; Godot ignores comments
 4.5-stable::pair-before-dot 7e878991   # ( typed right before .bar() gets no closer; Godot adds one
 4.5-stable::pair-docstring cd00a60f   # three double quotes give four quotes; Godot closes the docstring with three more
 4.5-stable::pair-in-comment 9ea60441   # ( typed in a comment gets a closer; Godot adds none in comments
@@ -22,6 +29,33 @@
 4.5-stable::palette a1bd0bd4   # Ctrl+Shift+P in Insert does not reach Godot, so the Command Palette does not open
 4.5-stable::undo-ctrl-o b5632be3   # vim-core types the text after Insert <C-o>x outside any undo group: u leaves afoobarc, not afoobc
 4.5-stable::undo-insert-session 85cd9be1   # u after an append leaves the caret past the end of the line instead of on its last character
+4.5-stable::x-count-enter 823561fc   # needs 2.0.0: insert record: the last line of 2Ax<CR><Esc> keeps its indent; Vim removes indent nothing was typed after
+4.5-stable::x-ct-dot 618385bf   # documented in 2.0.0: <C-t> and <C-d> mid-Insert are not in ., so . repeats the typed text without the indent <C-t> added
+4.5-stable::x-ctrlz-insert 24640941   # needs 2.0.0: godot typing: Ctrl+Z in Insert undoes the last typed character, not the typing run as Godot does
+4.5-stable::x-ctrlz-insert-session-fast f82d3186   # needs 2.0.0: godot typing: Ctrl+Z after an Insert session undoes its last character, not the session that u undoes
+4.5-stable::x-cw-dot beb0bb2d   # needs 2.0.0: insert record: . repeats the text typed before <C-w>, not what <C-w> left
+4.5-stable::x-cw-dot-fast beb0bb2d   # needs 2.0.0: insert record: . repeats the text typed before <C-w>, not what <C-w> left
+4.5-stable::x-docstring-bs 1df1e35c   # needs 2.0.0: godot typing: Backspace after three double quotes leaves two quotes; in Godot it removes all of them
+4.5-stable::x-docstring-skip 59b54584   # needs 2.0.0: godot typing: four double quotes stay four; Godot closes the docstring with three more and types the fourth over one
+4.5-stable::x-dot-arrow 6f213bb0   # needs 2.0.0: insert record: . after Aab<Left>c<Esc> inserts c after the cursor; Vim repeats it as an insert before the cursor
+4.5-stable::x-dot-pair-fast 2fd8f90d   # needs 2.0.0: insert record: . after i( with Auto Brace Complete on repeats the ( without the closer Godot added
+4.5-stable::x-enter-bracket-mid 2f2f19e1   # needs 2.0.0: godot typing: Enter after [ with items following does not indent the next line; Godot indents it
+4.5-stable::x-enter-comment-colon 55a2bb03   # needs 2.0.0: godot typing: Enter after a trailing comment ending in a colon indents; Godot ignores comments when it indents
+4.5-stable::x-enter-mid-space 6ff2e7f7   # needs 2.0.0: godot typing: Enter before a space drops the space; Godot keeps it
+4.5-stable::x-enter-paren-spaces 7ee30ef6   # needs 2.0.0: godot typing: Enter between () keeps the closer on the caret's line; Godot puts it on a line of its own
+4.5-stable::x-home-mid 93d8888a   # needs 2.0.0: godot typing: Home in Insert goes to column 0; Godot's Home goes to the first non-blank
+4.5-stable::x-mc-native b962795f   # needs 2.0.0: key route: Ctrl+Shift+Down in Insert does not reach Godot, so no caret is added
+4.5-stable::x-o-colon-b 629dfbcd   # needs 2.0.0: godot rules: O above if x: indents one level more; Godot's Ctrl+Shift+Enter keeps the line's indent
+4.5-stable::x-o-noai 950733fc   # needs 2.0.0: godot rules: o after if x: indents although Godot's Auto Indent is off
+4.5-stable::x-pair-in-string 2e81778a   # needs 2.0.0: godot typing: ( typed in a string gets no closer; Godot adds one
+4.5-stable::x-quote-in-string 9c6696a3   # needs 2.0.0: godot typing: ' typed in a double-quoted string gets a closer; Godot adds none there
+4.5-stable::x-undo-enter 9d34dfb2   # needs 2.0.0: godot typing: Ctrl+Z in Insert undoes the last typed character; Godot undoes the last typing run
+4.5-stable::xp-ctrl-shift-down 1efaa623   # needs 2.0.0: key route: Ctrl+Shift+Down in Insert does not reach Godot, so no caret is added
+4.5-stable::xp-shift-enter 950733fc   # needs 2.0.0: key route: Shift+Enter types a newline (Vim's <S-CR>); Godot before 4.7 binds Shift+Enter to nothing
+4.5-stable::xv-dot-enter-pair 3cfce66f   # needs 2.0.0: godot typing: Enter between () keeps the closer on the caret's line, so . and the following jj land elsewhere than Godot's typing
+4.5-stable::xv-dot-pair-dot ce4f8241   # needs 2.0.0: godot typing: ( typed and repeated right before .bar() gets no closer; Godot adds one
+4.5-stable::xv-macro-enter-pair 99d97a65   # needs 2.0.0: godot typing: Enter between () keeps the closer on the caret's line, so the macro's jj lands elsewhere than Godot's typing
+4.5-stable::xv-macro-pair-dot ce4f8241   # needs 2.0.0: godot typing: ( typed and replayed right before .bar() gets no closer; Godot adds one
 4.6.3-stable::comp-pgdn-fast e81e4ff4   # PageDown in Insert before the popup opens goes to vim-core and does not move the caret down a page as TextEdit does, so Enter splits another line
 4.6.3-stable::comp-replace-fast f1c72395   # Shift+Enter with no popup types a newline (Vim's <S-CR>); Godot before 4.7 binds Shift+Enter to nothing outside the popup
 4.6.3-stable::comp-replace-no-stab ebdea036   # after Shift+Tab dedents the line with the popup open, godot-vim opens the popup again at its first row; Godot keeps the highlighted row
@@ -35,6 +69,13 @@
 4.6.3-stable::enter-after-todo 59287276   # Enter after a comment that ends in a colon indents one level more; Godot ignores comments when it indents
 4.6.3-stable::enter-no-autoindent 950733fc   # Enter indents after if x: although Godot's Auto Indent is off
 4.6.3-stable::enter-no-autoindent-runtime 950733fc   # Enter indents after if x: although Godot's Auto Indent was turned off while the file is open
+4.6.3-stable::j-count-pair 1fa8f0a4   # needs 2.0.0: insert record: 2A(x<Esc> repeats ( without the closer Godot added, giving a(x(x)
+4.6.3-stable::j-dot-bs-start 68d4d3d7   # needs 2.0.0: insert record: . does not repeat the Backspaces Godot typed past the insert start
+4.6.3-stable::j-dot-del b34065f4   # needs 2.0.0: insert record: . does not repeat the <Del> typed in Insert
+4.6.3-stable::j-dot-enter-todo 37904f56   # needs 2.0.0: godot typing: Enter after a comment ending in a colon indents one level more; Godot ignores comments when it indents
+4.6.3-stable::j-macro-cbs 88a92e9d   # needs 2.0.0: insert record: the macro replays the text typed before Ctrl+Backspace, not what Ctrl+Backspace left
+4.6.3-stable::j-macro-pair-comment 31313dd7   # needs 2.0.0: godot typing: ( typed and replayed in a comment gets a closer; Godot adds none in comments
+4.6.3-stable::j-macro-todo-enter 039e0ca4   # needs 2.0.0: godot typing: Enter after a comment ending in a colon indents one level more, typed and replayed; Godot ignores comments
 4.6.3-stable::pair-before-dot 7e878991   # ( typed right before .bar() gets no closer; Godot adds one
 4.6.3-stable::pair-docstring cd00a60f   # three double quotes give four quotes; Godot closes the docstring with three more
 4.6.3-stable::pair-in-comment 9ea60441   # ( typed in a comment gets a closer; Godot adds none in comments
@@ -42,6 +83,33 @@
 4.6.3-stable::palette a1bd0bd4   # Ctrl+Shift+P in Insert does not reach Godot, so the Command Palette does not open
 4.6.3-stable::undo-ctrl-o b5632be3   # vim-core types the text after Insert <C-o>x outside any undo group: u leaves afoobarc, not afoobc
 4.6.3-stable::undo-insert-session 85cd9be1   # u after an append leaves the caret past the end of the line instead of on its last character
+4.6.3-stable::x-count-enter 823561fc   # needs 2.0.0: insert record: the last line of 2Ax<CR><Esc> keeps its indent; Vim removes indent nothing was typed after
+4.6.3-stable::x-ct-dot 618385bf   # documented in 2.0.0: <C-t> and <C-d> mid-Insert are not in ., so . repeats the typed text without the indent <C-t> added
+4.6.3-stable::x-ctrlz-insert 24640941   # needs 2.0.0: godot typing: Ctrl+Z in Insert undoes the last typed character, not the typing run as Godot does
+4.6.3-stable::x-ctrlz-insert-session-fast f82d3186   # needs 2.0.0: godot typing: Ctrl+Z after an Insert session undoes its last character, not the session that u undoes
+4.6.3-stable::x-cw-dot beb0bb2d   # needs 2.0.0: insert record: . repeats the text typed before <C-w>, not what <C-w> left
+4.6.3-stable::x-cw-dot-fast beb0bb2d   # needs 2.0.0: insert record: . repeats the text typed before <C-w>, not what <C-w> left
+4.6.3-stable::x-docstring-bs 1df1e35c   # needs 2.0.0: godot typing: Backspace after three double quotes leaves two quotes; in Godot it removes all of them
+4.6.3-stable::x-docstring-skip 59b54584   # needs 2.0.0: godot typing: four double quotes stay four; Godot closes the docstring with three more and types the fourth over one
+4.6.3-stable::x-dot-arrow 6f213bb0   # needs 2.0.0: insert record: . after Aab<Left>c<Esc> inserts c after the cursor; Vim repeats it as an insert before the cursor
+4.6.3-stable::x-dot-pair-fast 2fd8f90d   # needs 2.0.0: insert record: . after i( with Auto Brace Complete on repeats the ( without the closer Godot added
+4.6.3-stable::x-enter-bracket-mid 2f2f19e1   # needs 2.0.0: godot typing: Enter after [ with items following does not indent the next line; Godot indents it
+4.6.3-stable::x-enter-comment-colon 55a2bb03   # needs 2.0.0: godot typing: Enter after a trailing comment ending in a colon indents; Godot ignores comments when it indents
+4.6.3-stable::x-enter-mid-space 6ff2e7f7   # needs 2.0.0: godot typing: Enter before a space drops the space; Godot keeps it
+4.6.3-stable::x-enter-paren-spaces 7ee30ef6   # needs 2.0.0: godot typing: Enter between () keeps the closer on the caret's line; Godot puts it on a line of its own
+4.6.3-stable::x-home-mid 93d8888a   # needs 2.0.0: godot typing: Home in Insert goes to column 0; Godot's Home goes to the first non-blank
+4.6.3-stable::x-mc-native b962795f   # needs 2.0.0: key route: Ctrl+Shift+Down in Insert does not reach Godot, so no caret is added
+4.6.3-stable::x-o-colon-b 629dfbcd   # needs 2.0.0: godot rules: O above if x: indents one level more; Godot's Ctrl+Shift+Enter keeps the line's indent
+4.6.3-stable::x-o-noai 950733fc   # needs 2.0.0: godot rules: o after if x: indents although Godot's Auto Indent is off
+4.6.3-stable::x-pair-in-string 2e81778a   # needs 2.0.0: godot typing: ( typed in a string gets no closer; Godot adds one
+4.6.3-stable::x-quote-in-string 9c6696a3   # needs 2.0.0: godot typing: ' typed in a double-quoted string gets a closer; Godot adds none there
+4.6.3-stable::x-undo-enter 9d34dfb2   # needs 2.0.0: godot typing: Ctrl+Z in Insert undoes the last typed character; Godot undoes the last typing run
+4.6.3-stable::xp-ctrl-shift-down 1efaa623   # needs 2.0.0: key route: Ctrl+Shift+Down in Insert does not reach Godot, so no caret is added
+4.6.3-stable::xp-shift-enter 950733fc   # needs 2.0.0: key route: Shift+Enter types a newline (Vim's <S-CR>); Godot before 4.7 binds Shift+Enter to nothing
+4.6.3-stable::xv-dot-enter-pair 3cfce66f   # needs 2.0.0: godot typing: Enter between () keeps the closer on the caret's line, so . and the following jj land elsewhere than Godot's typing
+4.6.3-stable::xv-dot-pair-dot ce4f8241   # needs 2.0.0: godot typing: ( typed and repeated right before .bar() gets no closer; Godot adds one
+4.6.3-stable::xv-macro-enter-pair 99d97a65   # needs 2.0.0: godot typing: Enter between () keeps the closer on the caret's line, so the macro's jj lands elsewhere than Godot's typing
+4.6.3-stable::xv-macro-pair-dot ce4f8241   # needs 2.0.0: godot typing: ( typed and replayed right before .bar() gets no closer; Godot adds one
 4.7.2-stable::comp-pgdn-fast e81e4ff4   # PageDown in Insert before the popup opens goes to vim-core and does not move the caret down a page as TextEdit does, so Enter splits another line
 4.7.2-stable::comp-replace-no-stab ebdea036   # after Shift+Tab dedents the line with the popup open, godot-vim opens the popup again at its first row; Godot keeps the highlighted row
 4.7.2-stable::ctrl-o-dd e088c1d5   # after Insert <C-o>dd the caret keeps its old column instead of the one dd leaves, so y lands mid-line: bayr, not ybar
@@ -54,6 +122,13 @@
 4.7.2-stable::enter-after-todo 59287276   # Enter after a comment that ends in a colon indents one level more; Godot ignores comments when it indents
 4.7.2-stable::enter-no-autoindent 950733fc   # Enter indents after if x: although Godot's Auto Indent is off
 4.7.2-stable::enter-no-autoindent-runtime 950733fc   # Enter indents after if x: although Godot's Auto Indent was turned off while the file is open
+4.7.2-stable::j-count-pair 1fa8f0a4   # needs 2.0.0: insert record: 2A(x<Esc> repeats ( without the closer Godot added, giving a(x(x)
+4.7.2-stable::j-dot-bs-start 68d4d3d7   # needs 2.0.0: insert record: . does not repeat the Backspaces Godot typed past the insert start
+4.7.2-stable::j-dot-del b34065f4   # needs 2.0.0: insert record: . does not repeat the <Del> typed in Insert
+4.7.2-stable::j-dot-enter-todo 37904f56   # needs 2.0.0: godot typing: Enter after a comment ending in a colon indents one level more; Godot ignores comments when it indents
+4.7.2-stable::j-macro-cbs 88a92e9d   # needs 2.0.0: insert record: the macro replays the text typed before Ctrl+Backspace, not what Ctrl+Backspace left
+4.7.2-stable::j-macro-pair-comment 31313dd7   # needs 2.0.0: godot typing: ( typed and replayed in a comment gets a closer; Godot adds none in comments
+4.7.2-stable::j-macro-todo-enter 039e0ca4   # needs 2.0.0: godot typing: Enter after a comment ending in a colon indents one level more, typed and replayed; Godot ignores comments
 4.7.2-stable::pair-before-dot 7e878991   # ( typed right before .bar() gets no closer; Godot adds one
 4.7.2-stable::pair-docstring cd00a60f   # three double quotes give four quotes; Godot closes the docstring with three more
 4.7.2-stable::pair-in-comment 9ea60441   # ( typed in a comment gets a closer; Godot adds none in comments
@@ -61,6 +136,32 @@
 4.7.2-stable::palette a1bd0bd4   # Ctrl+Shift+P in Insert does not reach Godot, so the Command Palette does not open
 4.7.2-stable::undo-ctrl-o b5632be3   # vim-core types the text after Insert <C-o>x outside any undo group: u leaves afoobarc, not afoobc
 4.7.2-stable::undo-insert-session 85cd9be1   # u after an append leaves the caret past the end of the line instead of on its last character
+4.7.2-stable::x-count-enter 823561fc   # needs 2.0.0: insert record: the last line of 2Ax<CR><Esc> keeps its indent; Vim removes indent nothing was typed after
+4.7.2-stable::x-ct-dot 618385bf   # documented in 2.0.0: <C-t> and <C-d> mid-Insert are not in ., so . repeats the typed text without the indent <C-t> added
+4.7.2-stable::x-ctrlz-insert 24640941   # needs 2.0.0: godot typing: Ctrl+Z in Insert undoes the last typed character, not the typing run as Godot does
+4.7.2-stable::x-ctrlz-insert-session-fast f82d3186   # needs 2.0.0: godot typing: Ctrl+Z after an Insert session undoes its last character, not the session that u undoes
+4.7.2-stable::x-cw-dot beb0bb2d   # needs 2.0.0: insert record: . repeats the text typed before <C-w>, not what <C-w> left
+4.7.2-stable::x-cw-dot-fast beb0bb2d   # needs 2.0.0: insert record: . repeats the text typed before <C-w>, not what <C-w> left
+4.7.2-stable::x-docstring-bs 1df1e35c   # needs 2.0.0: godot typing: Backspace after three double quotes leaves two quotes; in Godot it removes all of them
+4.7.2-stable::x-docstring-skip 59b54584   # needs 2.0.0: godot typing: four double quotes stay four; Godot closes the docstring with three more and types the fourth over one
+4.7.2-stable::x-dot-arrow 6f213bb0   # needs 2.0.0: insert record: . after Aab<Left>c<Esc> inserts c after the cursor; Vim repeats it as an insert before the cursor
+4.7.2-stable::x-dot-pair-fast 2fd8f90d   # needs 2.0.0: insert record: . after i( with Auto Brace Complete on repeats the ( without the closer Godot added
+4.7.2-stable::x-enter-bracket-mid 2f2f19e1   # needs 2.0.0: godot typing: Enter after [ with items following does not indent the next line; Godot indents it
+4.7.2-stable::x-enter-comment-colon 55a2bb03   # needs 2.0.0: godot typing: Enter after a trailing comment ending in a colon indents; Godot ignores comments when it indents
+4.7.2-stable::x-enter-mid-space 6ff2e7f7   # needs 2.0.0: godot typing: Enter before a space drops the space; Godot keeps it
+4.7.2-stable::x-enter-paren-spaces 7ee30ef6   # needs 2.0.0: godot typing: Enter between () keeps the closer on the caret's line; Godot puts it on a line of its own
+4.7.2-stable::x-home-mid 93d8888a   # needs 2.0.0: godot typing: Home in Insert goes to column 0; Godot's Home goes to the first non-blank
+4.7.2-stable::x-mc-native b962795f   # needs 2.0.0: key route: Ctrl+Shift+Down in Insert does not reach Godot, so no caret is added
+4.7.2-stable::x-o-colon-b 629dfbcd   # needs 2.0.0: godot rules: O above if x: indents one level more; Godot's Ctrl+Shift+Enter keeps the line's indent
+4.7.2-stable::x-o-noai 950733fc   # needs 2.0.0: godot rules: o after if x: indents although Godot's Auto Indent is off
+4.7.2-stable::x-pair-in-string 2e81778a   # needs 2.0.0: godot typing: ( typed in a string gets no closer; Godot adds one
+4.7.2-stable::x-quote-in-string 9c6696a3   # needs 2.0.0: godot typing: ' typed in a double-quoted string gets a closer; Godot adds none there
+4.7.2-stable::x-undo-enter 9d34dfb2   # needs 2.0.0: godot typing: Ctrl+Z in Insert undoes the last typed character; Godot undoes the last typing run
+4.7.2-stable::xp-ctrl-shift-down 1efaa623   # needs 2.0.0: key route: Ctrl+Shift+Down in Insert does not reach Godot, so no caret is added
+4.7.2-stable::xv-dot-enter-pair 3cfce66f   # needs 2.0.0: godot typing: Enter between () keeps the closer on the caret's line, so . and the following jj land elsewhere than Godot's typing
+4.7.2-stable::xv-dot-pair-dot ce4f8241   # needs 2.0.0: godot typing: ( typed and repeated right before .bar() gets no closer; Godot adds one
+4.7.2-stable::xv-macro-enter-pair 99d97a65   # needs 2.0.0: godot typing: Enter between () keeps the closer on the caret's line, so the macro's jj lands elsewhere than Godot's typing
+4.7.2-stable::xv-macro-pair-dot ce4f8241   # needs 2.0.0: godot typing: ( typed and replayed right before .bar() gets no closer; Godot adds one
 4.8-rc1::comp-pgdn-fast e81e4ff4   # PageDown in Insert before the popup opens goes to vim-core and does not move the caret down a page as TextEdit does, so Enter splits another line
 4.8-rc1::comp-replace-no-stab ebdea036   # after Shift+Tab dedents the line with the popup open, godot-vim opens the popup again; Godot 4.8 closes it once the caret moved past its last filter
 4.8-rc1::ctrl-o-dd e088c1d5   # after Insert <C-o>dd the caret keeps its old column instead of the one dd leaves, so y lands mid-line: bayr, not ybar
@@ -73,6 +174,13 @@
 4.8-rc1::enter-after-todo 59287276   # Enter after a comment that ends in a colon indents one level more; Godot ignores comments when it indents
 4.8-rc1::enter-no-autoindent 950733fc   # Enter indents after if x: although Godot's Auto Indent is off
 4.8-rc1::enter-no-autoindent-runtime 950733fc   # Enter indents after if x: although Godot's Auto Indent was turned off while the file is open
+4.8-rc1::j-count-pair 1fa8f0a4   # needs 2.0.0: insert record: 2A(x<Esc> repeats ( without the closer Godot added, giving a(x(x)
+4.8-rc1::j-dot-bs-start 68d4d3d7   # needs 2.0.0: insert record: . does not repeat the Backspaces Godot typed past the insert start
+4.8-rc1::j-dot-del b34065f4   # needs 2.0.0: insert record: . does not repeat the <Del> typed in Insert
+4.8-rc1::j-dot-enter-todo 37904f56   # needs 2.0.0: godot typing: Enter after a comment ending in a colon indents one level more; Godot ignores comments when it indents
+4.8-rc1::j-macro-cbs 88a92e9d   # needs 2.0.0: insert record: the macro replays the text typed before Ctrl+Backspace, not what Ctrl+Backspace left
+4.8-rc1::j-macro-pair-comment 31313dd7   # needs 2.0.0: godot typing: ( typed and replayed in a comment gets a closer; Godot adds none in comments
+4.8-rc1::j-macro-todo-enter 039e0ca4   # needs 2.0.0: godot typing: Enter after a comment ending in a colon indents one level more, typed and replayed; Godot ignores comments
 4.8-rc1::pair-before-dot 7e878991   # ( typed right before .bar() gets no closer; Godot adds one
 4.8-rc1::pair-docstring cd00a60f   # three double quotes give four quotes; Godot closes the docstring with three more
 4.8-rc1::pair-in-comment 9ea60441   # ( typed in a comment gets a closer; Godot adds none in comments
@@ -80,3 +188,29 @@
 4.8-rc1::palette a1bd0bd4   # Ctrl+Shift+P in Insert does not reach Godot, so the Command Palette does not open
 4.8-rc1::undo-ctrl-o b5632be3   # vim-core types the text after Insert <C-o>x outside any undo group: u leaves afoobarc, not afoobc
 4.8-rc1::undo-insert-session 85cd9be1   # u after an append leaves the caret past the end of the line instead of on its last character
+4.8-rc1::x-count-enter 823561fc   # needs 2.0.0: insert record: the last line of 2Ax<CR><Esc> keeps its indent; Vim removes indent nothing was typed after
+4.8-rc1::x-ct-dot 618385bf   # documented in 2.0.0: <C-t> and <C-d> mid-Insert are not in ., so . repeats the typed text without the indent <C-t> added
+4.8-rc1::x-ctrlz-insert 24640941   # needs 2.0.0: godot typing: Ctrl+Z in Insert undoes the last typed character, not the typing run as Godot does
+4.8-rc1::x-ctrlz-insert-session-fast f82d3186   # needs 2.0.0: godot typing: Ctrl+Z after an Insert session undoes its last character, not the session that u undoes
+4.8-rc1::x-cw-dot beb0bb2d   # needs 2.0.0: insert record: . repeats the text typed before <C-w>, not what <C-w> left
+4.8-rc1::x-cw-dot-fast beb0bb2d   # needs 2.0.0: insert record: . repeats the text typed before <C-w>, not what <C-w> left
+4.8-rc1::x-docstring-bs 1df1e35c   # needs 2.0.0: godot typing: Backspace after three double quotes leaves two quotes; in Godot it removes all of them
+4.8-rc1::x-docstring-skip 59b54584   # needs 2.0.0: godot typing: four double quotes stay four; Godot closes the docstring with three more and types the fourth over one
+4.8-rc1::x-dot-arrow 6f213bb0   # needs 2.0.0: insert record: . after Aab<Left>c<Esc> inserts c after the cursor; Vim repeats it as an insert before the cursor
+4.8-rc1::x-dot-pair-fast 2fd8f90d   # needs 2.0.0: insert record: . after i( with Auto Brace Complete on repeats the ( without the closer Godot added
+4.8-rc1::x-enter-bracket-mid 2f2f19e1   # needs 2.0.0: godot typing: Enter after [ with items following does not indent the next line; Godot indents it
+4.8-rc1::x-enter-comment-colon 55a2bb03   # needs 2.0.0: godot typing: Enter after a trailing comment ending in a colon indents; Godot ignores comments when it indents
+4.8-rc1::x-enter-mid-space 6ff2e7f7   # needs 2.0.0: godot typing: Enter before a space drops the space; Godot keeps it
+4.8-rc1::x-enter-paren-spaces 7ee30ef6   # needs 2.0.0: godot typing: Enter between () keeps the closer on the caret's line; Godot puts it on a line of its own
+4.8-rc1::x-home-mid 93d8888a   # needs 2.0.0: godot typing: Home in Insert goes to column 0; Godot's Home goes to the first non-blank
+4.8-rc1::x-mc-native b962795f   # needs 2.0.0: key route: Ctrl+Shift+Down in Insert does not reach Godot, so no caret is added
+4.8-rc1::x-o-colon-b 629dfbcd   # needs 2.0.0: godot rules: O above if x: indents one level more; Godot's Ctrl+Shift+Enter keeps the line's indent
+4.8-rc1::x-o-noai 950733fc   # needs 2.0.0: godot rules: o after if x: indents although Godot's Auto Indent is off
+4.8-rc1::x-pair-in-string 2e81778a   # needs 2.0.0: godot typing: ( typed in a string gets no closer; Godot adds one
+4.8-rc1::x-quote-in-string 9c6696a3   # needs 2.0.0: godot typing: ' typed in a double-quoted string gets a closer; Godot adds none there
+4.8-rc1::x-undo-enter 9704d5e5   # needs 2.0.0: godot typing: Ctrl+Z in Insert undoes the last typed character; Godot undoes the last typing run
+4.8-rc1::xp-ctrl-shift-down 1efaa623   # needs 2.0.0: key route: Ctrl+Shift+Down in Insert does not reach Godot, so no caret is added
+4.8-rc1::xv-dot-enter-pair 3cfce66f   # needs 2.0.0: godot typing: Enter between () keeps the closer on the caret's line, so . and the following jj land elsewhere than Godot's typing
+4.8-rc1::xv-dot-pair-dot ce4f8241   # needs 2.0.0: godot typing: ( typed and repeated right before .bar() gets no closer; Godot adds one
+4.8-rc1::xv-macro-enter-pair 99d97a65   # needs 2.0.0: godot typing: Enter between () keeps the closer on the caret's line, so the macro's jj lands elsewhere than Godot's typing
+4.8-rc1::xv-macro-pair-dot ce4f8241   # needs 2.0.0: godot typing: ( typed and replayed right before .bar() gets no closer; Godot adds one

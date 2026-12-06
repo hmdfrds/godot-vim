@@ -37,6 +37,9 @@ mod undo_rules_tests;
 mod undo_trace_tests;
 
 #[cfg(test)]
+mod corpus_tests;
+
+#[cfg(test)]
 pub(crate) use mock_text_edit::MockTextEdit;
 
 #[cfg(test)]

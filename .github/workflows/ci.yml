@@ -106,6 +106,15 @@ jobs:
             target/aarch64-linux-android/release/libgodot_vim.so \
             target/x86_64-linux-android/release/libgodot_vim.so
 
+      # So a phone can run a PR's build before it is released.
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: libgodot_vim-android
+          path: |
+            target/aarch64-linux-android/release/libgodot_vim.so
+            target/x86_64-linux-android/release/libgodot_vim.so
+          retention-days: 14
+
   windows:
     name: Windows build
     # Built only, as release.yml builds it, so a Windows-only break shows on

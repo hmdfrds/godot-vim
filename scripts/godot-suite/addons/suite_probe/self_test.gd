@@ -7,6 +7,7 @@ extends SceneTree
 
 const C := preload("compare.gd")
 const S := preload("steps.gd")
+const K := preload("corpus.gd")
 const NAMES := {"<CR>": 1, "<Esc>": 1, "<Tab>": 1, "<lt>": 1, "<Space>": 1}
 
 var _fails: PackedStringArray = []
@@ -27,6 +28,7 @@ func _run() -> void:
 	_vacuity()
 	_defaults()
 	_opt_fields()
+	_corpus()
 	await _steps()
 	if _fails.is_empty():
 		print("SELFTEST: PASS")
@@ -116,6 +118,9 @@ func _vanilla() -> void:
 	var cn := C.with_defaults({"id": "t", "keys": "pri", "oracle": "vanilla", "compare": ["text"]})
 	_check(C.compare(cn, obs, {}, rec)["reasons"].is_empty(), "compare limits the fields")
 	_check(C.compare(c, obs, {"end": {"popup": "print"}}, rec)["reasons"].is_empty(), "a stated field wins over vanilla")
+	var ck := C.with_defaults({"id": "t", "keys": "qapriq@a", "vanilla_keys": "pri", "oracle": "vanilla"})
+	r = C.compare(ck, obs, {}, rec)
+	_check(r["reasons"].size() == 1 and str(r["reasons"][0]).begins_with("end popup: vanilla"), "with vanilla_keys the end snapshot is compared")
 
 
 func _digests() -> void:
@@ -144,6 +149,10 @@ func _staleness() -> void:
 	d = c.duplicate()
 	d["vkeys"] = "pr"
 	_check(C.case_hash(d) != h, "vkeys replace keys")
+	d = c.duplicate()
+	d["keys"] = "qapriq@a"
+	d["vanilla_keys"] = "pri"
+	_check(C.case_hash(d) == h, "vanilla_keys replace keys")
 	_check(not C.same(C.header("4.5-stable", "aa"), C.header("4.5-stable", "ab")), "the template hash is in the header")
 
 
@@ -167,6 +176,8 @@ func _defaults() -> void:
 	_check(C.check_case({"id": "t", "desc": "d", "keys": "x", "expect": {"end": {"top": 3}}}) == "", "top is a snapshot field")
 	_check(C.check_case({"id": "t", "keys": "x", "text": "a"}) != "", "text without caret is refused")
 	_check(C.check_case({"id": "t", "desc": "d", "keys": "x", "compare": ["dirty"], "expect": {"end": {"selection": null}}}) == "", "dirty and selection are snapshot fields")
+	_check(C.check_case({"id": "t", "desc": "d", "keys": "x", "vkeys": "y", "vanilla_keys": "z"}) != "", "vkeys and vanilla_keys together are refused")
+	_check(C.check_case({"id": "t", "desc": "d", "keys": "x", "vanilla_keys": "z", "expect": {"end": {"folded": []}}}) == "", "vanilla_keys and folded are known")
 	_check(C.version_at_least({"major": 4, "minor": 6, "patch": 1}, "4.6"), "4.6.1 is at least 4.6")
 	_check(not C.version_at_least({"major": 4, "minor": 5, "patch": 2}, "4.6"), "4.5.2 is below 4.6")
 
@@ -176,6 +187,19 @@ func _opt_fields() -> void:
 	_check(C.same(C.opt_fields({"compare": ["text", "selection"]}), ["selection"]), "compare names selection")
 	_check(C.same(C.opt_fields({"expect": {"undone": {"dirty": false}}}), ["dirty"]), "expect names dirty")
 	_check(C.same(C.opt_fields({"by_godot": {"4.5-stable": {"end": {"selection": null, "dirty": true}}}}), ["dirty", "selection"]), "by_godot names both")
+	_check(C.same(C.opt_fields({"compare": ["folded"]}), ["folded"]), "compare names folded")
+
+
+func _corpus() -> void:
+	for i in K.FIXTURES.size():
+		var lines := K.lines_of(i)
+		_check(not K.quiet_spots(lines).is_empty() and not K.pair_spots(lines).is_empty(), "corpus fixture %d has spots of every kind" % i)
+	var a := K.new().generate()
+	var b := K.new().generate()
+	_check(a.size() == K.COUNT and K.COUNT <= 2000, "the corpus has COUNT sequences, at most 2000")
+	_check(C.same(a, b), "the corpus is the same on every run")
+	_check(C.same(K.edit_of(PackedStringArray(["a", "b", "c"]), PackedStringArray(["a", "x", "y", "c"])), [1, 1, ["x", "y"]]), "an edit keeps the rows around it")
+	_check(C.same(K.edit_of(PackedStringArray(["a"]), PackedStringArray(["a"])), [1, 0, []]), "no change is an empty edit")
 
 
 # The text a case's line form starts from, at row base 4.
@@ -249,5 +273,9 @@ func _steps() -> void:
 	s = await _step(st, "<S-click:0,3>")
 	_check(C.same(s["selection"], ["pointer", [1, 0, 0, 3]]) or C.same(s["selection"], ["none", [1, 0, 0, 3]]), "a shift click selects from the caret: %s" % JSON.stringify(s))
 	_check(not st.run("<click:9,0>")["err"].is_empty() and not st.run("<select:0,99,0,0>")["err"].is_empty(), "a step outside the text is refused")
+	_check(S.folded(ce, C.EDIT_LINE).is_empty(), "nothing is folded at first")
+	ce.line_folding = true
+	ce.fold_line(C.EDIT_LINE - 1)
+	_check(C.same(S.folded(ce, C.EDIT_LINE), [-1]), "a fold reads in the case's rows: %s" % JSON.stringify(S.folded(ce, C.EDIT_LINE)))
 	ce.queue_free()
 	await process_frame

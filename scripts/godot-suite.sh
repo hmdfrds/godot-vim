@@ -21,6 +21,8 @@
 #   ... --bless                                 rewrite this Godot's pins
 #   ... --print ID                              print one case's snapshots as
 #                                               an expect block
+#   ... --corpus [--out DIR]                    record the vanilla typing
+#                                               corpus into corpus/
 #   ... --realtime                              without --fixed-fps; diagnostic
 #   ./scripts/godot-suite.sh --notes            the pins per Godot as Markdown
 #
@@ -37,7 +39,7 @@ PROBLEM_RE='^(ERROR|WARNING|SCRIPT ERROR|SHADER ERROR|UNKNOWN ERROR):|panicked a
 PORT_BASE=26005
 
 GODOT_BIN=${GODOT:-}; LIB=""; ADDON=""; ONLY=""; CASES="$SUITE/cases.jsonl"; CUSTOM=0
-JOBS=""; KEEP=""; RECORD=0; OUT=""; BLESS=0; PRINT=""; NOTES=0; REALTIME=0
+JOBS=""; KEEP=""; RECORD=0; OUT=""; BLESS=0; PRINT=""; NOTES=0; REALTIME=0; CORPUS=0
 while [ $# -gt 0 ]; do
   case "$1" in
     --godot) GODOT_BIN="$2"; shift ;;
@@ -48,12 +50,13 @@ while [ $# -gt 0 ]; do
     --jobs) JOBS="$2"; shift ;;
     --keep) KEEP="$2"; shift ;;
     --record) RECORD=1 ;;
+    --corpus) CORPUS=1 ;;
     --out) OUT="$2"; shift ;;
     --bless) BLESS=1 ;;
     --print) PRINT="$2"; shift ;;
     --notes) NOTES=1 ;;
     --realtime) REALTIME=1 ;;
-    -h|--help) sed -n '2,30p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    -h|--help) sed -n '2,32p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     *) echo "unknown argument: $1" >&2; exit 2 ;;
   esac
   shift
@@ -82,9 +85,11 @@ fi
 GODOT_BIN=$(realpath "$GODOT_BIN")
 [ "$RECORD" = 0 ] || [ "$BLESS" = 0 ] || die "--record and --bless do not mix"
 [ "$BLESS" = 0 ] || { [ -z "$ONLY" ] && [ "$CUSTOM" = 0 ]; } || die "--bless rewrites a whole version: drop --only and --cases"
-[ -z "$OUT" ] || [ "$RECORD" = 1 ] || die "--out goes with --record"
-if [ "$RECORD" = 1 ] && [ -z "$OUT" ] && [ -n "${CI:-}" ]; then
-  die "--record writes into the tree; on CI pass --out DIR"
+[ "$CORPUS" = 0 ] || { [ "$RECORD" = 0 ] && [ "$BLESS" = 0 ] && [ -z "$ONLY" ] && [ "$CUSTOM" = 0 ] && [ -z "$PRINT" ] && [ "$REALTIME" = 0 ]; } \
+  || die "--corpus runs alone: drop --record, --bless, --only, --cases, --print and --realtime"
+[ -z "$OUT" ] || [ "$RECORD" = 1 ] || [ "$CORPUS" = 1 ] || die "--out goes with --record or --corpus"
+if { [ "$RECORD" = 1 ] || [ "$CORPUS" = 1 ]; } && [ -z "$OUT" ] && [ -n "${CI:-}" ]; then
+  die "--record and --corpus write into the tree; on CI pass --out DIR"
 fi
 [ -z "$PRINT" ] || ONLY="$PRINT"
 [ -z "$LIB" ] || [ -z "$ADDON" ] || die "--lib and --addon do not mix"
@@ -116,6 +121,8 @@ if [ "$RECORD" = 1 ]; then
   done
   SEL=(${REC[@]+"${REC[@]}"})
   [ ${#SEL[@]} -gt 0 ] || die "no oracle vanilla case selected"
+  VARIANT=vanilla
+elif [ "$CORPUS" = 1 ]; then
   VARIANT=vanilla
 else
   VARIANT=plugin
@@ -192,10 +199,16 @@ if [ "$VARIANT" = plugin ]; then
     "$REPO/scripts/assemble-addon.sh" --lib "$LIB" --out "$WORK/addon" >/dev/null
     WHAT="library $LIB"
   fi
+elif [ "$CORPUS" = 1 ]; then
+  WHAT="vanilla, typing corpus"
 else
   WHAT="vanilla, recording"
 fi
-echo "godot $LABEL, $WHAT, ${#SEL[@]} cases, $JOBS editors (nproc $NPROC)"
+if [ "$CORPUS" = 1 ]; then
+  echo "godot $LABEL, $WHAT, one editor"
+else
+  echo "godot $LABEL, $WHAT, ${#SEL[@]} cases, $JOBS editors (nproc $NPROC)"
+fi
 
 make_base() {
   local v=$1 dir="$WORK/base/$1" plugins='"res://addons/suite_probe/plugin.cfg"'
@@ -274,6 +287,35 @@ merge_settings() {
     END { for (i = 1; i <= n; i++) print set[order[i]] }
   ' "$tres" > "$tres.new" && mv "$tres.new" "$tres"
 }
+
+# One vanilla editor types every sequence of corpus.gd and writes the results.
+if [ "$CORPUS" = 1 ]; then
+  CD="$WORK/corpus"
+  mkdir -p "$CD/home" "$CD/config/godot" "$CD/data" "$CD/cache/godot"
+  cp -a "$BASE" "$CD/project"
+  cp "$WORK/editor_settings.tres" "$CD/config/godot/editor_settings-$MINOR.tres"
+  cp "$W/cache/godot/$DOC" "$CD/cache/godot/"
+  guard "$CD/home" "$CD/config" "$CD/data" "$CD/cache"
+  code=0; CSTART=$(date +%s)
+  genv "$CD" SUITE_MODE=corpus SUITE_VARIANT=vanilla SUITE_GODOT="$LABEL" SUITE_ROOT="$ROOT" \
+    SUITE_KEYS="$SUITE/keys.tsv" SUITE_OUT="$CD/corpus.jsonl" \
+    timeout -k 10 1500 "$GODOT_BIN" --headless --editor "${FPS[@]}" \
+    --lsp-port "$PORT_BASE" --dap-port $((PORT_BASE + 1)) --path "$CD/project" \
+    > "$WORK/logs/corpus.raw" 2>&1 || code=$?
+  strip_ansi < "$WORK/logs/corpus.raw" > "$WORK/logs/corpus.log"
+  n=$(sed -n 's/^SUITE: CORPUS \([0-9]*\)$/\1/p' "$WORK/logs/corpus.log")
+  if [ "$code" -ne 0 ] || [ -z "$n" ] || [ "$n" = 0 ] || [ "$(grep -c . "$CD/corpus.jsonl")" != "$((n + 1))" ] \
+    || grep -E "$PROBLEM_RE" "$WORK/logs/corpus.log"; then
+    tail -n 20 "$WORK/logs/corpus.log"
+    echo "corpus failed (exit $code)" >&2
+    exit 1
+  fi
+  dest=${OUT:-$SUITE/corpus}
+  mkdir -p "$dest"
+  cp "$CD/corpus.jsonl" "$dest/$LABEL.jsonl"
+  echo "recorded $n sequences for $LABEL into $dest/$LABEL.jsonl ($(wc -c < "$dest/$LABEL.jsonl") bytes) in $(( $(date +%s) - CSTART )) s"
+  exit 0
+fi
 
 USERDIR="data/godot/app_userdata/godot-vim-suite"
 MODE=run
@@ -434,8 +476,8 @@ if [ "$MODE" = record ]; then
     [ ! -f "$vlog" ] || awk 'FILENAME == ARGV[1] { sub(/^\{"id":"/, ""); sub(/",$/, ""); skip[$0] = 1; next } !($1 in skip)' \
       "$WORK/rec.ids" "$vlog" >> "$WORK/rec.log"
   fi
-  { echo "$header"; sort "$WORK/rec.jsonl"; } > "$jsonl"
-  sort "$WORK/rec.log" > "$vlog"
+  { echo "$header"; LC_ALL=C sort "$WORK/rec.jsonl"; } > "$jsonl"
+  LC_ALL=C sort "$WORK/rec.log" > "$vlog"
   [ -s "$vlog" ] || rm -f "$vlog"
   echo "recorded $(grep -c . "$WORK/rec.ids" || true) of ${#SEL[@]} cases for $LABEL into $jsonl in ${ELAPSED} s ($timing)"
   exit "$recfail"

@@ -7,10 +7,12 @@ extends EditorPlugin
 
 const C := preload("compare.gd")
 const S := preload("steps.gd")
+const K := preload("corpus.gd")
 const MAIN := "res://main.gd"
 const SHADER := "res://t.gdshader"
 const WAIT_MS := 30000
 const WATCHDOG_MS := 90000
+const CORPUS_WATCHDOG_MS := 1200000
 const SET_FRAMES := 90
 
 var _mode := ""
@@ -55,8 +57,9 @@ func _exit_tree() -> void:
 func _process(_delta: float) -> void:
 	if _mode.is_empty() or _done:
 		return
-	if Time.get_ticks_msec() - _started > WATCHDOG_MS:
-		_fatal("watchdog: no result after %d s" % (WATCHDOG_MS / 1000))
+	var limit := CORPUS_WATCHDOG_MS if _mode == "corpus" else WATCHDOG_MS
+	if Time.get_ticks_msec() - _started > limit:
+		_fatal("watchdog: no result after %d s" % (limit / 1000))
 
 
 func _main() -> void:
@@ -68,6 +71,9 @@ func _main() -> void:
 		return
 	if _mode == "warmup":
 		await _warmup()
+		return
+	if _mode == "corpus":
+		await _corpus()
 		return
 	err = _load_case()
 	if not err.is_empty():
@@ -142,6 +148,83 @@ func _warmup() -> void:
 	_finish("SUITE-WARM %s" % _doc_cache(cache))
 
 
+# Types every sequence of corpus.gd into the script editor, from a fresh
+# text each time, and writes what vanilla Godot made of it to SUITE_OUT.
+func _corpus() -> void:
+	var e := _load_keys()
+	if not e.is_empty():
+		_fatal("corpus: " + e)
+		return
+	var fs := EditorInterface.get_resource_filesystem()
+	var deadline := Time.get_ticks_msec() + WAIT_MS
+	await _frames(2)
+	while fs.is_scanning():
+		if Time.get_ticks_msec() > deadline:
+			_fatal("corpus: filesystem scan did not finish")
+			return
+		await _frames(1)
+	# No popup may take a key.
+	var settings := {"text_editor/completion/code_complete_enabled": false}
+	await _apply_settings(settings)
+	EditorInterface.open_scene_from_path("res://main.tscn")
+	await _frames(10)
+	EditorInterface.set_main_screen_editor("Script")
+	EditorInterface.edit_script(load(MAIN))
+	await _frames(10)
+	var se := EditorInterface.get_script_editor().get_current_editor()
+	ce = se.get_base_editor() as CodeEdit if se else null
+	if ce == null:
+		_fatal("corpus: no CodeEdit holds main.gd")
+		return
+	_vp = ce.get_viewport()
+	ce.grab_focus()
+	await _frames(5)
+	var out := FileAccess.open(OS.get_environment("SUITE_OUT"), FileAccess.WRITE)
+	if out == null:
+		_fatal("corpus: cannot write " + OS.get_environment("SUITE_OUT"))
+		return
+	var gen := K.new().generate()
+	out.store_line(JSON.stringify({"format": K.FORMAT, "godot": _label, "seed": K.SEED,
+		"count": gen.size(), "fixtures": K.FIXTURES, "settings": settings}))
+	for n in gen.size():
+		var item: Dictionary = gen[n]
+		var fx: Dictionary = K.FIXTURES[item["f"]]
+		var at: Array = item["at"]
+		ce.cancel_code_completion()
+		ce.remove_secondary_carets()
+		ce.deselect()
+		ce.indent_use_spaces = fx["spaces"]
+		ce.indent_size = 4
+		ce.text = fx["text"]
+		ce.clear_undo_history()
+		if at.size() == 4:
+			ce.select(at[0], at[1], at[2], at[3])
+		else:
+			ce.set_caret_line(at[0])
+			ce.set_caret_column(at[1])
+		await _frames(1)
+		if not ce.has_focus():
+			_fatal("corpus: the CodeEdit lost focus before sequence %d" % n)
+			return
+		for t in C.tokens(item["keys"], _keys):
+			var ev := _event(t)
+			ev.pressed = true
+			_vp.push_input(ev)
+			await _frames(1)
+			var up := ev.duplicate() as InputEventKey
+			up.pressed = false
+			_vp.push_input(up)
+			await _frames(1)
+		var rec := {"n": n, "f": item["f"], "at": at, "keys": item["keys"],
+			"edit": K.edit_of(str(fx["text"]).split("\n"), ce.text.split("\n")),
+			"caret": [ce.get_caret_line(), ce.get_caret_column()]}
+		if ce.has_selection():
+			rec["sel"] = [ce.get_selection_origin_line(), ce.get_selection_origin_column()]
+		out.store_line(JSON.stringify(rec))
+	out.close()
+	_finish("SUITE: CORPUS %d" % gen.size())
+
+
 func _doc_cache(dir: String) -> String:
 	for f in DirAccess.get_files_at(dir):
 		if f.begins_with("editor_doc_cache") and f.ends_with(".res"):
@@ -172,8 +255,8 @@ func _load_case() -> String:
 	if not e.is_empty():
 		return e
 	var keys: Variant = _case["keys"]
-	if _variant == "vanilla" and _case.has("vkeys"):
-		keys = _case["vkeys"]
+	if _variant == "vanilla":
+		keys = _case.get("vanilla_keys", _case.get("vkeys", keys))
 	_toks = C.tokens(keys, _keys)
 	for t in _toks:
 		if C.is_harness(t):
@@ -489,6 +572,8 @@ func _snap() -> Dictionary:
 		s["dirty"] = S.dirty(ce)
 	if "selection" in _opt:
 		s["selection"] = S.selection(ce, row_base)
+	if "folded" in _opt:
+		s["folded"] = S.folded(ce, row_base)
 	return s
 
 
@@ -695,7 +780,7 @@ func _finish(line: String) -> void:
 		return
 	_done = true
 	print(line)
-	if _mode != "warmup" and not _case.is_empty():
+	if _mode == "corpus" or (_mode != "warmup" and not _case.is_empty()):
 		_teardown()
 	get_tree().quit(0)
 

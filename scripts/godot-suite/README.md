@@ -30,6 +30,7 @@ cargo build --release --locked
 | `--bless` | rewrite this Godot's lines in `known-failures.txt` from the run |
 | `--print ID` | run one case and print its snapshots as a ready `expect` block |
 | `--notes` | the pins and their reasons per version, as Markdown for release notes |
+| `--corpus [--out DIR]` | record the vanilla typing corpus into `corpus/<godot>.jsonl` (or into DIR); see "Typing corpus" |
 | `--realtime` | drop `--fixed-fps 60`; a diagnostic, never for recording or CI |
 
 Every local binary in turn:
@@ -81,6 +82,7 @@ runner reads `id`, `oracle` and `fixture` with grep.
 | `start` | `"normal"` | `"insert"`: godot-vim presses `a` (at the end of the line) or `i`, so typing starts in Insert at the same caret vanilla has |
 | `keys` | required | Vim notation, as a string or a list of strings |
 | `vkeys` | `keys` | the keys for vanilla, when they must differ; the `end` snapshot is then not compared with vanilla |
+| `vanilla_keys` | | the keys vanilla types for the same result, such as the replayed keys typed live when the plugin runs `.` or a macro (`qa(xq@a` against `(x(x`); every snapshot, `end` included, is compared with vanilla. Not with `vkeys` |
 | `gap_ms`, `settle_ms` | 120, 600 | wait after each key; length of `<wait>` |
 | `settings_before` | | Godot editor settings applied before the file opens; godot-vim keys are refused |
 | `settings` | | Godot editor settings applied after setup, before the keys |
@@ -95,7 +97,7 @@ runner reads `id`, `oracle` and `fixture` with grep.
 | `disk` | false | snapshots also hold the case file's text on disk |
 | `min_godot` | | below this version the case prints `SKIP` |
 | `oracle` | | `"vanilla"`: compare with vanilla Godot's recording for this exact Godot |
-| `compare` | `["text", "caret", "popup", "focus"]` | fields compared with vanilla; `carets` goes with `caret`. `dirty` and `selection` are taken only when `compare`, `expect` or `by_godot` names them |
+| `compare` | `["text", "caret", "popup", "focus"]` | fields compared with vanilla; `carets` goes with `caret`. `dirty`, `selection` and `folded` are taken only when `compare`, `expect` or `by_godot` names them |
 | `expect` | | `{"snapshot": {"field": value}}`, stated values |
 | `by_godot` | | `{"4.5-stable": {"snapshot": {"field": value}}}`, merged over `expect` on that version |
 | `note` | | why the expectation is what it is; required for a stated difference from vanilla |
@@ -158,12 +160,13 @@ after it is sent.
 | `disk` | the case file on disk, when the case sets `disk` | stated only |
 | `dirty` | `get_version() != get_saved_version()`: what the tab's `(*)` shows | stated, and with vanilla when named in `compare` |
 | `selection` | `null` when nothing is selected, else Godot's selection mode (`none`, `shift`, `pointer`, `word`, `line`) and `[origin_row, origin_col, caret_row, caret_col]` per caret with a selection: `["none", [0, 5, 1, 6]]` | stated, and with vanilla when named in `compare` |
+| `folded` | `get_folded_lines()`, sorted, counted as `caret` counts rows | stated, and with vanilla when named in `compare` |
 
 A stated `mode` never passes on a message: when the bar shows "3 lines
 yanked" the reading is `null` and the case says so. State `bar` where a
 message is the point. Option counts, node names, undo state and geometry
-are never recorded. `dirty` and `selection` are taken only in the cases that
-name them, so no other case's recording or digest changes.
+are never recorded. `dirty`, `selection` and `folded` are taken only in the
+cases that name them, so no other case's recording or digest changes.
 
 ## Expectations
 
@@ -182,6 +185,35 @@ name them, so no other case's recording or digest changes.
   although the keys type text, unless the case says `unchanged`.
 - **Intentional differences** from vanilla are stated with a `note`, so
   `known-failures.txt` lists defects only.
+
+## Typing corpus
+
+`--corpus` runs one vanilla editor that types every key sequence of
+`addons/suite_probe/corpus.gd` into the script editor and writes
+`corpus/<godot>.jsonl`, for a cargo test that checks a model of Godot's
+typing rules against it. The sequences come from a fixed seed with a
+generator of its own, so every Godot version gets the same 1,500: printable
+keys with pairs and quotes, Enter after a colon, typing in comments and
+strings, Backspace and Delete next to pairs, and Tab and Shift+Tab with and
+without a selection, over three fixture texts (one indented with spaces).
+Code completion is off, so no popup takes a key. Each sequence starts from
+the fixture's text with its undo history cleared; a key is a press, a frame,
+a release and a frame.
+
+The first line holds the format, the Godot version, the seed, the count, the
+fixture texts and the settings. Each other line is one sequence:
+
+| Field | Meaning |
+|---|---|
+| `n` | its number |
+| `f` | the fixture, an index into the header's `fixtures` |
+| `at` | the caret `[row, col]`, or a selection `[row, col, row, col]` from its origin to the caret; rows count from the top of the text |
+| `keys` | Vim notation, as in cases |
+| `edit` | `[first row, rows replaced, [new rows]]`: what the keys changed in the fixture's lines |
+| `caret` | the caret after the keys |
+| `sel` | the selection origin after the keys, when one is left |
+
+Record it again with the vanilla recordings whenever a Godot row moves.
 
 ## Pins
 
@@ -271,8 +303,11 @@ recording; delete the old version's file with the rest.
 Cases ported from the earlier live harnesses, with the ids they had there:
 `P-` and `V-` from the Insert-mode suite; `a`, `b`, `c`, `d` and `s` from
 the `:source` sets, `vimrc` and `configpath` from the editor_overrides
-checks; the others from the completion set. Fast variants come from the old
-fast profile. A case named twice merges rows that were the same.
+checks; `X-`, `XP-`, `XF-` and `J-` from the extra Insert typing sets of two
+prototype builds (B: B's set, A: A's set) and a review set; the others from
+the completion set. Fast variants come from the old fast profile. A case
+named twice merges rows that were the same; `-a` and `-b` split two ids that
+differed only in case.
 
 | Case | Earlier ids |
 |---|---|
@@ -456,3 +491,77 @@ fast profile. A case named twice merges rows that were the same.
 | `source-project-bs-map` | `d3` |
 | `override-project-vimrc` | `vimrc` |
 | `override-config-path` | `configpath` |
+| `x-enter-paren-spaces` | `X-enter-paren-spaces`, B |
+| `x-enter-bracket-mid` | `X-enter-bracket-mid`, B |
+| `x-enter-comment-colon` | `X-enter-comment-colon`, B |
+| `x-enter-paren-noai` | `X-enter-paren-noai`, B |
+| `x-enter-mid-space` | `X-enter-mid-space`, B |
+| `x-o-colon-a` | `X-o-colon`, B |
+| `x-o-colon-b` | `X-O-colon`, B |
+| `x-o-noai` | `X-o-noai`, B |
+| `x-pair-in-string` | `X-pair-in-string`, B |
+| `x-quote-in-string` | `X-quote-in-string`, B |
+| `x-docstring-bs` | `X-docstring-bs`, B |
+| `x-docstring-skip` | `X-docstring-skip`, B |
+| `x-pair-on-rt` | `X-pair-on-rt`, B |
+| `x-home-blank` | `X-home-blank`, B |
+| `x-home-mid` | `X-home-mid`, B |
+| `x-undo-enter` | `X-undo-enter`, B |
+| `x-undo-twice` | `X-undo-twice`, B |
+| `xv-macro-pair` | `X-macro-pair`, B |
+| `xv-macro-pair-dot` | `X-macro-pair-dot`, B |
+| `xv-macro-enter-pair` | `X-macro-enter-pair`, B |
+| `xv-dot-pair-dot` | `X-dot-pair-dot`, B |
+| `xv-dot-enter-pair` | `X-dot-enter-pair`, B |
+| `xp-ctrl-shift-down` | `XP-ctrl-shift-down`, A |
+| `xp-ctrl-v` | `XP-ctrl-v`, A |
+| `xp-shift-enter` | `XP-shift-enter`, A |
+| `xp-ctrl-bs` | `XP-ctrl-bs`, A |
+| `xp-ctrl-enter` | `XP-ctrl-enter`, A |
+| `xp-esc-popup` | `XP-esc-popup`, A |
+| `xp-insert-key` | `XP-insert-key`, A |
+| `x-dot-bs` | `X-dot-bs`, A |
+| `x-dot-arrow` | `X-dot-arrow`, A |
+| `x-undo-arrow` | `X-undo-arrow`, A |
+| `x-dot-tab` | `X-dot-tab`, A |
+| `x-dot-enter` | `X-dot-enter`, A |
+| `x-count-enter` | `X-count-enter`, A |
+| `x-jk-popup` | `X-jk-popup`, A |
+| `x-cw-dot` | `X-cw-dot`, A |
+| `x-ct-dot` | `X-ct-dot`, A |
+| `x-creg-dot` | `X-creg-dot`, A |
+| `x-macro-pair-closed` | `X-macro-pair`, A |
+| `x-macro-ai` | `X-macro-ai`, A |
+| `x-dot-comp` | `X-dot-comp`, A |
+| `x-dot-pair-x` | `X-dot-pair-x`, A |
+| `x-ctrlz-insert` | `X-ctrlz-insert`, A |
+| `x-sel-undo` | `X-sel-undo`, A |
+| `x-mc-native` | `X-mc-native`, A |
+| `x-dot-insert-fast` | `XF-dot-insert`, fast `dot-insert` |
+| `x-count-insert-fast` | `XF-count-insert`, fast `count-insert` |
+| `x-dot-pair-fast` | `XF-dot-pair`, fast `dot-pair` |
+| `x-dot-o-fast` | `XF-dot-o`, fast `dot-o` |
+| `x-dot-cw-fast` | `XF-dot-cw`, fast `dot-cw` |
+| `x-macro-insert-fast` | `XF-macro`, fast `macro-insert` |
+| `x-jk-escape-fast` | `XF-jk`, fast `jk-escape` |
+| `x-abbrev-space-fast` | `XF-abbrev`, fast `abbrev-space` |
+| `x-tw-comment-fast` | `XF-tw-comment`, fast `tw-comment` |
+| `x-creg-fast` | `XF-creg`, fast `creg` |
+| `x-cw-fast` | `XF-cw`, fast `cw` |
+| `x-ctrl-u-fast` | `XF-cu`, fast `ctrl-u` |
+| `x-block-insert-fast` | `XF-block-I`, fast `block-insert` |
+| `x-multicursor-alt-click-fast` | `XF-mc-alt`, fast `multicursor-alt-click` |
+| `x-ctrlz-insert-session-fast` | `XF-ctrlz-session`, fast `ctrlz-insert-session` |
+| `x-dot-bs-fast` | `XF-dot-bs`, fast `x-dot-bs` |
+| `x-cw-dot-fast` | `XF-cw-dot`, fast `x-cw-dot` |
+| `x-macro-pair-closed-fast` | `XF-macro-pair`, fast `x-macro-pair-closed` |
+| `x-macro-ai-fast` | `XF-macro-ai`, fast `x-macro-ai` |
+| `x-dot-pair-x-fast` | `XF-dot-pair-x`, fast `x-dot-pair-x` |
+| `j-dot-cbs` | `J-dot-cbs` |
+| `j-macro-cbs` | `J-macro-cbs` |
+| `j-macro-pair-comment` | `J-macro-pair-comment` |
+| `j-macro-todo-enter` | `J-macro-todo-enter` |
+| `j-count-pair` | `J-count-pair` |
+| `j-dot-del` | `J-dot-del` |
+| `j-dot-bs-start` | `J-dot-bs-start` |
+| `j-dot-enter-todo` | `J-dot-enter-todo` |

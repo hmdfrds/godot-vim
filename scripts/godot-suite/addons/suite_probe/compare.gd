@@ -22,17 +22,17 @@ const DEFAULTS := {
 
 const CASE_FIELDS := [
 	"id", "desc", "issue", "note", "file", "line", "row", "col", "text", "caret",
-	"start", "keys", "vkeys", "gap_ms", "settle_ms", "settings_before", "settings",
+	"start", "keys", "vkeys", "vanilla_keys", "gap_ms", "settle_ms", "settings_before", "settings",
 	"shortcuts", "sets", "carets", "fixture", "delivery", "modifier_events",
 	"chord_unicode", "unchanged", "disk", "min_godot", "oracle", "compare",
 	"expect", "by_godot",
 ]
 
-const SNAP_FIELDS := ["text", "caret", "carets", "top", "popup", "focus", "mode", "bar", "closed", "disk", "dirty", "selection"]
+const SNAP_FIELDS := ["text", "caret", "carets", "top", "popup", "focus", "mode", "bar", "closed", "disk", "dirty", "selection", "folded"]
 
 # Snapshot fields taken only when a case names them, so recordings and
 # digests of the cases that do not stay as they were.
-const OPT_FIELDS := ["dirty", "selection"]
+const OPT_FIELDS := ["dirty", "selection", "folded"]
 
 # TextEdit.SelectionMode, by value.
 const SELECTION_MODES := ["none", "shift", "pointer", "word", "line"]
@@ -93,6 +93,8 @@ static func check_case(c: Dictionary) -> String:
 			return "unknown compare field '%s'" % f
 	if c.has("oracle") and c["oracle"] != "vanilla":
 		return "oracle must be \"vanilla\""
+	if c.has("vkeys") and c.has("vanilla_keys"):
+		return "vkeys and vanilla_keys do not mix"
 	if c.has("text") != c.has("caret"):
 		return "text and caret go together"
 	if c.has("text") and (c.has("line") or c.has("row") or c.has("col")):
@@ -122,8 +124,9 @@ static func case_hash(c: Dictionary) -> String:
 	for k in INPUT_FIELDS:
 		if d.has(k):
 			keep[k] = d[k]
-	if d.has("vkeys"):
-		keep["keys"] = d["vkeys"]
+	for k in ["vkeys", "vanilla_keys"]:
+		if d.has(k):
+			keep["keys"] = d[k]
 	return JSON.stringify(keep).sha256_text()
 
 
