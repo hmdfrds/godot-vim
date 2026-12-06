@@ -7,6 +7,7 @@ extends SceneTree
 
 const C := preload("compare.gd")
 const S := preload("steps.gd")
+const K := preload("corpus.gd")
 const NAMES := {"<CR>": 1, "<Esc>": 1, "<Tab>": 1, "<lt>": 1, "<Space>": 1}
 
 var _fails: PackedStringArray = []
@@ -27,6 +28,7 @@ func _run() -> void:
 	_vacuity()
 	_defaults()
 	_opt_fields()
+	_corpus()
 	await _steps()
 	if _fails.is_empty():
 		print("SELFTEST: PASS")
@@ -186,6 +188,18 @@ func _opt_fields() -> void:
 	_check(C.same(C.opt_fields({"expect": {"undone": {"dirty": false}}}), ["dirty"]), "expect names dirty")
 	_check(C.same(C.opt_fields({"by_godot": {"4.5-stable": {"end": {"selection": null, "dirty": true}}}}), ["dirty", "selection"]), "by_godot names both")
 	_check(C.same(C.opt_fields({"compare": ["folded"]}), ["folded"]), "compare names folded")
+
+
+func _corpus() -> void:
+	for i in K.FIXTURES.size():
+		var lines := K.lines_of(i)
+		_check(not K.quiet_spots(lines).is_empty() and not K.pair_spots(lines).is_empty(), "corpus fixture %d has spots of every kind" % i)
+	var a := K.new().generate()
+	var b := K.new().generate()
+	_check(a.size() == K.COUNT and K.COUNT <= 2000, "the corpus has COUNT sequences, at most 2000")
+	_check(C.same(a, b), "the corpus is the same on every run")
+	_check(C.same(K.edit_of(PackedStringArray(["a", "b", "c"]), PackedStringArray(["a", "x", "y", "c"])), [1, 1, ["x", "y"]]), "an edit keeps the rows around it")
+	_check(C.same(K.edit_of(PackedStringArray(["a"]), PackedStringArray(["a"])), [1, 0, []]), "no change is an empty edit")
 
 
 # The text a case's line form starts from, at row base 4.

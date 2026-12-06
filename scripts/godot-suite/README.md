@@ -30,6 +30,7 @@ cargo build --release --locked
 | `--bless` | rewrite this Godot's lines in `known-failures.txt` from the run |
 | `--print ID` | run one case and print its snapshots as a ready `expect` block |
 | `--notes` | the pins and their reasons per version, as Markdown for release notes |
+| `--corpus [--out DIR]` | record the vanilla typing corpus into `corpus/<godot>.jsonl` (or into DIR); see "Typing corpus" |
 | `--realtime` | drop `--fixed-fps 60`; a diagnostic, never for recording or CI |
 
 Every local binary in turn:
@@ -81,8 +82,8 @@ runner reads `id`, `oracle` and `fixture` with grep.
 | `start` | `"normal"` | `"insert"`: godot-vim presses `a` (at the end of the line) or `i`, so typing starts in Insert at the same caret vanilla has |
 | `keys` | required | Vim notation, as a string or a list of strings |
 | `vkeys` | `keys` | the keys for vanilla, when they must differ; the `end` snapshot is then not compared with vanilla |
-| `gap_ms`, `settle_ms` | 120, 600 | wait after each key; length of `<wait>` |
 | `vanilla_keys` | | the keys vanilla types for the same result, such as the replayed keys typed live when the plugin runs `.` or a macro (`qa(xq@a` against `(x(x`); every snapshot, `end` included, is compared with vanilla. Not with `vkeys` |
+| `gap_ms`, `settle_ms` | 120, 600 | wait after each key; length of `<wait>` |
 | `settings_before` | | Godot editor settings applied before the file opens; godot-vim keys are refused |
 | `settings` | | Godot editor settings applied after setup, before the keys |
 | `shortcuts` | | Shortcuts overrides, `{"action": ["S-Tab"]}` |
@@ -159,8 +160,8 @@ after it is sent.
 | `disk` | the case file on disk, when the case sets `disk` | stated only |
 | `dirty` | `get_version() != get_saved_version()`: what the tab's `(*)` shows | stated, and with vanilla when named in `compare` |
 | `selection` | `null` when nothing is selected, else Godot's selection mode (`none`, `shift`, `pointer`, `word`, `line`) and `[origin_row, origin_col, caret_row, caret_col]` per caret with a selection: `["none", [0, 5, 1, 6]]` | stated, and with vanilla when named in `compare` |
-
 | `folded` | `get_folded_lines()`, sorted, counted as `caret` counts rows | stated, and with vanilla when named in `compare` |
+
 A stated `mode` never passes on a message: when the bar shows "3 lines
 yanked" the reading is `null` and the case says so. State `bar` where a
 message is the point. Option counts, node names, undo state and geometry
@@ -184,6 +185,35 @@ cases that name them, so no other case's recording or digest changes.
   although the keys type text, unless the case says `unchanged`.
 - **Intentional differences** from vanilla are stated with a `note`, so
   `known-failures.txt` lists defects only.
+
+## Typing corpus
+
+`--corpus` runs one vanilla editor that types every key sequence of
+`addons/suite_probe/corpus.gd` into the script editor and writes
+`corpus/<godot>.jsonl`, for a cargo test that checks a model of Godot's
+typing rules against it. The sequences come from a fixed seed with a
+generator of its own, so every Godot version gets the same 1,500: printable
+keys with pairs and quotes, Enter after a colon, typing in comments and
+strings, Backspace and Delete next to pairs, and Tab and Shift+Tab with and
+without a selection, over three fixture texts (one indented with spaces).
+Code completion is off, so no popup takes a key. Each sequence starts from
+the fixture's text with its undo history cleared; a key is a press, a frame,
+a release and a frame.
+
+The first line holds the format, the Godot version, the seed, the count, the
+fixture texts and the settings. Each other line is one sequence:
+
+| Field | Meaning |
+|---|---|
+| `n` | its number |
+| `f` | the fixture, an index into the header's `fixtures` |
+| `at` | the caret `[row, col]`, or a selection `[row, col, row, col]` from its origin to the caret; rows count from the top of the text |
+| `keys` | Vim notation, as in cases |
+| `edit` | `[first row, rows replaced, [new rows]]`: what the keys changed in the fixture's lines |
+| `caret` | the caret after the keys |
+| `sel` | the selection origin after the keys, when one is left |
+
+Record it again with the vanilla recordings whenever a Godot row moves.
 
 ## Pins
 
