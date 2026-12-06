@@ -187,14 +187,21 @@ pub(crate) fn register_all(settings: &mut EditorSettings) {
         defaults::status_bar_error_fg(),
     );
 
-    // The ledger first: a revision bumped without it would lose the notice.
-    let ledger_ok = !panel_notice_due(existing_user, revision)
-        || super::notices::set(
-            PANEL_PRESET_NOTICE,
-            NOTICE_STATE,
-            &NOTICE_PENDING.to_variant(),
-        );
-    if revision < SETTINGS_REVISION && ledger_ok {
+    // The ledger first: a revision bumped without it would lose a notice.
+    // Revision 3 changes no key: a user who goes back to 1.11 keeps every
+    // setting, and 1.11 leaves a stored revision above its own alone.
+    let owe = |due: bool, section: &str| {
+        !due || super::notices::set(section, NOTICE_STATE, &NOTICE_PENDING.to_variant())
+    };
+    let panel_ok = owe(
+        panel_notice_due(existing_user, revision),
+        PANEL_PRESET_NOTICE,
+    );
+    let editor_ok = owe(
+        editor_nav_notice_due(existing_user, revision),
+        EDITOR_NAV_NOTICE,
+    );
+    if revision < SETTINGS_REVISION && panel_ok && editor_ok {
         settings.set_setting(keys::SETTINGS_REVISION, &SETTINGS_REVISION.to_variant());
     }
 
@@ -221,13 +228,21 @@ pub(crate) fn register_all(settings: &mut EditorSettings) {
 ///
 /// - 1: Textwidth's default moved from 80 to 0.
 /// - 2: Panel keys moved behind `panelmap preset`.
-const SETTINGS_REVISION: i64 = 2;
+/// - 3: Panel keys stopped acting inside the script editor; in Normal mode
+///   they reach it as engine mappings.
+const SETTINGS_REVISION: i64 = 3;
 
 /// The revision whose upgraders are told that panel keys are now opt-in.
 const PANEL_PRESET_CHANGED_IN: i64 = 2;
 
+/// The revision whose upgraders are told, if their config gives the script
+/// editor panel keys, that those keys are now Normal-mode mappings.
+const EDITOR_NAV_CHANGED_IN: i64 = 3;
+
 /// The notice ledger's section for that notice (see [`super::notices`]).
 pub(crate) const PANEL_PRESET_NOTICE: &str = "panel_preset";
+/// The ledger section of the script editor notice.
+pub(crate) const EDITOR_NAV_NOTICE: &str = "editor_nav_detach";
 /// The ledger key that holds a notice's state.
 pub(crate) const NOTICE_STATE: &str = "state";
 /// The one state: the notice is owed to every project not yet told. There
@@ -239,6 +254,13 @@ pub(crate) const NOTICE_PENDING: &str = "pending";
 /// install has no keys and starts with the new defaults.
 const fn panel_notice_due(existing_user: bool, revision: i64) -> bool {
     existing_user && revision < PANEL_PRESET_CHANGED_IN
+}
+
+/// Whether this registration owes the script editor notice: to a user who
+/// had GodotVim before, below the revision that moved the keys. Whether a
+/// project is shown it depends on its config, judged at load.
+const fn editor_nav_notice_due(existing_user: bool, revision: i64) -> bool {
+    existing_user && revision < EDITOR_NAV_CHANGED_IN
 }
 
 /// Whether the settings hold any GodotVim key or the revision key. Godot
@@ -463,7 +485,10 @@ fn add_property_info(
 
 #[cfg(test)]
 mod tests {
-    use super::{is_untouched, legacy_defaults, panel_notice_due};
+    use super::{
+        editor_nav_notice_due, is_untouched, legacy_defaults, panel_notice_due,
+        EDITOR_NAV_CHANGED_IN, PANEL_PRESET_CHANGED_IN, SETTINGS_REVISION,
+    };
 
     #[test]
     fn the_panel_notice_is_due_only_to_an_existing_user_below_revision_2() {
@@ -476,6 +501,26 @@ mod tests {
         assert!(!panel_notice_due(true, 3));
         // A fresh install: no GodotVim key at all.
         assert!(!panel_notice_due(false, 0));
+    }
+
+    #[test]
+    fn the_editor_nav_notice_is_due_only_to_an_existing_user_below_revision_3() {
+        // Revision 2, written by 1.11.x.
+        assert!(editor_nav_notice_due(true, 2));
+        // Older upgraders owe both notices.
+        assert!(editor_nav_notice_due(true, 1));
+        assert!(editor_nav_notice_due(true, 0));
+        assert!(!editor_nav_notice_due(true, 3));
+        assert!(!editor_nav_notice_due(true, 4));
+        assert!(!editor_nav_notice_due(false, 0));
+    }
+
+    #[test]
+    fn each_changed_in_constant_is_at_most_the_revision() {
+        const { assert!(PANEL_PRESET_CHANGED_IN <= SETTINGS_REVISION) };
+        const { assert!(EDITOR_NAV_CHANGED_IN <= SETTINGS_REVISION) };
+        assert_eq!(SETTINGS_REVISION, 3);
+        assert_eq!(EDITOR_NAV_CHANGED_IN, 3);
     }
 
     #[test]

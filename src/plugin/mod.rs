@@ -133,6 +133,9 @@ pub struct GodotVimCore {
     binding_diagnostics: Vec<crate::actions::bind::PanelDiagnostic>,
     /// What the active config said about `panelmap preset`, for `:panelmap`.
     panel_preset: crate::actions::introspect::PresetStatus,
+    /// The script editor notice was shown in this session, or this project
+    /// owes none: checked before the ledger is read again.
+    editor_nav_notice_done: bool,
     /// Which key, on which surface, means which verb.
     ///
     /// Rebuilt from the provider defaults (and, from the config phase, the
@@ -171,6 +174,7 @@ impl INode for GodotVimCore {
             base,
             binding_diagnostics: Vec::new(),
             panel_preset: crate::actions::introspect::PresetStatus::default(),
+            editor_nav_notice_done: false,
             controller: None,
             attached_editor: None,
             last_editor_id: None,
@@ -1769,7 +1773,7 @@ impl GodotVimCore {
     }
 
     /// Give the script editor the panel layer's Normal-mode keys as engine
-    /// mappings.
+    /// mappings, then tell an upgrader, once per project, what moved.
     fn install_editor_keys(&mut self) {
         let found = crate::actions::bind::editor_keys(&self.bindings, &self.actions);
         for (key, why) in &found.skipped {
@@ -1781,7 +1785,8 @@ impl GodotVimCore {
         let Some(controller) = &mut self.controller else {
             return;
         };
-        controller.install_editor_keys(&found.keys);
+        let installed = controller.install_editor_keys(&found.keys);
+        self.show_editor_nav_notice(&installed);
     }
 
     /// `:panelmap` and `:panelmap <lhs>` — the introspector.
