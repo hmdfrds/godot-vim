@@ -434,8 +434,8 @@ if [ "$MODE" = record ]; then
     [ ! -f "$vlog" ] || awk 'FILENAME == ARGV[1] { sub(/^\{"id":"/, ""); sub(/",$/, ""); skip[$0] = 1; next } !($1 in skip)' \
       "$WORK/rec.ids" "$vlog" >> "$WORK/rec.log"
   fi
-  { echo "$header"; sort "$WORK/rec.jsonl"; } > "$jsonl"
-  sort "$WORK/rec.log" > "$vlog"
+  { echo "$header"; LC_ALL=C sort "$WORK/rec.jsonl"; } > "$jsonl"
+  LC_ALL=C sort "$WORK/rec.log" > "$vlog"
   [ -s "$vlog" ] || rm -f "$vlog"
   echo "recorded $(grep -c . "$WORK/rec.ids" || true) of ${#SEL[@]} cases for $LABEL into $jsonl in ${ELAPSED} s ($timing)"
   exit "$recfail"
