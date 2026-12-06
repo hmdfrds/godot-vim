@@ -303,8 +303,11 @@ recording; delete the old version's file with the rest.
 Cases ported from the earlier live harnesses, with the ids they had there:
 `P-` and `V-` from the Insert-mode suite; `a`, `b`, `c`, `d` and `s` from
 the `:source` sets, `vimrc` and `configpath` from the editor_overrides
-checks; the others from the completion set. Fast variants come from the old
-fast profile. A case named twice merges rows that were the same.
+checks; `X-`, `XP-`, `XF-` and `J-` from the extra Insert typing sets of two
+prototype builds (B: B's set, A: A's set) and a review set; the others from
+the completion set. Fast variants come from the old fast profile. A case
+named twice merges rows that were the same; `-a` and `-b` split two ids that
+differed only in case.
 
 | Case | Earlier ids |
 |---|---|
@@ -488,3 +491,77 @@ fast profile. A case named twice merges rows that were the same.
 | `source-project-bs-map` | `d3` |
 | `override-project-vimrc` | `vimrc` |
 | `override-config-path` | `configpath` |
+| `x-enter-paren-spaces` | `X-enter-paren-spaces`, B |
+| `x-enter-bracket-mid` | `X-enter-bracket-mid`, B |
+| `x-enter-comment-colon` | `X-enter-comment-colon`, B |
+| `x-enter-paren-noai` | `X-enter-paren-noai`, B |
+| `x-enter-mid-space` | `X-enter-mid-space`, B |
+| `x-o-colon-a` | `X-o-colon`, B |
+| `x-o-colon-b` | `X-O-colon`, B |
+| `x-o-noai` | `X-o-noai`, B |
+| `x-pair-in-string` | `X-pair-in-string`, B |
+| `x-quote-in-string` | `X-quote-in-string`, B |
+| `x-docstring-bs` | `X-docstring-bs`, B |
+| `x-docstring-skip` | `X-docstring-skip`, B |
+| `x-pair-on-rt` | `X-pair-on-rt`, B |
+| `x-home-blank` | `X-home-blank`, B |
+| `x-home-mid` | `X-home-mid`, B |
+| `x-undo-enter` | `X-undo-enter`, B |
+| `x-undo-twice` | `X-undo-twice`, B |
+| `xv-macro-pair` | `X-macro-pair`, B |
+| `xv-macro-pair-dot` | `X-macro-pair-dot`, B |
+| `xv-macro-enter-pair` | `X-macro-enter-pair`, B |
+| `xv-dot-pair-dot` | `X-dot-pair-dot`, B |
+| `xv-dot-enter-pair` | `X-dot-enter-pair`, B |
+| `xp-ctrl-shift-down` | `XP-ctrl-shift-down`, A |
+| `xp-ctrl-v` | `XP-ctrl-v`, A |
+| `xp-shift-enter` | `XP-shift-enter`, A |
+| `xp-ctrl-bs` | `XP-ctrl-bs`, A |
+| `xp-ctrl-enter` | `XP-ctrl-enter`, A |
+| `xp-esc-popup` | `XP-esc-popup`, A |
+| `xp-insert-key` | `XP-insert-key`, A |
+| `x-dot-bs` | `X-dot-bs`, A |
+| `x-dot-arrow` | `X-dot-arrow`, A |
+| `x-undo-arrow` | `X-undo-arrow`, A |
+| `x-dot-tab` | `X-dot-tab`, A |
+| `x-dot-enter` | `X-dot-enter`, A |
+| `x-count-enter` | `X-count-enter`, A |
+| `x-jk-popup` | `X-jk-popup`, A |
+| `x-cw-dot` | `X-cw-dot`, A |
+| `x-ct-dot` | `X-ct-dot`, A |
+| `x-creg-dot` | `X-creg-dot`, A |
+| `x-macro-pair-closed` | `X-macro-pair`, A |
+| `x-macro-ai` | `X-macro-ai`, A |
+| `x-dot-comp` | `X-dot-comp`, A |
+| `x-dot-pair-x` | `X-dot-pair-x`, A |
+| `x-ctrlz-insert` | `X-ctrlz-insert`, A |
+| `x-sel-undo` | `X-sel-undo`, A |
+| `x-mc-native` | `X-mc-native`, A |
+| `x-dot-insert-fast` | `XF-dot-insert`, fast `dot-insert` |
+| `x-count-insert-fast` | `XF-count-insert`, fast `count-insert` |
+| `x-dot-pair-fast` | `XF-dot-pair`, fast `dot-pair` |
+| `x-dot-o-fast` | `XF-dot-o`, fast `dot-o` |
+| `x-dot-cw-fast` | `XF-dot-cw`, fast `dot-cw` |
+| `x-macro-insert-fast` | `XF-macro`, fast `macro-insert` |
+| `x-jk-escape-fast` | `XF-jk`, fast `jk-escape` |
+| `x-abbrev-space-fast` | `XF-abbrev`, fast `abbrev-space` |
+| `x-tw-comment-fast` | `XF-tw-comment`, fast `tw-comment` |
+| `x-creg-fast` | `XF-creg`, fast `creg` |
+| `x-cw-fast` | `XF-cw`, fast `cw` |
+| `x-ctrl-u-fast` | `XF-cu`, fast `ctrl-u` |
+| `x-block-insert-fast` | `XF-block-I`, fast `block-insert` |
+| `x-multicursor-alt-click-fast` | `XF-mc-alt`, fast `multicursor-alt-click` |
+| `x-ctrlz-insert-session-fast` | `XF-ctrlz-session`, fast `ctrlz-insert-session` |
+| `x-dot-bs-fast` | `XF-dot-bs`, fast `x-dot-bs` |
+| `x-cw-dot-fast` | `XF-cw-dot`, fast `x-cw-dot` |
+| `x-macro-pair-closed-fast` | `XF-macro-pair`, fast `x-macro-pair-closed` |
+| `x-macro-ai-fast` | `XF-macro-ai`, fast `x-macro-ai` |
+| `x-dot-pair-x-fast` | `XF-dot-pair-x`, fast `x-dot-pair-x` |
+| `j-dot-cbs` | `J-dot-cbs` |
+| `j-macro-cbs` | `J-macro-cbs` |
+| `j-macro-pair-comment` | `J-macro-pair-comment` |
+| `j-macro-todo-enter` | `J-macro-todo-enter` |
+| `j-count-pair` | `J-count-pair` |
+| `j-dot-del` | `J-dot-del` |
+| `j-dot-bs-start` | `J-dot-bs-start` |
+| `j-dot-enter-todo` | `J-dot-enter-todo` |
