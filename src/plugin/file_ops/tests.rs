@@ -745,13 +745,13 @@ fn a_refused_route_acts_on_nothing() {
     }
 }
 
-/// Edits after `:w` in the same mapping land in the save, and the message
-/// says so.
+/// Edits after `:w` in the same command line land in the save, and the
+/// message says so: vim-core runs the whole line before the host sees the
+/// write.
 #[test]
 fn edits_after_w_in_the_same_command_are_named() {
     let mut h = Harness::deferring_files("one\n");
-    h.feed("ix<Esc>:w<CR>");
-    h.feed("x");
+    h.feed("ix<Esc>:w | normal x<CR>");
     let mut port = MockPort::new(&mut h);
     let op = port.enqueue().unwrap();
     turn_and_finish(&mut port, op.id, godot_saves);
@@ -788,16 +788,22 @@ fn q_is_answered_before_its_close_and_leaves_the_queue_empty() {
     );
 }
 
-/// `:w` then `:q` before the save ran: E37 waits for the Close, which then
-/// finds the buffer saved.
+/// `:w` then `:q` typed before the save ran: vim-core holds the `:q`
+/// until the save is answered, so it finds the buffer saved.
 #[test]
 fn q_behind_a_pending_save_is_not_e37() {
     let mut h = Harness::deferring_files("one\n");
     h.feed("ix<Esc>:w<CR>:q<CR>");
     let mut port = MockPort::new(&mut h);
     let save = port.enqueue().unwrap();
-    assert_eq!(with_queue(|q| q.queued_len()), 1, "the :q is queued");
-    let close = turn_and_finish(&mut port, save.id, godot_saves).unwrap();
+    assert_eq!(
+        with_queue(|q| q.queued_len()),
+        0,
+        "the :q waits in vim-core"
+    );
+    assert_eq!(port.h.pending_requests(), 1);
+    assert!(turn_and_finish(&mut port, save.id, godot_saves).is_none());
+    let close = port.enqueue().expect("the held :q ran after the save");
     assert_eq!(close.step, FileStep::Close);
     turn_and_finish(&mut port, close.id, |port| {
         port.tree_exited();
@@ -807,8 +813,9 @@ fn q_behind_a_pending_save_is_not_e37() {
     assert_eq!(with_queue(|q| q.state()), HeadState::Idle);
 }
 
-/// The same keys in two passes (two batches) with the save refused: the
-/// Close decides E37 when it runs, once, and closes nothing.
+/// `:q` typed while a save is queued, the save refused: the `:q` runs
+/// when the refusal is answered, while the save still finishes, so its
+/// Close is queued and decides E37 when it runs, once, closing nothing.
 #[test]
 fn q_behind_a_failed_save_of_another_pass_gives_one_e37_and_closes_nothing() {
     let mut h = Harness::deferring_files("one\n");
@@ -816,8 +823,9 @@ fn q_behind_a_failed_save_of_another_pass_gives_one_e37_and_closes_nothing() {
     let mut port = MockPort::new(&mut h);
     let save = port.enqueue().unwrap();
     port.h.feed(":q<CR>");
-    assert!(port.enqueue().is_none(), "queued behind the save");
-    let close = turn_and_finish(&mut port, save.id, |_| false).unwrap();
+    assert!(port.enqueue().is_none(), "held behind the save");
+    assert!(turn_and_finish(&mut port, save.id, |_| false).is_none());
+    let close = port.enqueue().expect("the held :q made a Close");
     let completions = port.completions;
     turn(&mut port, close.id, |_| panic!("E37 closes nothing"));
     assert_eq!(port.completions, completions + 1);
@@ -869,7 +877,7 @@ fn a_failed_save_drops_the_rest_of_its_line() {
 fn a_batch_cancel_runs_typed_keys_after_the_failing_op() {
     let mut h = Harness::deferring_files("one two\n");
     h.feed(":w | q<CR>");
-    h.type_ahead("x");
+    h.feed("x");
     let mut port = MockPort::new(&mut h);
     let save = port.enqueue().unwrap();
     let rest = with_queue(|q| q.queued())[0].request.unwrap();
@@ -1011,16 +1019,21 @@ fn a_close_godot_did_not_run_is_reported() {
     assert_eq!(port.reports, ["not closed: Godot's Close did not run"]);
 }
 
-/// Keys typed between `:q` and its frame left Visual mode on: the detach
-/// the Close causes still runs the Esc pipeline.
+/// A key typed between `:q` and its frame runs when the Close is answered,
+/// before Godot closes the tab: the detach the Close causes still runs the
+/// Esc pipeline.
 #[test]
 fn a_detach_during_a_close_runs_the_esc_pipeline() {
     let mut h = Harness::deferring_files("one two\n");
     h.feed(":q<CR>v");
-    assert!(h.mode().is_visual());
+    assert!(h.mode().is_normal(), "the v waits for the :q");
     let mut port = MockPort::new(&mut h);
     let op = port.enqueue().unwrap();
     turn(&mut port, op.id, |port| {
+        assert!(
+            port.h.mode().is_visual(),
+            "the v ran when the :q was answered"
+        );
         port.tree_exited();
         true
     });
@@ -1028,19 +1041,24 @@ fn a_detach_during_a_close_runs_the_esc_pipeline() {
     reset();
 }
 
-/// Ops queued behind a Close of the same editor go with its detach.
+/// Ops queued behind a Close of the same editor go with its detach. A
+/// `:w` typed after the `:q` runs when the Close is answered, and its save
+/// is queued before Godot closes the tab (`prepare_file_op`).
 #[test]
 fn ops_behind_a_close_go_with_its_detach() {
     let mut h = Harness::deferring_files("one\n");
     h.feed(":q<CR>:w<CR>");
     let mut port = MockPort::new(&mut h);
     let close = port.enqueue().unwrap();
-    let behind = with_queue(|q| q.queued())[0].request.unwrap();
-    assert!(port.h.has_pending_request(behind));
+    assert_eq!(port.h.pending_requests(), 1, "the :w waits for the :q");
+    let mut behind = None;
     turn(&mut port, close.id, |port| {
+        assert!(port.enqueue().is_none());
+        behind = with_queue(|q| q.queued()).first().and_then(|op| op.request);
         port.tree_exited();
         true
     });
+    let behind = behind.expect("the held :w was queued behind the Close");
     assert!(!port.h.has_pending_request(behind), "cancelled silently");
     assert!(finish(&mut port, close.id).is_none());
 }
@@ -1050,7 +1068,7 @@ fn ops_behind_a_close_go_with_its_detach() {
 #[test]
 fn panic_recovery_while_finishing() {
     let mut h = Harness::deferring_files("one\n");
-    h.feed("ix<Esc>:w<CR>:w<CR>");
+    h.feed("ix<Esc>:w | w<CR>");
     let mut port = MockPort::new(&mut h);
     let op = port.enqueue().unwrap();
     turn(&mut port, op.id, godot_saves);
@@ -1067,15 +1085,15 @@ fn panic_recovery_while_finishing() {
 }
 
 /// A panic inside the Godot action still ends the op: the flag clears, the
-/// request gets its error, and the op queued behind it runs.
+/// request gets its error, and a `:w` typed behind it runs and is queued.
 #[test]
 fn a_panic_in_the_action_ends_the_op_and_the_next_runs() {
     let mut h = Harness::deferring_files("one\n");
     h.feed("ix<Esc>:w<CR>");
     let mut port = MockPort::new(&mut h);
     let save = port.enqueue().unwrap();
-    port.h.feed(":q<CR>");
-    assert!(port.enqueue().is_none(), "queued behind the save");
+    port.h.feed(":w<CR>");
+    assert!(port.enqueue().is_none(), "held behind the save");
     let Fire::Run(op) = with_queue(|q| fire(q, save.id, false)) else {
         panic!("not armed");
     };
@@ -1085,23 +1103,24 @@ fn a_panic_in_the_action_ends_the_op_and_the_next_runs() {
     let outcome = run_guarded(act, |()| -> bool { panic!("in the action") });
     assert!(!in_flight());
     assert!(with_queue(|q| q.ended(save.id, outcome)));
-    let close = finish(&mut port, save.id).expect("the :q runs next");
+    assert!(finish(&mut port, save.id).is_none());
+    let next = port.enqueue().expect("the held :w runs next");
     assert_eq!(
         error_text(&port.status()),
         "not written: Godot's Save did not run"
     );
     assert!(!port.h.has_pending_request(save.request.unwrap()));
 
-    let Fire::Run(op) = with_queue(|q| fire(q, close.id, false)) else {
+    let Fire::Run(op) = with_queue(|q| fire(q, next.id, false)) else {
         panic!("not armed");
     };
     let outcome = match prepare(&mut port, &op) {
         Prepared::Act(act) => run_guarded(act, |()| -> bool { panic!("in the action") }),
         Prepared::Done(outcome) => outcome,
-        _ => panic!("no close"),
+        _ => panic!("no action"),
     };
-    assert!(with_queue(|q| q.ended(close.id, outcome)));
-    assert!(finish(&mut port, close.id).is_none());
+    assert!(with_queue(|q| q.ended(next.id, outcome)));
+    assert!(finish(&mut port, next.id).is_none());
     assert_eq!(with_queue(|q| q.state()), HeadState::Idle);
 }
 
@@ -1243,13 +1262,19 @@ fn a_failed_switch_drops_the_rest_of_its_line() {
 
 // ── :q! behind a write ──────────────────────────────────────────────────
 
-/// `:w | q!`, `:w<CR>:q!<CR>` and a mapping of it: the discard is queued
-/// behind the write, so Godot's Save writes the buffer first and only then
-/// does the discard put the written file back and close, as Vim runs a `|`
-/// line and a mapping in order (`ex_docmd.c` `do_one_cmd`).
+/// `:w | q!`, `:w<CR>:q!<CR>` and a mapping of it: the discard runs behind
+/// the write, so Godot's Save writes the buffer first and only then does
+/// the discard put the written file back and close, as Vim runs a `|` line
+/// and a mapping in order (`ex_docmd.c` `do_one_cmd`). The `|` line queues
+/// both at once; otherwise vim-core holds the `:q!` until the write is
+/// answered, and it is queued then, behind the finishing save.
 #[test]
 fn a_discard_runs_behind_the_write_before_it() {
-    for keys in [":w | q!<CR>", ":w<CR>:q!<CR>", "gW"] {
+    for (keys, one_line) in [
+        (":w | q!<CR>", true),
+        (":w<CR>:q!<CR>", false),
+        ("gW", false),
+    ] {
         let mut h = Harness::deferring_files("one\n");
         h.source_between_entries("nnoremap gW :w<CR>:q!<CR>");
         h.feed("ix<Esc>");
@@ -1258,10 +1283,14 @@ fn a_discard_runs_behind_the_write_before_it() {
         let save = port.enqueue().unwrap_or_else(|| panic!("{keys}"));
         assert_eq!(save.step, FileStep::Save, "{keys}");
         let queued = with_queue(|q| q.queued());
-        assert_eq!(queued.len(), 1, "{keys}");
-        assert_eq!(queued[0].step, FileStep::Discard, "{keys}");
-        let discard = turn_and_finish(&mut port, save.id, godot_saves).unwrap();
-        assert_eq!(discard.id, queued[0].id, "{keys}");
+        assert_eq!(queued.len(), usize::from(one_line), "{keys}");
+        let discard = turn_and_finish(&mut port, save.id, godot_saves)
+            .or_else(|| port.enqueue())
+            .unwrap_or_else(|| panic!("{keys}: no discard"));
+        assert_eq!(discard.step, FileStep::Discard, "{keys}");
+        if one_line {
+            assert_eq!(discard.id, queued[0].id, "{keys}");
+        }
         assert_eq!(
             port.file,
             OwnFile::Disk(Some("xone\n".to_owned())),

@@ -221,7 +221,7 @@ fn the_sandbox_names_why_it_refuses() {
         ),
         ("nnoremap x :let mapleader=','<CR>", "(sets the leader: "),
         (
-            "nnoremap x :sethandler <C-a> n:vim<CR>",
+            "nnoremap x :sethandler <lt>C-a> n:vim<CR>",
             "(changes handlers: ",
         ),
         (

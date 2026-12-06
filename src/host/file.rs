@@ -690,13 +690,18 @@ mod tests {
                 assert_eq!(step(close), Some(want));
             }
         }
-        assert_eq!(
-            step(R::WriteQuit {
-                meta: meta(3),
-                force: false
-            }),
-            Some(FileStep::SaveThenClose)
-        );
+        // `write` false (`:x` on a clean buffer) still closes through the
+        // save step: it saves only a modified tab.
+        for write in [false, true] {
+            assert_eq!(
+                step(R::WriteQuit {
+                    meta: meta(3),
+                    force: false,
+                    write,
+                }),
+                Some(FileStep::SaveThenClose)
+            );
+        }
         assert_eq!(
             step(R::WriteQuitAll { meta: meta(3) }),
             Some(FileStep::SaveThenClose)

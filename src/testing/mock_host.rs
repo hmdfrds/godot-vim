@@ -564,12 +564,6 @@ impl Harness {
         self.finish_entry();
     }
 
-    /// Keys typed while the engine waits, left in typeahead as the next
-    /// `process_key` or completion finds them.
-    pub(crate) fn type_ahead(&mut self, keys: &str) {
-        self.session.engine_mut().feed_keys(keys, true);
-    }
-
     /// `VimController::complete_file_request`.
     pub(crate) fn complete_file_request(&mut self, result: &HostResult) -> bool {
         let mut entry = begin_entry(&mut self.session, Reason::Request);

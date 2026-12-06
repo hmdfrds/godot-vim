@@ -2026,7 +2026,7 @@ inoremap jk <Esc>
             "nnoremap x :iabbrev teh the<CR>",
             "nnoremap x :unabbreviate teh<CR>",
             "nnoremap x :abclear<CR>",
-            "nnoremap x :sethandler n:ide<CR>",
+            "nnoremap x :sethandler <lt>C-a> n:ide<CR>",
             "nnoremap x :let mapleader = ','<CR>",
             "nnoremap x :set langmap=q:<CR>",
             "nnoremap x :setlocal shell=/bin/evil<CR>",
@@ -3016,7 +3016,7 @@ inoremap jk <Esc>
             "nnoremap x :nnoremap y Z<Cmd>m<CR><C-u>",
             "nnoremap x :let mapleader=\",\"<Cmd>m<CR><C-u>",
             "nnoremap x :set langmap=q:<Cmd>e!<CR><Esc>",
-            "nnoremap x :sethandler <C-a> n:ide<Cmd>m<CR><C-u>",
+            "nnoremap x :sethandler <lt>C-a> n:ide<Cmd>m<CR><C-u>",
             "vnoremap x :so f<Cmd>m<CR><C-u>",
         ]);
         // A `<Cmd>` after a harmless open line is kept.
