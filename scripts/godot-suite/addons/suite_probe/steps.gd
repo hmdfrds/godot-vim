@@ -36,6 +36,15 @@ static func selection(edit: CodeEdit, base: int) -> Variant:
 	return out if out.size() > 1 else null
 
 
+# The folded lines, in the case's rows.
+static func folded(edit: CodeEdit, base: int) -> Array:
+	var out: Array = []
+	for l in edit.get_folded_lines():
+		out.append(int(l) - base)
+	out.sort()
+	return out
+
+
 # Does tok. Returns {"err": "" or why not, "frames": the mouse events to
 # send through Input.parse_input_event, one array per frame}.
 func run(tok: String) -> Dictionary:

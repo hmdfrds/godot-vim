@@ -82,6 +82,7 @@ runner reads `id`, `oracle` and `fixture` with grep.
 | `keys` | required | Vim notation, as a string or a list of strings |
 | `vkeys` | `keys` | the keys for vanilla, when they must differ; the `end` snapshot is then not compared with vanilla |
 | `gap_ms`, `settle_ms` | 120, 600 | wait after each key; length of `<wait>` |
+| `vanilla_keys` | | the keys vanilla types for the same result, such as the replayed keys typed live when the plugin runs `.` or a macro (`qa(xq@a` against `(x(x`); every snapshot, `end` included, is compared with vanilla. Not with `vkeys` |
 | `settings_before` | | Godot editor settings applied before the file opens; godot-vim keys are refused |
 | `settings` | | Godot editor settings applied after setup, before the keys |
 | `shortcuts` | | Shortcuts overrides, `{"action": ["S-Tab"]}` |
@@ -95,7 +96,7 @@ runner reads `id`, `oracle` and `fixture` with grep.
 | `disk` | false | snapshots also hold the case file's text on disk |
 | `min_godot` | | below this version the case prints `SKIP` |
 | `oracle` | | `"vanilla"`: compare with vanilla Godot's recording for this exact Godot |
-| `compare` | `["text", "caret", "popup", "focus"]` | fields compared with vanilla; `carets` goes with `caret`. `dirty` and `selection` are taken only when `compare`, `expect` or `by_godot` names them |
+| `compare` | `["text", "caret", "popup", "focus"]` | fields compared with vanilla; `carets` goes with `caret`. `dirty`, `selection` and `folded` are taken only when `compare`, `expect` or `by_godot` names them |
 | `expect` | | `{"snapshot": {"field": value}}`, stated values |
 | `by_godot` | | `{"4.5-stable": {"snapshot": {"field": value}}}`, merged over `expect` on that version |
 | `note` | | why the expectation is what it is; required for a stated difference from vanilla |
@@ -159,11 +160,12 @@ after it is sent.
 | `dirty` | `get_version() != get_saved_version()`: what the tab's `(*)` shows | stated, and with vanilla when named in `compare` |
 | `selection` | `null` when nothing is selected, else Godot's selection mode (`none`, `shift`, `pointer`, `word`, `line`) and `[origin_row, origin_col, caret_row, caret_col]` per caret with a selection: `["none", [0, 5, 1, 6]]` | stated, and with vanilla when named in `compare` |
 
+| `folded` | `get_folded_lines()`, sorted, counted as `caret` counts rows | stated, and with vanilla when named in `compare` |
 A stated `mode` never passes on a message: when the bar shows "3 lines
 yanked" the reading is `null` and the case says so. State `bar` where a
 message is the point. Option counts, node names, undo state and geometry
-are never recorded. `dirty` and `selection` are taken only in the cases that
-name them, so no other case's recording or digest changes.
+are never recorded. `dirty`, `selection` and `folded` are taken only in the
+cases that name them, so no other case's recording or digest changes.
 
 ## Expectations
 

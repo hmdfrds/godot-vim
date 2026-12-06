@@ -172,8 +172,8 @@ func _load_case() -> String:
 	if not e.is_empty():
 		return e
 	var keys: Variant = _case["keys"]
-	if _variant == "vanilla" and _case.has("vkeys"):
-		keys = _case["vkeys"]
+	if _variant == "vanilla":
+		keys = _case.get("vanilla_keys", _case.get("vkeys", keys))
 	_toks = C.tokens(keys, _keys)
 	for t in _toks:
 		if C.is_harness(t):
@@ -572,6 +572,8 @@ func _apply_set(name: String) -> void:
 	await _frames(SET_FRAMES)
 	_notify_settings()
 	await _frames(2)
+	if "folded" in _opt:
+		s["folded"] = S.folded(ce, row_base)
 
 
 func _notify_settings() -> void:
