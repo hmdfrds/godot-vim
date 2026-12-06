@@ -1,0 +1,1 @@
+_plugins/GodotVim/settings_revision = 2

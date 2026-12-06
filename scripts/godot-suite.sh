@@ -405,6 +405,12 @@ problems_of() {
     van=$(vanilla_lines_for "$id")
     [ -z "$van" ] || p=$(grep -vxF -f <(printf '%s\n' "$van") <<< "$p" || true)
   fi
+  local once n
+  once=$(case_line "$id" | sed -n 's/.*"log_once": *"\([^"\\]*\)".*/\1/p')
+  if [ -n "$once" ] && [ "$MODE" = run ]; then
+    n=$(grep -cE -- "$once" "$log" || true)
+    [ "$n" = 1 ] || p=$(printf '%s%slog_once: %s matched %s lines' "$p" "${p:+$'\n'}" "$once" "$n")
+  fi
   printf '%s' "$p"
 }
 

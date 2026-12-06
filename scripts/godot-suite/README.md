@@ -93,6 +93,7 @@ runner reads `id`, `oracle` and `fixture` with grep.
 | `delivery` | `"push"` | `"input"` sends keys through `Input.parse_input_event`, which also sets key state; the key takes effect a frame later. Mouse steps always go through `Input` |
 | `modifier_events` | false | Shift, Ctrl, Alt and Meta go out as keys of their own around the chord, as X11 sends them |
 | `chord_unicode` | false | Ctrl and Alt chords carry their character, as X11 sends them without an input method |
+| `log_once` | | a regex (no `"` or `\`) that exactly one line of the case's log must match, or the `:log` channel fails; for a once-only notice |
 | `unchanged` | false | the keys are meant to change nothing (see the vacuity guard) |
 | `disk` | false | snapshots also hold the case file's text on disk |
 | `min_godot` | | below this version the case prints `SKIP` |

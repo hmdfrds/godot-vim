@@ -27,3 +27,7 @@
 # Ctrl+S saves the open scene, whose thumbnail the dummy renderer of a
 # headless editor cannot draw.
 4 save-earlier-1f ^ERROR: Parameter "t" is null\.
+
+# godot-vim's once-per-project notice that panel keys in the script editor
+# are now Vim mappings, printed by the case that starts from 1.11 settings.
+4 gb-notice-upgrade ^WARNING: GodotVim: in the script editor, panel keys now go through Vim
