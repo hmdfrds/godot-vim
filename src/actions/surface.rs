@@ -164,10 +164,6 @@ pub(crate) struct FocusChain {
     pub(crate) nodes: Vec<ChainNode>,
     /// The `CodeEdit` this plugin is attached to, if any.
     pub(crate) attached_editor: Option<InstanceId>,
-    /// The vim controller's mode. `None` means "no controller", which maps to
-    /// `editor.nav` rather than to the barrier — transcribing the `is_none_or`
-    /// polarity at `src/plugin/input.rs`.
-    pub(crate) editor_mode: Option<vim_core::primitives::Mode>,
     /// `FileSystemDock::is_ancestor_of(focus_owner)`, evaluated once and
     /// unbounded (`src/navigation/filesystem_explorer.rs`). Grants
     /// [`Caps::FILEOPS`] through the `dock.filesystem` surface.
@@ -245,12 +241,10 @@ impl FocusChain {
     pub(crate) fn sample(
         viewport: &Gd<godot::classes::Viewport>,
         attached_editor: Option<InstanceId>,
-        editor_mode: Option<vim_core::primitives::Mode>,
         prompt: Option<InstanceId>,
     ) -> Self {
         let base = Self {
             attached_editor,
-            editor_mode,
             ..Self::default()
         };
         // No focus owner is not an error state: `classify_focus` returns
@@ -422,9 +416,7 @@ impl OverlayFacts {
 
     /// Verbatim the gate `try_handle_completion` asked imperatively in
     /// `controller/completion.rs`. `Mode::is_insert()` is `Insert` alone and
-    /// `is_replace()` is `Replace | VirtualReplace`, so this is strictly
-    /// narrower than `editor.insert`'s probe, which also claims `CommandLine`
-    /// and `Select`.
+    /// `is_replace()` is `Replace | VirtualReplace`.
     pub(crate) fn insert_like(&self) -> bool {
         matches!(self.mode, Some(m) if m.is_insert() || m.is_replace())
     }
@@ -458,18 +450,17 @@ pub(crate) enum Seal {
     /// prompt's `text_submitted`, typing in a dock filter box still types, and
     /// Ctrl+hjkl still escapes both.
     Sealed,
-    /// Total hard stop: dispatch returns `Ignore` before any lookup. The
-    /// structural form of the two unconditional refusals the pre-surface-plane
-    /// dispatcher spelled as `if` arms: a foreign text input is never touched,
-    /// and an insert-like mode never intercepts.
+    /// Total hard stop: dispatch returns `Ignore` before any lookup. A
+    /// foreign text input is never touched, and neither is the attached
+    /// script editor, in any mode: its keys belong to the engine.
     Barrier,
 }
 
 /// A declared place in the editor UI where bindings live.
 pub(crate) struct SurfaceSpec {
     pub(crate) id: SurfaceId,
-    /// Declared forest parent. `None` only for roots — `panel`,
-    /// `editor.insert` and `foreign`.
+    /// Declared forest parent. `None` only for roots: `panel`, `editor`,
+    /// `editor.completion` and `foreign`.
     pub(crate) parent: Option<SurfaceId>,
     pub(crate) seal: Seal,
     /// Capabilities this surface adds on top of the widget's own. The one
@@ -489,13 +480,7 @@ pub(crate) struct SurfaceSpec {
     /// any lookup and regardless of whether a binding matches. Must be
     /// idempotent and cheap — key-repeat echo events reach it too.
     pub(crate) on_key: Option<fn(&mut ActionCtx<'_>)>,
-    /// `true` on `editor.nav` only, and not settable from config. When the
-    /// ANCHOR surface declares it and the vim engine claims the matched key,
-    /// dispatch is abandoned and the key flows on to `gui_input`. Living here
-    /// rather than on a binding is what makes the `editor.nav`/`panel`
-    /// duplication gap unrepresentable.
-    pub(crate) yields_to_engine: bool,
-    /// `true` on `editor.nav` only, and not settable from config. When the
+    /// Not settable from config. When the
     /// ANCHOR surface declares it, the US-QWERTY positional probe is withheld
     /// from every surface on the path — even from a rule that carries
     /// `<physical>`.
@@ -534,12 +519,8 @@ pub(crate) struct SurfacePath {
     pub(crate) caps: Caps,
     /// Seal of the DEEPEST surface.
     pub(crate) seal: Seal,
-    /// `yields_to_engine` of the deepest surface only.
-    pub(crate) anchor_yields_to_engine: bool,
     /// `refuses_positional` of the deepest surface only. Withholds probe 3
-    /// from the whole walk, not merely from the anchor's own rules — the
-    /// `<C-h>` rule lives on `panel`, which is the surface a positional guess
-    /// from inside the editor would reach.
+    /// from the whole walk, not merely from the anchor's own rules.
     pub(crate) anchor_refuses_positional: bool,
 }
 
@@ -639,7 +620,6 @@ impl Forest {
             anchor,
             caps,
             seal: spec.seal,
-            anchor_yields_to_engine: spec.yields_to_engine,
             anchor_refuses_positional: spec.refuses_positional,
         })
     }
@@ -669,7 +649,6 @@ impl Forest {
             anchor: Anchor::Rootless,
             caps: (overlay.grants)(facts),
             seal: spec.seal,                                    // audited Open
-            anchor_yields_to_engine: spec.yields_to_engine,     // audited false
             anchor_refuses_positional: spec.refuses_positional, // audited true
         })
     }
@@ -698,8 +677,8 @@ impl Forest {
             if self.specs[..i].iter().any(|s| s.id == spec.id) {
                 errors.push(format!("surface '{}' is declared twice", spec.id));
             }
-            // V-O1/V-O3: an overlay is rootless, Open, yields to nobody,
-            // refuses the positional probe and runs no hook. Each is what
+            // An overlay is rootless, Open, refuses the
+            // positional probe and runs no hook. Each is what
             // makes the one-element path `Forest::overlay` builds correct
             // rather than merely convenient.
             if spec.overlay.is_some() {
@@ -711,12 +690,6 @@ impl Forest {
                 }
                 if spec.seal != Seal::Open {
                     errors.push(format!("overlay '{}' must be Seal::Open", spec.id));
-                }
-                if spec.yields_to_engine {
-                    errors.push(format!(
-                        "overlay '{}' must not yield to the engine",
-                        spec.id
-                    ));
                 }
                 if !spec.refuses_positional {
                     errors.push(format!(
@@ -941,7 +914,6 @@ mod tests {
         probe: |_| None,
         overlay: None,
         on_key: None,
-        yields_to_engine: false,
         refuses_positional: false,
     };
     static CHILD: SurfaceSpec = SurfaceSpec {
@@ -952,7 +924,6 @@ mod tests {
         probe: |chain| chain.focus().map(|_| Anchor::Node(0)),
         overlay: None,
         on_key: None,
-        yields_to_engine: false,
         refuses_positional: false,
     };
     static ORPHAN: SurfaceSpec = SurfaceSpec {
@@ -963,7 +934,6 @@ mod tests {
         probe: |_| None,
         overlay: None,
         on_key: None,
-        yields_to_engine: false,
         refuses_positional: false,
     };
 
@@ -1240,7 +1210,6 @@ mod tests {
             FocusChain {
                 nodes: vec![code_edit(7)],
                 attached_editor: Some(id(7)),
-                editor_mode: Some(vim_core::primitives::Mode::Insert),
                 ..Default::default()
             },
         ];
@@ -1267,7 +1236,6 @@ mod tests {
             when: "under test",
         }),
         on_key: None,
-        yields_to_engine: false,
         refuses_positional: true,
     };
 
@@ -1283,7 +1251,6 @@ mod tests {
             when: "under test",
         }),
         on_key: None,
-        yields_to_engine: false,
         refuses_positional: false,
     };
 

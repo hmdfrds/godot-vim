@@ -86,7 +86,7 @@ fn run_in_full(text: &str) -> VimController {
 }
 
 fn maps(controller: &VimController, key: char) -> bool {
-    controller.could_start_mapping(KeyEvent::char(key))
+    controller.engine().could_start_mapping(KeyEvent::char(key))
 }
 
 fn only_line(report: &LoadReport) -> &str {

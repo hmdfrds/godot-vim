@@ -176,6 +176,7 @@ impl GodotVimCore {
         self.rebuild_langmap();
         if reload {
             self.rebuild_bindings(&panel_lines, preset);
+            self.install_editor_keys();
         }
         match (tier, text) {
             (None, _) => Loaded::Disabled,

@@ -111,8 +111,8 @@ pub(crate) struct Candidate {
 /// answer with a different fix.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Stop {
-    /// The anchor surface is a `Barrier` — `foreign`, or the editor in an
-    /// insert-like mode. Nothing is intercepted there, ever.
+    /// The anchor surface is a `Barrier`: `foreign`, or the attached script
+    /// editor. Nothing is intercepted there, ever.
     Barrier,
     /// A `Sealed` anchor swallowed a BARE key, which then falls through to
     /// the control's own `gui_input`. A modifier-bearing key would have
@@ -120,9 +120,6 @@ pub(crate) enum Stop {
     Sealed(SurfaceId),
     /// A rule said `native` on this surface: the key is Godot's.
     Native(SurfaceId),
-    /// The anchor yields to the engine and the engine claims this key — the
-    /// user's own `:map` wins.
-    Yielded(KeyEvent),
     /// The whole path was walked and nothing matched.
     Exhausted,
 }
@@ -150,39 +147,6 @@ pub(crate) struct ResolveInput<'a> {
     pub(crate) path: &'a SurfacePath,
     pub(crate) index: &'a BindingIndex,
     pub(crate) registry: &'a ActionRegistry,
-    /// `VimController::could_start_mapping`, inverted polarity included.
-    ///
-    /// The transport passes
-    /// `|k| controller.as_ref().is_some_and(|c| c.could_start_mapping(k))`,
-    /// which is the `is_none_or` at the old `input.rs` with the predicate
-    /// negated on both sides. Getting that flip wrong stops the plugin
-    /// navigating panels in exactly the state where nothing else can either:
-    /// no controller must mean INTERCEPT.
-    pub(crate) vim_claims: &'a dyn Fn(KeyEvent) -> bool,
-}
-
-/// Whether the vim engine claims `key` — the `vim_claims` predicate, with the
-/// polarity flip written down once.
-///
-/// The old dispatcher read
-/// `should_intercept = controller.is_none_or(|c| !c.could_start_mapping(k))`.
-/// Negating both sides gives `claims = controller.is_some_and(|c|
-/// c.could_start_mapping(k))`, and it is `is_some_and` — **not** `is_none_or`
-/// — precisely because the predicate inside was negated too. Get it backwards
-/// and "no controller" starts meaning "the engine claims everything", which
-/// stops the plugin navigating panels in exactly the state where nothing else
-/// can either: no script open, no controller attached, docks the only thing
-/// on screen.
-///
-/// Generic over the controller so the polarity is testable without a Godot
-/// runtime; the transport instantiates it at
-/// `VimController::could_start_mapping`.
-pub(crate) fn engine_claims<C>(
-    controller: Option<&C>,
-    key: KeyEvent,
-    could_start_mapping: impl Fn(&C, KeyEvent) -> bool,
-) -> bool {
-    controller.is_some_and(|c| could_start_mapping(c, key))
 }
 
 /// Resolve one keystroke against one surface path.
@@ -196,13 +160,6 @@ pub(crate) fn resolve(input: &ResolveInput<'_>) -> Resolution {
         Ok(hit) => hit,
         Err(stop) => return Resolution::None(stop),
     };
-
-    // S6 — the editor arbitration seam. One gate, on the anchor surface,
-    // after resolution has produced a winner and before anything executes.
-    if input.path.anchor_yields_to_engine && (input.vim_claims)(matched) {
-        log::trace!("resolve: yielding {matched} to the vim engine");
-        return Resolution::None(Stop::Yielded(matched));
-    }
 
     Resolution::Run {
         matched,
@@ -505,33 +462,21 @@ mod tests {
             anchor: Anchor::Node(0),
             caps,
             seal: spec.seal,
-            anchor_yields_to_engine: spec.yields_to_engine,
             anchor_refuses_positional: spec.refuses_positional,
         }
     }
 
-    const NEVER: &dyn Fn(KeyEvent) -> bool = &|_| false;
-    const ALWAYS: &dyn Fn(KeyEvent) -> bool = &|_| true;
-
-    fn run_on(p: &SurfacePath, keys: &[KeyEvent], claims: &dyn Fn(KeyEvent) -> bool) -> Resolution {
-        resolve_with(p, &probes(keys), claims)
+    fn run_on(p: &SurfacePath, keys: &[KeyEvent]) -> Resolution {
+        resolve_with(p, &probes(keys))
     }
 
     /// As `run_on`, but with the LAST probe marked positional — the shape a
     /// Dvorak / Colemak / AZERTY / QWERTZ keystroke really produces.
-    fn run_positional(
-        p: &SurfacePath,
-        keys: &[KeyEvent],
-        claims: &dyn Fn(KeyEvent) -> bool,
-    ) -> Resolution {
-        resolve_with(p, &Probes::from_slice_positional(keys), claims)
+    fn run_positional(p: &SurfacePath, keys: &[KeyEvent]) -> Resolution {
+        resolve_with(p, &Probes::from_slice_positional(keys))
     }
 
-    fn resolve_with(
-        p: &SurfacePath,
-        probes: &Probes,
-        claims: &dyn Fn(KeyEvent) -> bool,
-    ) -> Resolution {
+    fn resolve_with(p: &SurfacePath, probes: &Probes) -> Resolution {
         let index = index_with_preset(&registry());
         let reg = registry();
         resolve(&ResolveInput {
@@ -539,7 +484,6 @@ mod tests {
             path: p,
             index: &index,
             registry: &reg,
-            vim_claims: claims,
         })
     }
 
@@ -567,12 +511,13 @@ mod tests {
 
     #[test]
     fn row3_a_barrier_resolves_nothing() {
-        // `foreign` and `editor.insert`. Ctrl+H is backspace in Insert mode
-        // and belongs to whatever text input has focus in a foreign control.
-        for leaf in ["foreign", "editor.insert"] {
+        // `foreign` and `editor`. Ctrl+H is the engine's in the script
+        // editor and belongs to whatever text input has focus in a foreign
+        // control.
+        for leaf in ["foreign", "editor"] {
             let p = path(leaf, Caps::TEXTENTRY);
             assert_eq!(
-                stop_of(&run_on(&p, &[ctrl('h')], NEVER)),
+                stop_of(&run_on(&p, &[ctrl('h')])),
                 Some(Stop::Barrier),
                 "{leaf} must intercept nothing"
             );
@@ -586,11 +531,11 @@ mod tests {
         // FileSystem-first refusal the old `if fs_result.is_consumed()` gave.
         let fs = path("dock.filesystem", TREE | Caps::FILEOPS);
         assert_eq!(
-            action_of(&run_on(&fs, &[ch('d')], NEVER)),
+            action_of(&run_on(&fs, &[ch('d')])),
             Some("godotvim.fs.delete")
         );
         assert_eq!(
-            action_of(&run_on(&fs, &[ch('j')], NEVER)),
+            action_of(&run_on(&fs, &[ch('j')])),
             Some("godotvim.item.next")
         );
     }
@@ -598,14 +543,8 @@ mod tests {
     #[test]
     fn row4_a_plain_dock_never_reaches_the_filesystem_keyset() {
         let dock = path("dock", TREE);
-        assert_eq!(
-            stop_of(&run_on(&dock, &[ch('d')], NEVER)),
-            Some(Stop::Exhausted)
-        );
-        assert_eq!(
-            stop_of(&run_on(&dock, &[ch('a')], NEVER)),
-            Some(Stop::Exhausted)
-        );
+        assert_eq!(stop_of(&run_on(&dock, &[ch('d')])), Some(Stop::Exhausted));
+        assert_eq!(stop_of(&run_on(&dock, &[ch('a')])), Some(Stop::Exhausted));
     }
 
     #[test]
@@ -614,7 +553,7 @@ mod tests {
         // is the shadowing bug that motivated one probe list per keyset.
         let dock = path("dock", TREE);
         assert_eq!(
-            action_of(&run_positional(&dock, &[ch('/'), ch('j')], NEVER)),
+            action_of(&run_positional(&dock, &[ch('/'), ch('j')])),
             Some("godotvim.dock.search")
         );
     }
@@ -623,7 +562,7 @@ mod tests {
     fn row5_a_later_probe_recovers_a_non_latin_layout() {
         let dock = path("dock", TREE);
         assert_eq!(
-            action_of(&run_on(&dock, &[ch('о'), ch('j')], NEVER)),
+            action_of(&run_on(&dock, &[ch('о'), ch('j')])),
             Some("godotvim.item.next")
         );
     }
@@ -635,7 +574,7 @@ mod tests {
         // moves down…
         let dock = path("dock", TREE);
         assert_eq!(
-            action_of(&run_positional(&dock, &[ch('z'), ch('j')], NEVER)),
+            action_of(&run_positional(&dock, &[ch('z'), ch('j')])),
             Some("godotvim.item.next")
         );
         // …while `dock <CR>` does not, so a positional Enter cannot
@@ -688,7 +627,6 @@ mod tests {
             path: p,
             index,
             registry: &reg,
-            vim_claims: NEVER,
         })
     }
 
@@ -701,7 +639,7 @@ mod tests {
         // `let positional = anchor_allows;`.
         let debugger = path("dock.debugger", TREE);
         assert_eq!(
-            stop_of(&run_positional(&debugger, &[ch('f'), ch('y')], NEVER)),
+            stop_of(&run_positional(&debugger, &[ch('f'), ch('y')])),
             Some(Stop::Exhausted),
             "nothing on dock.debugger asked for the positional probe"
         );
@@ -712,12 +650,12 @@ mod tests {
         let search = path("searchbox", Caps::TEXTENTRY);
         // Typing into the filter box must reach the LineEdit.
         assert_eq!(
-            stop_of(&run_on(&search, &[ch('x')], NEVER)),
+            stop_of(&run_on(&search, &[ch('x')])),
             Some(Stop::Sealed("searchbox"))
         );
         // Ctrl+hjkl escapes a filter box unconditionally.
         assert_eq!(
-            action_of(&run_on(&search, &[ctrl('l')], NEVER)),
+            action_of(&run_on(&search, &[ctrl('l')])),
             Some("godotvim.focus.right")
         );
     }
@@ -729,13 +667,13 @@ mod tests {
         let prompt = path("prompt", Caps::TEXTENTRY);
         for key in [named(VimKey::Enter), named(VimKey::Escape), ch('a')] {
             assert_eq!(
-                stop_of(&run_on(&prompt, &[key], NEVER)),
+                stop_of(&run_on(&prompt, &[key])),
                 Some(Stop::Sealed("prompt")),
                 "{key} must reach the prompt LineEdit"
             );
         }
         assert_eq!(
-            action_of(&run_on(&prompt, &[ctrl('k')], NEVER)),
+            action_of(&run_on(&prompt, &[ctrl('k')])),
             Some("godotvim.focus.up")
         );
     }
@@ -745,13 +683,10 @@ mod tests {
         // `l` needs HIERARCHY, which an ItemList does not offer. No widget
         // class is named anywhere in the resolver to make this happen.
         let list = path("dock", LIST);
-        assert_eq!(
-            stop_of(&run_on(&list, &[ch('l')], NEVER)),
-            Some(Stop::Exhausted)
-        );
+        assert_eq!(stop_of(&run_on(&list, &[ch('l')])), Some(Stop::Exhausted));
         let tree = path("dock", TREE);
         assert_eq!(
-            action_of(&run_on(&tree, &[ch('l')], NEVER)),
+            action_of(&run_on(&tree, &[ch('l')])),
             Some("godotvim.item.expand")
         );
     }
@@ -763,12 +698,12 @@ mod tests {
         // both silently.
         let docs = path("dock", Caps::VNAV);
         assert_eq!(
-            action_of(&run_on(&docs, &[ch('j')], NEVER)),
+            action_of(&run_on(&docs, &[ch('j')])),
             Some("godotvim.item.next")
         );
         // …but Enter has nothing to activate there.
         assert_eq!(
-            stop_of(&run_on(&docs, &[named(VimKey::Enter)], NEVER)),
+            stop_of(&run_on(&docs, &[named(VimKey::Enter)])),
             Some(Stop::Exhausted)
         );
     }
@@ -800,98 +735,8 @@ mod tests {
             path: &p,
             index: &index,
             registry: &reg,
-            vim_claims: NEVER,
         });
         assert_eq!(stop_of(&res), Some(Stop::Native("dock")));
-    }
-
-    #[test]
-    fn row11_the_editor_yields_a_key_the_engine_claims() {
-        let editor = path("editor.nav", Caps::empty());
-        // Without a user mapping the panel chord wins.
-        assert_eq!(
-            action_of(&run_on(&editor, &[ctrl('h')], NEVER)),
-            Some("godotvim.focus.left")
-        );
-        // With one, the user's `:map` wins and the key flows to gui_input.
-        assert_eq!(
-            stop_of(&run_on(&editor, &[ctrl('h')], ALWAYS)),
-            Some(Stop::Yielded(ctrl('h')))
-        );
-    }
-
-    #[test]
-    fn row11_arbitration_is_evaluated_on_the_key_that_matched() {
-        // Cyrillic: probe 1 is `<C-х>`, probe 2 recovers `<C-h>`. The engine
-        // must be asked about `<C-h>` — the one we would consume — not about
-        // the raw logical key, which is what used to deny Cyrillic users
-        // panel navigation from inside the editor.
-        let editor = path("editor.nav", Caps::empty());
-        let claims_h: &dyn Fn(KeyEvent) -> bool = &|k| k == ctrl('h');
-        assert_eq!(
-            stop_of(&run_on(&editor, &[ctrl('х'), ctrl('h')], claims_h)),
-            Some(Stop::Yielded(ctrl('h')))
-        );
-    }
-
-    #[test]
-    fn row11_only_the_editor_ever_asks_the_engine() {
-        // A key pressed while a Tree has focus is none of the engine's
-        // business, even when the engine would claim it.
-        let dock = path("dock", TREE);
-        assert_eq!(
-            action_of(&run_on(&dock, &[ctrl('h')], ALWAYS)),
-            Some("godotvim.focus.left")
-        );
-    }
-
-    // ── The arbitration polarity ─────────────────────────────────────
-
-    #[test]
-    fn no_controller_means_intercept() {
-        // THE flip. `is_none_or(|c| !claims)` inverted is
-        // `is_some_and(|c| claims)`, and writing `is_none_or` here instead
-        // would make a detached plugin yield every panel chord to an engine
-        // that is not there — no script open, docks the only thing on screen,
-        // and Ctrl+hjkl dead.
-        let never_asked = |_: &(), _: KeyEvent| panic!("must not consult a missing controller");
-        assert!(!engine_claims(None::<&()>, ctrl('h'), never_asked));
-    }
-
-    #[test]
-    fn a_controller_that_claims_the_key_wins() {
-        assert!(engine_claims(Some(&()), ctrl('h'), |_, _| true));
-        assert!(!engine_claims(Some(&()), ctrl('h'), |_, _| false));
-    }
-
-    #[test]
-    fn arbitration_asks_about_the_matched_key_only() {
-        // `could_start_mapping` covers prefixes as well as exact matches
-        // (`TrieLookup::Prefix != NoMatch`), so a user with
-        // `:nnoremap <C-h><C-h> …` keeps the key. The predicate is opaque to
-        // the resolver; what this pins is that it is called with the key that
-        // MATCHED and with nothing else.
-        let editor = path("editor.nav", Caps::empty());
-        let seen = std::cell::RefCell::new(Vec::new());
-        let record: &dyn Fn(KeyEvent) -> bool = &|k| {
-            seen.borrow_mut().push(k);
-            false
-        };
-        run_on(&editor, &[ctrl('h')], record);
-        assert_eq!(seen.into_inner(), vec![ctrl('h')]);
-    }
-
-    #[test]
-    fn a_barrier_never_asks_the_engine_at_all() {
-        // Insert mode is a barrier, and Ctrl+H there is backspace. Asking the
-        // engine would be harmless; resolving at all would not be.
-        let insert = path("editor.insert", Caps::empty());
-        let never = |_: &(), _: KeyEvent| panic!("a barrier must not resolve");
-        assert!(!engine_claims(None::<&()>, ctrl('h'), never));
-        assert_eq!(
-            stop_of(&run_on(&insert, &[ctrl('h')], ALWAYS)),
-            Some(Stop::Barrier)
-        );
     }
 
     // ── The positional refusal (the P1 regression guard) ─────────────
@@ -903,14 +748,14 @@ mod tests {
         // positional probe here converts half-page-down into panel-left.
         let editor = path("editor.nav", Caps::empty());
         assert_eq!(
-            stop_of(&run_positional(&editor, &[ctrl('d'), ctrl('h')], NEVER)),
+            stop_of(&run_positional(&editor, &[ctrl('d'), ctrl('h')])),
             Some(Stop::Exhausted),
             "Ctrl+d in the editor must stay half-page-down"
         );
         // Colemak does the same to Ctrl+n (jump-forward) and Ctrl+e (scroll).
         for chord in [ctrl('n'), ctrl('e')] {
             assert_eq!(
-                stop_of(&run_positional(&editor, &[chord, ctrl('j')], NEVER)),
+                stop_of(&run_positional(&editor, &[chord, ctrl('j')])),
                 Some(Stop::Exhausted),
                 "{chord} in the editor must reach the engine"
             );
@@ -919,7 +764,7 @@ mod tests {
         // cross-panel navigation by position from a dock.
         let dock = path("dock", TREE);
         assert_eq!(
-            action_of(&run_positional(&dock, &[ctrl('d'), ctrl('h')], NEVER)),
+            action_of(&run_positional(&dock, &[ctrl('d'), ctrl('h')])),
             Some("godotvim.focus.left")
         );
     }
@@ -931,7 +776,7 @@ mod tests {
         // positional) probe, so panel navigation from the editor survives.
         let editor = path("editor.nav", Caps::empty());
         assert_eq!(
-            action_of(&run_on(&editor, &[ctrl('х'), ctrl('h')], NEVER)),
+            action_of(&run_on(&editor, &[ctrl('х'), ctrl('h')])),
             Some("godotvim.focus.left")
         );
     }
@@ -1122,7 +967,7 @@ mod tests {
             let p = path(leaf, Caps::all());
             for (key, id) in wanted {
                 assert_eq!(
-                    action_of(&run_on(&p, &[key], NEVER)),
+                    action_of(&run_on(&p, &[key])),
                     Some(id),
                     "{key} must reach {id} from {leaf}"
                 );
@@ -1133,7 +978,7 @@ mod tests {
     #[test]
     fn the_panel_chords_are_void_and_norepeat_wherever_they_resolve() {
         let p = path("unknown", Caps::empty());
-        let Resolution::Run { candidates, .. } = run_on(&p, &[ctrl('h')], NEVER) else {
+        let Resolution::Run { candidates, .. } = run_on(&p, &[ctrl('h')]) else {
             panic!("Ctrl+h must resolve with no focus owner at all");
         };
         assert_eq!(candidates[0].consume, Consumption::Void);
@@ -1151,7 +996,7 @@ mod tests {
         };
         for key in ['a', 'd', 'r', 'y', 'R'] {
             assert_eq!(
-                stop_of(&run_on(&no_grant, &[ch(key)], NEVER)),
+                stop_of(&run_on(&no_grant, &[ch(key)])),
                 Some(Stop::Exhausted),
                 "{key} must be gated out without FILEOPS"
             );
@@ -1163,12 +1008,12 @@ mod tests {
         let search = path("searchbox", Caps::TEXTENTRY);
         let shift_enter = KeyEvent::new(VimKey::Enter, Modifiers::SHIFT);
         assert_eq!(
-            action_of(&run_on(&search, &[shift_enter], NEVER)),
+            action_of(&run_on(&search, &[shift_enter])),
             Some("godotvim.search.accept")
         );
         let dock = path("dock", TREE);
         assert_eq!(
-            stop_of(&run_on(&dock, &[shift_enter], NEVER)),
+            stop_of(&run_on(&dock, &[shift_enter])),
             Some(Stop::Exhausted),
             "Shift+Enter is inert in a dock"
         );
@@ -1197,11 +1042,7 @@ mod tests {
             Modifiers::CTRL | Modifiers::ALT,
         ] {
             assert_eq!(
-                stop_of(&run_on(
-                    &dock,
-                    &[KeyEvent::new(VimKey::Char('j'), m)],
-                    NEVER
-                )),
+                stop_of(&run_on(&dock, &[KeyEvent::new(VimKey::Char('j'), m)])),
                 Some(Stop::Exhausted),
                 "{m:?}+j must not navigate a dock"
             );
@@ -1210,7 +1051,7 @@ mod tests {
         // `None` for every modifier alike: `Ctrl+j` is not the dock's key, it
         // is `panel`'s, and the walk is what reaches it.
         assert_eq!(
-            action_of(&run_on(&dock, &[ctrl('j')], NEVER)),
+            action_of(&run_on(&dock, &[ctrl('j')])),
             Some("godotvim.focus.down")
         );
     }
@@ -1237,11 +1078,7 @@ mod tests {
                 "godotvim.item.activate",
             ),
         ] {
-            assert_eq!(
-                action_of(&run_on(&dock, &keys, NEVER)),
-                Some(want),
-                "{keys:?}"
-            );
+            assert_eq!(action_of(&run_on(&dock, &keys)), Some(want), "{keys:?}");
         }
     }
 
@@ -1251,7 +1088,7 @@ mod tests {
         // `<CR>` and `<Esc>` leave the box, keeping the filter text.
         for key in [VimKey::Enter, VimKey::Escape] {
             assert_eq!(
-                action_of(&run_on(&search, &[named(key)], NEVER)),
+                action_of(&run_on(&search, &[named(key)])),
                 Some("godotvim.search.accept"),
                 "{key:?} must leave the filter box"
             );
@@ -1261,7 +1098,7 @@ mod tests {
         // fire in the box the user is typing a filter into.
         for key in [ch('a'), ch('j'), ch('/'), named(VimKey::Backspace)] {
             assert_eq!(
-                stop_of(&run_on(&search, &[key], NEVER)),
+                stop_of(&run_on(&search, &[key])),
                 Some(Stop::Sealed("searchbox")),
                 "{key} must reach the LineEdit"
             );
@@ -1273,7 +1110,7 @@ mod tests {
         // test, which was an oracle test.
         for m in [Modifiers::CTRL, Modifiers::ALT, Modifiers::META] {
             assert_eq!(
-                stop_of(&run_on(&search, &[KeyEvent::new(VimKey::Escape, m)], NEVER)),
+                stop_of(&run_on(&search, &[KeyEvent::new(VimKey::Escape, m)])),
                 Some(Stop::Exhausted),
                 "{m:?}+Esc must not accept the filter"
             );
@@ -1289,7 +1126,7 @@ mod tests {
         let dock = path("dock", TREE);
         for c in ['a', 'z', '/', '1', 'd', 'w'] {
             assert_eq!(
-                stop_of(&run_on(&dock, &[ctrl(c)], NEVER)),
+                stop_of(&run_on(&dock, &[ctrl(c)])),
                 Some(Stop::Exhausted),
                 "Ctrl+{c} is not a panel chord"
             );
@@ -1297,8 +1134,7 @@ mod tests {
         assert_eq!(
             stop_of(&run_on(
                 &dock,
-                &[KeyEvent::new(VimKey::Enter, Modifiers::CTRL)],
-                NEVER
+                &[KeyEvent::new(VimKey::Enter, Modifiers::CTRL)]
             )),
             Some(Stop::Exhausted),
             "Ctrl+Enter is not a panel chord"
@@ -1306,7 +1142,7 @@ mod tests {
         // Probe 1 is authoritative even when a later probe is also a chord —
         // that is what makes an OS-level remap take effect.
         assert_eq!(
-            action_of(&run_on(&dock, &[ctrl('j'), ctrl('l')], NEVER)),
+            action_of(&run_on(&dock, &[ctrl('j'), ctrl('l')])),
             Some("godotvim.focus.down")
         );
     }
@@ -1321,21 +1157,21 @@ mod tests {
         let fs = path("dock.filesystem", TREE | Caps::FILEOPS);
         for c in ['A', 'D', 'Y', 'n', 'z', 'q'] {
             assert_eq!(
-                stop_of(&run_on(&fs, &[ch(c)], NEVER)),
+                stop_of(&run_on(&fs, &[ch(c)])),
                 Some(Stop::Exhausted),
                 "{c} must be unbound in the FileSystem dock"
             );
         }
         for m in [Modifiers::ALT, Modifiers::META, Modifiers::CTRL] {
             assert_eq!(
-                stop_of(&run_on(&fs, &[KeyEvent::new(VimKey::Char('d'), m)], NEVER)),
+                stop_of(&run_on(&fs, &[KeyEvent::new(VimKey::Char('d'), m)])),
                 Some(Stop::Exhausted),
                 "{m:?}+d must not delete"
             );
         }
         // …and a non-Latin layout still reaches the keyset by a later probe.
         assert_eq!(
-            action_of(&run_on(&fs, &[ch('ф'), ch('a')], NEVER)),
+            action_of(&run_on(&fs, &[ch('ф'), ch('a')])),
             Some("godotvim.fs.create")
         );
     }
@@ -1377,28 +1213,22 @@ mod tests {
         use crate::actions::surface::fixtures::{code_edit, id, item_list, plain, tree};
         use crate::actions::surface::FocusChain;
         use godot::global::Key as GodotKey;
-        use vim_core::primitives::{Mode, Operator, VisualType};
 
         const ATTACHED: i64 = 7;
 
-        fn editor(mode: Option<Mode>) -> FocusChain {
+        fn editor() -> FocusChain {
             FocusChain {
                 nodes: vec![code_edit(ATTACHED), plain("CodeTextEditor", 8)],
                 attached_editor: Some(id(ATTACHED)),
-                editor_mode: mode,
                 ..Default::default()
             }
         }
 
-        fn resolve_chain(
-            chain: &FocusChain,
-            keys: &[KeyEvent],
-            claims: &dyn Fn(KeyEvent) -> bool,
-        ) -> Resolution {
+        fn resolve_chain(chain: &FocusChain, keys: &[KeyEvent]) -> Resolution {
             let path = crate::actions::providers::forest()
                 .classify(chain)
                 .expect("the shipped forest is total");
-            resolve_with(&path, &Probes::from_slice(keys), claims)
+            resolve_with(&path, &Probes::from_slice(keys))
         }
 
         /// Resolve the probe list the REAL pipeline builds for one physical
@@ -1429,7 +1259,7 @@ mod tests {
                 false,
                 None,
             );
-            resolve_with(&path, &probes, NEVER)
+            resolve_with(&path, &probes)
         }
 
         fn fs_dock() -> FocusChain {
@@ -1533,69 +1363,17 @@ mod tests {
         }
 
         #[test]
-        fn insert_like_modes_never_intercept_the_panel_chords() {
-            // Ctrl+H is backspace, Ctrl+J is newline, Ctrl+K is a digraph.
-            // Select is in this list deliberately: it is insert-like, and
-            // treating it as a nav mode would make Ctrl+H navigate panels
-            // while the user is replacing a selection.
-            for mode in [
-                Mode::Insert,
-                Mode::Replace,
-                Mode::VirtualReplace,
-                Mode::CommandLine,
-                Mode::Select(VisualType::Char),
-                Mode::Select(VisualType::Line),
-                Mode::Select(VisualType::Block),
-            ] {
-                for key in [ctrl('h'), ctrl('j'), ctrl('k'), ctrl('l')] {
-                    assert_eq!(
-                        stop_of(&resolve_chain(&editor(Some(mode)), &[key], NEVER)),
-                        Some(Stop::Barrier),
-                        "{mode:?} must not intercept {key}"
-                    );
-                }
+        fn the_script_editor_never_intercepts_the_panel_chords() {
+            // In every mode: Normal-mode panel keys reach the editor as
+            // engine mappings (`bind::editor_keys`), not through this plane.
+            // The probe reads no mode, so one chain stands for all of them.
+            for key in [ctrl('h'), ctrl('j'), ctrl('k'), ctrl('l')] {
+                assert_eq!(
+                    stop_of(&resolve_chain(&editor(), &[key])),
+                    Some(Stop::Barrier),
+                    "{key} must reach the engine"
+                );
             }
-        }
-
-        #[test]
-        fn normal_mode_intercepts_the_panel_chords() {
-            assert_eq!(
-                action_of(&resolve_chain(
-                    &editor(Some(Mode::Normal)),
-                    &[ctrl('h')],
-                    NEVER
-                )),
-                Some("godotvim.focus.left")
-            );
-        }
-
-        #[test]
-        fn visual_and_operator_pending_leave_the_panel_chords_to_vim() {
-            // With the preset on, `vj<C-j>` extends and `d<C-j>` deletes.
-            for mode in [
-                Mode::Visual(VisualType::Char),
-                Mode::Visual(VisualType::Line),
-                Mode::Visual(VisualType::Block),
-                Mode::OperatorPending(Operator::Delete),
-            ] {
-                for key in [ctrl('h'), ctrl('j'), ctrl('k'), ctrl('l')] {
-                    assert_eq!(
-                        stop_of(&resolve_chain(&editor(Some(mode)), &[key], NEVER)),
-                        Some(Stop::Barrier),
-                        "{mode:?} must not intercept {key}"
-                    );
-                }
-            }
-        }
-
-        #[test]
-        fn no_controller_at_all_still_intercepts() {
-            // `editor_mode == None` maps to `editor.nav`, not to the barrier
-            // — the `is_none_or` polarity, seen from the surface side.
-            assert_eq!(
-                action_of(&resolve_chain(&editor(None), &[ctrl('h')], NEVER)),
-                Some("godotvim.focus.left")
-            );
         }
 
         #[test]
@@ -1612,7 +1390,7 @@ mod tests {
             };
             for key in [ctrl('h'), ch('j'), named(VimKey::Escape)] {
                 assert_eq!(
-                    stop_of(&resolve_chain(&foreign, &[key], NEVER)),
+                    stop_of(&resolve_chain(&foreign, &[key])),
                     Some(Stop::Barrier),
                     "{key} must reach the LineEdit"
                 );
@@ -1624,11 +1402,10 @@ mod tests {
             let theirs = FocusChain {
                 nodes: vec![code_edit(99)],
                 attached_editor: Some(id(ATTACHED)),
-                editor_mode: Some(Mode::Normal),
                 ..Default::default()
             };
             assert_eq!(
-                stop_of(&resolve_chain(&theirs, &[ctrl('h')], NEVER)),
+                stop_of(&resolve_chain(&theirs, &[ctrl('h')])),
                 Some(Stop::Barrier)
             );
         }
@@ -1636,8 +1413,7 @@ mod tests {
         #[test]
         fn no_focus_owner_still_reaches_the_panel_chords() {
             let nothing = FocusChain::default();
-            let Resolution::Run { candidates, .. } = resolve_chain(&nothing, &[ctrl('j')], NEVER)
-            else {
+            let Resolution::Run { candidates, .. } = resolve_chain(&nothing, &[ctrl('j')]) else {
                 panic!("Ctrl+j must resolve with no focus owner at all");
             };
             assert_eq!(candidates[0].surface, "panel");
@@ -1668,14 +1444,14 @@ mod tests {
                 ('R', "godotvim.fs.refresh"),
             ] {
                 assert_eq!(
-                    action_of(&resolve_chain(&fs, &[ch(key)], NEVER)),
+                    action_of(&resolve_chain(&fs, &[ch(key)])),
                     Some(want),
                     "{key} must resolve on dock.filesystem"
                 );
             }
             // …while the generic dock keyset still falls through to `dock`.
             assert_eq!(
-                action_of(&resolve_chain(&fs, &[ch('j')], NEVER)),
+                action_of(&resolve_chain(&fs, &[ch('j')])),
                 Some("godotvim.item.next")
             );
         }
@@ -1691,7 +1467,7 @@ mod tests {
             };
             for key in ['a', 'd', 'r', 'y', 'R'] {
                 assert_eq!(
-                    stop_of(&resolve_chain(&scene, &[ch(key)], NEVER)),
+                    stop_of(&resolve_chain(&scene, &[ch(key)])),
                     Some(Stop::Exhausted),
                     "{key} must be unbound outside the FileSystem dock"
                 );
@@ -1710,19 +1486,19 @@ mod tests {
             };
             for key in ['h', 'l'] {
                 assert_eq!(
-                    stop_of(&resolve_chain(&list, &[ch(key)], NEVER)),
+                    stop_of(&resolve_chain(&list, &[ch(key)])),
                     Some(Stop::Exhausted),
                     "{key} must be inert on an ItemList"
                 );
                 assert!(
-                    action_of(&resolve_chain(&a_tree, &[ch(key)], NEVER)).is_some(),
+                    action_of(&resolve_chain(&a_tree, &[ch(key)])).is_some(),
                     "{key} must work on a Tree"
                 );
             }
             // j/k work on both, which is the point of naming the bit VNAV.
             for chain in [&list, &a_tree] {
                 assert_eq!(
-                    action_of(&resolve_chain(chain, &[ch('j')], NEVER)),
+                    action_of(&resolve_chain(chain, &[ch('j')])),
                     Some("godotvim.item.next")
                 );
             }
@@ -1739,11 +1515,7 @@ mod tests {
         /// on each names the cache-key component that covers it.
         ///
         /// A field added here with no cache-key component is a stale
-        /// classification: the sharpest instance is `editor_mode`, which
-        /// changes WITHOUT the focus owner changing, so keying on focus alone
-        /// would leave `Normal` behind after the user typed `i` and
-        /// `editor.insert` would stop being a barrier while Ctrl+H is
-        /// backspace.
+        /// classification.
         #[test]
         fn every_probe_relevant_fact_moves_the_classification() {
             let forest = crate::actions::providers::forest();
@@ -1760,7 +1532,6 @@ mod tests {
             // `attached_editor` — keyed directly.
             let code = FocusChain {
                 nodes: vec![code_edit(ATTACHED)],
-                editor_mode: Some(Mode::Normal),
                 ..Default::default()
             };
             let attached = FocusChain {
@@ -1768,14 +1539,6 @@ mod tests {
                 ..code.clone()
             };
             assert_ne!(ids(&code), ids(&attached));
-
-            // `editor_mode` — keyed directly, and the one that changes with
-            // no focus change at all.
-            let inserting = FocusChain {
-                editor_mode: Some(Mode::Insert),
-                ..attached.clone()
-            };
-            assert_ne!(ids(&attached), ids(&inserting));
 
             // `in_filesystem_dock` — a pure function of the focus owner, so
             // the focus InstanceId covers it.
@@ -1823,11 +1586,11 @@ mod tests {
                 ..Default::default()
             };
             assert_eq!(
-                action_of(&resolve_chain(&button, &[ctrl('l')], NEVER)),
+                action_of(&resolve_chain(&button, &[ctrl('l')])),
                 Some("godotvim.focus.right")
             );
             assert_eq!(
-                stop_of(&resolve_chain(&button, &[ch('j')], NEVER)),
+                stop_of(&resolve_chain(&button, &[ch('j')])),
                 Some(Stop::Exhausted)
             );
         }

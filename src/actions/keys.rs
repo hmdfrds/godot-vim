@@ -434,8 +434,8 @@ const NAV_MODES: [vim_core::primitives::Mode; 3] = [
 /// Conservative in the safe direction: bare digits answer `true`, which
 /// correctly forbids `panelmap panel 3 …` from breaking `3j`.
 pub(crate) fn starts_vim_grammar_sequence(key: KeyEvent) -> bool {
-    // Core defaults only. User mappings are `could_start_mapping`'s job at
-    // dispatch time, not this one's at registration time.
+    // Core defaults only. User mappings are checked when the editor keys
+    // are installed (`EditorKeyMappings`), not at registration time.
     let keymap = vim_core::keymap::Keymap::new();
     NAV_MODES.iter().any(|&mode| {
         // `:set sneak` makes `s`/`S` two-key operators, so the answer is

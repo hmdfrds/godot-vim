@@ -108,6 +108,13 @@ impl Params {
     }
 }
 
+/// Whether a `RunAction` name belongs to the action registry: action ids
+/// are dotted and slash-free, Godot's editor-shortcut paths carry a slash.
+#[must_use]
+pub(crate) fn is_registry_name(name: &str) -> bool {
+    name.contains('.') && !name.contains('/')
+}
+
 /// Whether `name` is a well-formed action id.
 ///
 /// The dot is load-bearing, not cosmetic: the host bridge splits its own

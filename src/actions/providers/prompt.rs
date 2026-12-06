@@ -40,7 +40,6 @@ pub(crate) static PROMPT: SurfaceSpec = SurfaceSpec {
     overlay: None,
     on_key: None,
     refuses_positional: false,
-    yields_to_engine: false,
 };
 
 pub(crate) const PROVIDER: Provider = Provider {

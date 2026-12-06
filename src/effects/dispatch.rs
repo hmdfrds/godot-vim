@@ -1101,7 +1101,12 @@ pub(crate) fn dispatch_pass2_effect(
         }
         Effect::HostAction { name } => {
             log::debug!("HostAction: {}", name);
-            messages::handle_show_message(state.globals_mut(), &format!("HostAction: {}", name));
+            if state.globals().quiet_action() != Some(name.as_str()) {
+                messages::handle_show_message(
+                    state.globals_mut(),
+                    &format!("HostAction: {}", name),
+                );
+            }
         }
         Effect::SetVirtualText {
             namespace,

@@ -1768,6 +1768,22 @@ impl GodotVimCore {
         );
     }
 
+    /// Give the script editor the panel layer's Normal-mode keys as engine
+    /// mappings.
+    fn install_editor_keys(&mut self) {
+        let found = crate::actions::bind::editor_keys(&self.bindings, &self.actions);
+        for (key, why) in &found.skipped {
+            log::warn!(
+                "panelmap: {} is not mapped in the script editor: {why}",
+                key.to_vim_notation()
+            );
+        }
+        let Some(controller) = &mut self.controller else {
+            return;
+        };
+        controller.install_editor_keys(&found.keys);
+    }
+
     /// `:panelmap` and `:panelmap <lhs>` — the introspector.
     ///
     /// Printed with `godot_print!` rather than `log::info!` and to the Output
@@ -1809,7 +1825,6 @@ impl GodotVimCore {
                         .as_ref()
                         .filter(|e| e.is_instance_valid())
                         .map(Gd::instance_id),
-                    self.controller.as_ref().map(VimController::mode),
                     self.fs_explorer.prompt_instance(),
                 )
             })
@@ -1828,9 +1843,6 @@ impl GodotVimCore {
             host_key: crate::actions::surface::HostKey::None,
         };
         let overlay = self.bindings.forest().overlay(&hypothetical);
-        let controller = self.controller.as_ref();
-        let claims =
-            |k: vim_core::keymap::KeyEvent| controller.is_some_and(|c| c.could_start_mapping(k));
         godot_print!(
             "{}",
             crate::actions::introspect::explain_report(
@@ -1840,7 +1852,6 @@ impl GodotVimCore {
                 overlay.as_ref(),
                 &self.bindings,
                 &self.actions,
-                &claims,
             )
         );
     }

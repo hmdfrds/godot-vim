@@ -175,14 +175,6 @@ impl Pending {
     /// is specificity here too, and honours the same seal — a reservation must
     /// not swallow a character a sealed filter box is entitled to.
     ///
-    /// One stage of the model is deliberately **absent**: the S6 arbitration
-    /// seam (`vim_claims`) is never consulted, so `input.vim_claims` goes
-    /// unread on this path. That is sound only because a multi-key LHS is
-    /// rejected at registration on every editor-reachable surface, which makes
-    /// "a reservation exists on a surface that yields to the engine"
-    /// unrepresentable. It is named here rather than left implicit: a future
-    /// phase that relaxes the registration guard must add the gate here too,
-    /// or a reserved key would be consumed out from under a user's own `:map`.
     /// Probe-major for the same reason [`super::resolve::walk_path`] is: probe
     /// priority outranks surface depth. A reservation reached by physical
     /// position on `dock.filesystem` must not swallow a key the user actually
@@ -451,8 +443,6 @@ mod tests {
     use crate::actions::surface::Anchor;
     use vim_core::keymap::{Key as VimKey, MappingOwner, Modifiers};
 
-    const NEVER: &dyn Fn(KeyEvent) -> bool = &|_| false;
-
     const TREE: Caps = Caps::VNAV.union(Caps::HIERARCHY).union(Caps::ACTIVATE);
 
     /// The whole shipped registry — `specs::SHIPPED` **plus** every
@@ -481,7 +471,6 @@ mod tests {
             anchor: Anchor::Node(0),
             caps,
             seal: spec.seal,
-            anchor_yields_to_engine: spec.yields_to_engine,
             anchor_refuses_positional: spec.refuses_positional,
         }
     }
@@ -547,7 +536,6 @@ mod tests {
                 path,
                 index,
                 registry,
-                vim_claims: NEVER,
             },
             is_echo,
         )

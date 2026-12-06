@@ -117,24 +117,21 @@ fn commit(viewport: &mut Gd<Viewport>, disposition: Disposition) {
     }
 }
 
-/// Build the cache key from the five facts a re-sample depends on.
+/// Build the cache key from the four facts a re-sample depends on.
 ///
 /// A free function so the field-by-field copy is reachable from a test: every
 /// caller sits behind a `Gd<Viewport>`, so before this existed a component
-/// that stopped being read — `mode: None` being the dangerous one — could not
-/// be caught by anything but review. See
+/// that stopped being read could not be caught by anything but review. See
 /// `every_chain_key_component_moves_the_key`.
 fn chain_key(
     focus: Option<InstanceId>,
     attached: Option<InstanceId>,
-    mode: Option<vim_core::primitives::Mode>,
     prompt: Option<InstanceId>,
     generation: u64,
 ) -> ChainKey {
     ChainKey {
         focus,
         attached,
-        mode,
         prompt,
         generation,
     }
@@ -147,13 +144,9 @@ fn chain_key(
 /// a `LineEdit`, a depth-20 sibling DFS. That is far too much to do at the OS
 /// key-repeat rate, so it is done once per *distinct* key below and reused.
 ///
-/// Every field of the key is a fact a probe reads. `editor_mode` is in there
-/// for a reason worth stating: a mode change does **not** change the focus
-/// owner, so keying on focus alone would leave a stale `Normal` behind when
-/// the user typed `i` — and `editor.insert` would stop being a barrier while
-/// Ctrl+H is backspace. Caching the expensive half and re-stamping the cheap
-/// half would work equally well; keying on all of it is simpler and cannot
-/// silently miss a field.
+/// Every field of the key is a fact a probe reads. No probe reads the
+/// engine's mode: the script editor is one Barrier in every mode, so a mode
+/// change cannot move the classification.
 #[derive(Debug)]
 pub(super) struct ChainCache {
     key: ChainKey,
@@ -164,7 +157,6 @@ pub(super) struct ChainCache {
 struct ChainKey {
     focus: Option<InstanceId>,
     attached: Option<InstanceId>,
-    mode: Option<vim_core::primitives::Mode>,
     prompt: Option<InstanceId>,
     /// Bumped whenever the binding index is rebuilt, which is what makes a
     /// config reload invalidate the cache.
@@ -275,18 +267,11 @@ impl GodotVimCore {
         // state and consumed nothing — for every key the user did not reserve,
         // which is every key in the shipped keyset.
         let plan = {
-            let controller = self.controller.as_ref();
-            // The polarity flip lives in `engine_claims`, written down once
-            // and unit-tested there: no controller must mean INTERCEPT.
-            let claims = |k: KeyEvent| {
-                resolve::engine_claims(controller, k, VimController::could_start_mapping)
-            };
             let input = ResolveInput {
                 probes: &probes,
                 path: &path,
                 index: &self.bindings,
                 registry: &self.actions,
-                vim_claims: &claims,
             };
             match self.pending.step(&input, is_echo) {
                 SeqStep::Echo => Plan::Swallow,
@@ -470,7 +455,6 @@ impl GodotVimCore {
                 .as_ref()
                 .filter(|e| e.is_instance_valid())
                 .map(Gd::instance_id),
-            self.controller.as_ref().map(VimController::key_mode),
             self.fs_explorer.prompt_instance(),
             self.bindings.generation,
         );
@@ -487,15 +471,13 @@ impl GodotVimCore {
                 self.pending.clear();
                 self.stop_panel_timer();
             }
-            let chain = FocusChain::sample(viewport, key.attached, key.mode, key.prompt);
+            let chain = FocusChain::sample(viewport, key.attached, key.prompt);
             self.chain_cache = Some(ChainCache { key, chain });
         } else if let Some(cached) = self.chain_cache.as_ref() {
             // A hit whose chain disagrees with its own key means the key and
-            // the sampler read different things — the exact desync that would
-            // leave `editor.insert` classified as `editor.nav`. Cheap enough
-            // to assert on every keystroke in a debug build.
+            // the sampler read different things. Cheap enough to assert on
+            // every keystroke in a debug build.
             debug_assert_eq!(cached.chain.attached_editor, key.attached);
-            debug_assert_eq!(cached.chain.editor_mode, key.mode);
         }
     }
 
@@ -503,8 +485,8 @@ impl GodotVimCore {
     ///
     /// It has exactly one caller — `rebuild_bindings` — and that is the whole
     /// story rather than an omission. Every other fact a probe reads is
-    /// already a `ChainKey` component (focus owner, attached editor, mode,
-    /// prompt instance, index generation), so the cache invalidates itself on
+    /// already a `ChainKey` component (focus owner, attached editor, prompt
+    /// instance, index generation), so the cache invalidates itself on
     /// the next keystroke and nothing has to remember to call this. Read the
     /// key, not this function, when asking what can go stale.
     ///
@@ -710,17 +692,11 @@ impl GodotVimCore {
                     // which `parse_godot_key` does. Probe 3 is withheld by
                     // `refuses_positional`, audited by V-O3.
                     let probes = crate::actions::keys::probes(&key_event, self.langmap.as_ref());
-                    // Never consulted: the overlay declares
-                    // `yields_to_engine: false` (audited), so `resolve`'s S6
-                    // gate does not reach it. Written out so a future flip is
-                    // a deliberate edit.
-                    let claims = |_: KeyEvent| false;
                     let input = ResolveInput {
                         probes: &probes,
                         path: &path,
                         index,
                         registry,
-                        vim_claims: &claims,
                     };
                     match resolve::resolve(&input) {
                         Resolution::Run { candidates, .. } => candidates,
@@ -1042,7 +1018,6 @@ mod tests {
     use crate::actions::bind::{Consumption, Repeat};
     use crate::actions::surface::{ChainNode, FocusChain};
     use vim_core::keymap::{Key as VimKey, Modifiers};
-    use vim_core::primitives::Mode;
 
     // ── What is NOT decidable here ───────────────────────────────────
     //
@@ -1057,7 +1032,7 @@ mod tests {
     // - that `FocusChain::sample` reads the ancestors Godot actually has, and
     //   that `refresh_focus_chain` passes the live values into `chain_key`
     //   rather than a constant — the argument expressions are still review-only,
-    //   which is exactly why they were reduced to five bare reads;
+    //   which is exactly why they were reduced to four bare reads;
     // - that `gui_get_focus_owner` answers before Godot has moved focus.
 
     fn id(n: i64) -> InstanceId {
@@ -1070,37 +1045,27 @@ mod tests {
     fn every_chain_key_component_moves_the_key() {
         // The cache is the one piece of shipped state that can silently
         // MISCLASSIFY: a component that stops being read means a stale chain
-        // is reused, and the answer is wrong rather than merely slow. `mode`
-        // is the sharp one — a mode change does not move the focus owner, so
-        // dropping it leaves `editor.insert` classified as `editor.nav` and
-        // Ctrl+H stops being backspace.
-        let base = chain_key(Some(id(1)), Some(id(2)), Some(Mode::Normal), Some(id(3)), 7);
+        // is reused, and the answer is wrong rather than merely slow.
+        let base = chain_key(Some(id(1)), Some(id(2)), Some(id(3)), 7);
         assert_eq!(
             base,
-            chain_key(Some(id(1)), Some(id(2)), Some(Mode::Normal), Some(id(3)), 7),
-            "the same five facts must produce the same key, or nothing ever hits"
+            chain_key(Some(id(1)), Some(id(2)), Some(id(3)), 7),
+            "the same four facts must produce the same key, or nothing ever hits"
         );
 
         let moved = [
-            (
-                "focus",
-                chain_key(Some(id(9)), Some(id(2)), Some(Mode::Normal), Some(id(3)), 7),
-            ),
+            ("focus", chain_key(Some(id(9)), Some(id(2)), Some(id(3)), 7)),
             (
                 "attached",
-                chain_key(Some(id(1)), Some(id(9)), Some(Mode::Normal), Some(id(3)), 7),
-            ),
-            (
-                "mode",
-                chain_key(Some(id(1)), Some(id(2)), Some(Mode::Insert), Some(id(3)), 7),
+                chain_key(Some(id(1)), Some(id(9)), Some(id(3)), 7),
             ),
             (
                 "prompt",
-                chain_key(Some(id(1)), Some(id(2)), Some(Mode::Normal), Some(id(9)), 7),
+                chain_key(Some(id(1)), Some(id(2)), Some(id(9)), 7),
             ),
             (
                 "generation",
-                chain_key(Some(id(1)), Some(id(2)), Some(Mode::Normal), Some(id(3)), 8),
+                chain_key(Some(id(1)), Some(id(2)), Some(id(3)), 8),
             ),
         ];
         for (component, key) in moved {
@@ -1110,27 +1075,14 @@ mod tests {
 
     #[test]
     fn absence_is_a_distinct_key_for_every_component() {
-        // `None` must not collapse onto some other value: no controller, no
+        // `None` must not collapse onto some other value: no focus owner, no
         // attached editor and no prompt are all real states the dispatcher
         // runs in, and each has to invalidate a key sampled while they existed.
-        let full = chain_key(Some(id(1)), Some(id(2)), Some(Mode::Normal), Some(id(3)), 7);
+        let full = chain_key(Some(id(1)), Some(id(2)), Some(id(3)), 7);
         for (component, key) in [
-            (
-                "focus",
-                chain_key(None, Some(id(2)), Some(Mode::Normal), Some(id(3)), 7),
-            ),
-            (
-                "attached",
-                chain_key(Some(id(1)), None, Some(Mode::Normal), Some(id(3)), 7),
-            ),
-            (
-                "mode",
-                chain_key(Some(id(1)), Some(id(2)), None, Some(id(3)), 7),
-            ),
-            (
-                "prompt",
-                chain_key(Some(id(1)), Some(id(2)), Some(Mode::Normal), None, 7),
-            ),
+            ("focus", chain_key(None, Some(id(2)), Some(id(3)), 7)),
+            ("attached", chain_key(Some(id(1)), None, Some(id(3)), 7)),
+            ("prompt", chain_key(Some(id(1)), Some(id(2)), None, 7)),
         ] {
             assert_ne!(full, key, "{component} losing its value must move the key");
         }
@@ -1149,7 +1101,6 @@ mod tests {
         let FocusChain {
             nodes,
             attached_editor,
-            editor_mode,
             in_filesystem_dock,
             sibling_nav_control,
             enter_submits,
@@ -1162,37 +1113,22 @@ mod tests {
                 crate::actions::surface::ClassMask::TREE,
             )],
             attached_editor: Some(id(2)),
-            editor_mode: Some(Mode::Normal),
             in_filesystem_dock: true,
             sibling_nav_control: Some(id(4)),
             enter_submits: true,
             is_plugin_prompt: false,
         };
 
-        let base = chain_key(Some(id(1)), Some(id(2)), Some(Mode::Normal), Some(id(3)), 7);
+        let base = chain_key(Some(id(1)), Some(id(2)), Some(id(3)), 7);
 
         // `nodes` ← `focus`. The whole chain is walked upward from the focus
         // owner, so a different owner is a different chain by construction.
         assert!(!nodes.is_empty());
-        assert_ne!(
-            base,
-            chain_key(Some(id(9)), Some(id(2)), Some(Mode::Normal), Some(id(3)), 7)
-        );
+        assert_ne!(base, chain_key(Some(id(9)), Some(id(2)), Some(id(3)), 7));
 
         // `attached_editor` ← `attached`. Passed straight into `sample`.
         assert_eq!(attached_editor, Some(id(2)));
-        assert_ne!(
-            base,
-            chain_key(Some(id(1)), Some(id(9)), Some(Mode::Normal), Some(id(3)), 7)
-        );
-
-        // `editor_mode` ← `mode`. The field that does NOT follow from focus:
-        // typing `i` changes the mode and moves nothing else.
-        assert_eq!(editor_mode, Some(Mode::Normal));
-        assert_ne!(
-            base,
-            chain_key(Some(id(1)), Some(id(2)), Some(Mode::Insert), Some(id(3)), 7)
-        );
+        assert_ne!(base, chain_key(Some(id(1)), Some(id(9)), Some(id(3)), 7));
 
         // `in_filesystem_dock` ← `focus`. `is_ancestor_of(focus_owner)`, so it
         // cannot change while the focus owner stands still.
@@ -1209,10 +1145,7 @@ mod tests {
         // `is_plugin_prompt` ← `focus` AND `prompt`: instance equality between
         // the two, so either moving re-samples.
         assert!(!is_plugin_prompt);
-        assert_ne!(
-            base,
-            chain_key(Some(id(1)), Some(id(2)), Some(Mode::Normal), Some(id(9)), 7)
-        );
+        assert_ne!(base, chain_key(Some(id(1)), Some(id(2)), Some(id(9)), 7));
     }
 
     #[test]
@@ -1240,7 +1173,6 @@ mod tests {
                         .union(crate::actions::surface::ClassMask::TEXT_EDIT),
                 )],
                 attached_editor: Some(id(7)),
-                editor_mode: Some(Mode::Insert),
                 ..Default::default()
             },
         ];

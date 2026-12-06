@@ -15,6 +15,9 @@ pub(crate) struct GlobalState {
     /// clearing the search pattern (so `n`/`N` still reuse it). Any new
     /// search command (e.g. `/foo`) re-enables highlighting.
     hlsearch_enabled: bool,
+    /// The action a panel key's mapping runs during this key, whose
+    /// `HostAction` status line is not shown: a panel key never showed one.
+    quiet_action: Option<&'static str>,
 }
 
 /// Manual `Default` because `hlsearch_enabled` must start as `true` (Vim's default).
@@ -23,6 +26,7 @@ impl Default for GlobalState {
         Self {
             message: StatusMessage::None,
             hlsearch_enabled: true,
+            quiet_action: None,
         }
     }
 }
@@ -45,6 +49,15 @@ impl GlobalState {
 
     pub(crate) fn clear_message(&mut self) {
         self.message = StatusMessage::None;
+    }
+
+    #[must_use]
+    pub(crate) const fn quiet_action(&self) -> Option<&'static str> {
+        self.quiet_action
+    }
+
+    pub(crate) fn set_quiet_action(&mut self, action: Option<&'static str>) {
+        self.quiet_action = action;
     }
 
     // ── Search highlight ──────────────────────────────────────────────

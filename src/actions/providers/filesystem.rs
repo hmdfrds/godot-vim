@@ -61,7 +61,6 @@ pub(crate) static DOCK_FILESYSTEM: SurfaceSpec = SurfaceSpec {
         }
     }),
     refuses_positional: false,
-    yields_to_engine: false,
 };
 
 /// The file operations of `resolve_fs_action`

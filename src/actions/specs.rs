@@ -1030,11 +1030,7 @@ mod tests {
 
     // ── The host bridge namespace split (P3) ─────────────────────────
 
-    /// Mirrors the split at the `HostRequest::RunAction` arm: dotted and
-    /// slash-free is ours, anything else falls through to Godot's shortcuts.
-    fn is_registry_name(name: &str) -> bool {
-        name.contains('.') && !name.contains('/')
-    }
+    use crate::actions::action::is_registry_name;
 
     #[test]
     fn every_shipped_action_is_claimed_by_the_registry_probe() {

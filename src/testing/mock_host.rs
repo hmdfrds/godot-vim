@@ -336,6 +336,12 @@ impl VimHost for MockHost {
                 }
             }
         }
+        // `host::dispatch` hands a registry action to the plugin and succeeds.
+        if let HostRequest::RunAction { name, .. } = request {
+            if crate::actions::action::is_registry_name(name) {
+                return RequestDisposition::Completed(crate::host::host_success(request.id()));
+            }
+        }
         // A no-op in `host::dispatch` too: the command line is read from the engine.
         if matches!(request, HostRequest::SyncCommandLine { .. }) {
             return RequestDisposition::Completed(crate::host::host_success(request.id()));
@@ -647,6 +653,35 @@ impl Harness {
             run_key(&mut entry, key);
             drop(entry);
             self.finish_entry();
+        }
+    }
+
+    /// [`Self::feed`], each key armed with the panel layer's editor keys
+    /// as `VimController::process_cycle` does.
+    pub(crate) fn feed_with_editor_keys(
+        &mut self,
+        keys: &str,
+        mappings: &mut crate::controller::EditorKeyMappings,
+    ) {
+        for key in parse_keys_from_string(keys) {
+            let quiet = mappings.arm(self.session.engine_mut(), key);
+            let session = &mut self.session;
+            session.host_mut().state.globals_mut().clear_message();
+            session
+                .host_mut()
+                .state
+                .globals_mut()
+                .set_quiet_action(quiet);
+            let mut entry = begin_entry(session, Reason::Key);
+            run_key(&mut entry, key);
+            drop(entry);
+            self.finish_entry();
+            mappings.disarm(self.session.engine_mut());
+            self.session
+                .host_mut()
+                .state
+                .globals_mut()
+                .set_quiet_action(None);
         }
     }
 
