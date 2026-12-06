@@ -488,7 +488,8 @@ impl VimController {
         );
         let host = match old_phase {
             ControllerPhase::Attached { session } => {
-                let (engine, mut host) = session.into_parts();
+                let (mut engine, mut host) = session.into_parts();
+                sync::leave_held_keys(&mut engine);
                 self.ctx.file_requests.extend(host.take_file_requests());
                 host.park_agreed_text();
                 let state = host.take_state();
@@ -1343,7 +1344,8 @@ impl VimController {
             return self.drop_file_request(result);
         };
         let mut entry = sync::begin_entry(session, sync::Reason::Request);
-        let answered = sync::complete_once(&mut entry, result);
+        let ran = sync::complete_once(&mut entry, result);
+        let answered = ran.is_some();
         if let Some(message) = sync::success_message(result).filter(|_| answered) {
             entry
                 .host_mut()
@@ -1351,7 +1353,7 @@ impl VimController {
                 .globals_mut()
                 .set_message(message.clone());
         }
-        process::finish_request_pass(&mut entry, &mut self.ctx, editor);
+        process::finish_request_pass(&mut entry, &mut self.ctx, editor, ran);
         answered
     }
 
@@ -1368,8 +1370,8 @@ impl VimController {
             return;
         };
         let mut entry = sync::begin_entry(session, sync::Reason::Request);
-        let _ = entry.cancel_request(id);
-        process::finish_request_pass(&mut entry, &mut self.ctx, editor);
+        let ran = entry.cancel_request(id);
+        process::finish_request_pass(&mut entry, &mut self.ctx, editor, ran);
     }
 
     /// Drop a deferred file request without an engine pass, showing its
@@ -1392,9 +1394,10 @@ impl VimController {
     }
 
     /// Forget a deferred file request, as Vim drops the rest of a cancelled
-    /// command: silently. Returns whether the engine waited for it.
+    /// command: silently. Returns whether the engine waited for it. See
+    /// [`sync::forget_file_request`] for the keys typed behind it.
     pub(crate) fn remove_file_request(&mut self, id: vim_core::execution::HostRequestId) -> bool {
-        self.engine_mut().remove_pending_host_request(id).is_some()
+        sync::forget_file_request(self.engine_mut(), id)
     }
 
     // ── Pending UI actions ───────────────────────────────────────────

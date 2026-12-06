@@ -608,7 +608,8 @@ pub(crate) trait Port {
     fn own_disk_text(&self) -> Option<String>;
     /// Answer through `complete_once`. Returns whether the engine waited.
     fn complete(&mut self, result: &HostResult) -> bool;
-    /// `cancel_request`: silent, with the kind's fallback.
+    /// `cancel_request`: silent, with the kind's fallback. Cancelling the
+    /// last request that holds keys runs them, as a completion does.
     fn cancel(&mut self, request: HostRequestId);
     /// Run a tab switch now; the result answers its request.
     fn switch(&mut self, request: &HostRequest, scope: FileAccessScope) -> HostResult;
@@ -690,10 +691,10 @@ fn answer<P: Port>(
 }
 
 /// `op` failed: the rest of its batch is cancelled first, silently, then
-/// `op` is answered with `error`. That completion drains what typeahead
-/// still holds, so typed keys run after the cancel (vim-core
-/// `complete_request` ends with `drain_pending`; `cancel_request` does not
-/// drain).
+/// `op` is answered with `error`. `op` still holds keys while the rest is
+/// cancelled, so the keys typed behind the batch run only in that last
+/// answer, after the failure (vim-core runs held keys in `complete_request`
+/// and `cancel_request` once no file request holds them).
 fn fail<P: Port>(port: &mut P, op: &Op, error: &str) {
     for rest in with_queue(|q| q.cancel_batch(op.batch)) {
         if let Some(request) = rest.request {

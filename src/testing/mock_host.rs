@@ -567,7 +567,7 @@ impl Harness {
     /// `VimController::complete_file_request`.
     pub(crate) fn complete_file_request(&mut self, result: &HostResult) -> bool {
         let mut entry = begin_entry(&mut self.session, Reason::Request);
-        let answered = sync::complete_once(&mut entry, result);
+        let answered = sync::complete_once(&mut entry, result).is_some();
         if let Some(message) = sync::success_message(result).filter(|_| answered) {
             entry
                 .host_mut()
@@ -582,10 +582,17 @@ impl Harness {
 
     /// `VimController::remove_file_request`.
     pub(crate) fn remove_file_request(&mut self, id: vim_core::execution::HostRequestId) -> bool {
-        self.session
-            .engine_mut()
-            .remove_pending_host_request(id)
-            .is_some()
+        sync::forget_file_request(self.session.engine_mut(), id)
+    }
+
+    /// The engine's side of `VimController::detach_session`.
+    pub(crate) fn leave_buffer(&mut self) {
+        sync::leave_held_keys(self.session.engine_mut());
+    }
+
+    /// `VimController::force_cleanup_without_editor`'s engine reset.
+    pub(crate) fn emergency_reset(&mut self) {
+        self.session.engine_mut().emergency_reset();
     }
 
     pub(crate) fn has_pending_request(&self, id: vim_core::execution::HostRequestId) -> bool {

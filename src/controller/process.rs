@@ -176,25 +176,7 @@ pub(super) fn process_cycle_impl(
 
     finish_engine_pass(session, key.as_char());
 
-    // ── Post-processing: deferred actions ───────────────────────────
-    for action in &result.deferred_actions {
-        match action {
-            // vim-core answered `CloseWindow` itself; the Close joins the
-            // file-op queue behind any save of the same pass.
-            DeferredAction::WindowNav(WindowNavAction::Close) => {
-                session.host_mut().queue_close_window();
-            }
-            DeferredAction::WindowNav(nav) => {
-                if let Some(nav_action) = convert_window_nav_action(*nav) {
-                    let control: Gd<godot::classes::Control> = editor.clone().upcast();
-                    crate::navigation::handle_window_nav_action(&control, nav_action);
-                }
-            }
-            _ => {
-                log::warn!("process_cycle: unhandled deferred action {:?}", action);
-            }
-        }
-    }
+    run_deferred_actions(session, &result.deferred_actions, editor);
 
     // ── Post-processing: drain pending UI actions from host ─────────
     let pending_actions = session.host_mut().take_pending_ui_actions();
@@ -393,14 +375,46 @@ pub(super) fn resolve_mapping_timeout_impl(
     finish_undo_entry(session);
 }
 
+/// The window commands of a pass, after `finish_engine_pass` drew its
+/// carets and selection (a Visual `<C-w>` ends Visual first).
+fn run_deferred_actions(
+    session: &mut vim_core::execution::VimSession<GodotHost>,
+    actions: &[DeferredAction],
+    editor: &mut Gd<CodeEdit>,
+) {
+    for action in actions {
+        match action {
+            // vim-core answered `CloseWindow` itself; the Close joins the
+            // file-op queue behind any save of the same pass.
+            DeferredAction::WindowNav(WindowNavAction::Close) => {
+                session.host_mut().queue_close_window();
+            }
+            DeferredAction::WindowNav(nav) => {
+                if let Some(nav_action) = convert_window_nav_action(*nav) {
+                    let control: Gd<godot::classes::Control> = editor.clone().upcast();
+                    crate::navigation::handle_window_nav_action(&control, nav_action);
+                }
+            }
+            _ => {
+                log::warn!("process_cycle: unhandled deferred action {:?}", action);
+            }
+        }
+    }
+}
+
 /// The rest of an entry that answered a deferred request: the keys its
-/// completion drained ran like a timeout's.
+/// completion or cancel released ran like a timeout's, window commands
+/// included.
 pub(super) fn finish_request_pass(
     session: &mut Entry<'_, GodotHost>,
     ctx: &mut ControllerContext,
     editor: &mut Gd<CodeEdit>,
+    ran: Option<vim_core::execution::host_api::ProcessResult>,
 ) {
     finish_engine_pass(session, None);
+    if let Some(ran) = ran {
+        run_deferred_actions(session, &ran.deferred_actions, editor);
+    }
     let pending_actions = session.host_mut().take_pending_ui_actions();
     for action in pending_actions {
         handle_host_pending_ui_action(session, ctx, action, editor);

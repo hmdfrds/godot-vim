@@ -1633,3 +1633,125 @@ fn written_since_names_each_moved_tab_once() {
     ];
     assert_eq!(written_since(&before, &after), ["res://a.gd"]);
 }
+
+// ── Keys held behind a file request ─────────────────────────────────────
+
+fn holds_for_a_file(h: &Harness) -> bool {
+    h.engine().key_hold() == Some(vim_core::keymap::KeyHold::FileRequest)
+}
+
+/// A key typed while a save is armed waits in vim-core and runs after the
+/// save is answered, so the save writes the text from before it.
+#[test]
+fn a_key_typed_while_an_op_is_armed_runs_after_it() {
+    let mut h = Harness::deferring_files("one\n");
+    h.feed("ix<Esc>:w<CR>");
+    let mut port = MockPort::new(&mut h);
+    let save = port.enqueue().unwrap();
+    port.h.feed("x");
+    assert_eq!(port.h.text(), "xone\n", "the x waits");
+    assert!(holds_for_a_file(port.h));
+    assert!(turn_and_finish(&mut port, save.id, godot_saves).is_none());
+    assert_eq!(port.file, OwnFile::Disk(Some("xone\n".to_owned())));
+    assert_eq!(port.h.text(), "one\n", "the x ran after the save");
+    assert!(!port.h.engine().holds_keys());
+}
+
+/// `:w | bn | w`: three requests, one batch; a typed key waits for the
+/// whole line, until the last save is answered.
+#[test]
+fn a_typed_key_waits_for_every_request_of_the_line() {
+    let mut h = Harness::deferring_files("one\n");
+    h.feed("ix<Esc>:w | bn | w<CR>");
+    h.feed("x");
+    let mut port = MockPort::new(&mut h);
+    let first = port.enqueue().unwrap();
+    let switch = turn_and_finish(&mut port, first.id, godot_saves).unwrap();
+    assert!(holds_for_a_file(port.h), "after the first save");
+    let second = turn_and_finish(&mut port, switch.id, |_| unreachable!()).unwrap();
+    assert!(holds_for_a_file(port.h), "after the switch");
+    port.h.leave_buffer();
+    assert_eq!(
+        port.h.text(),
+        "xone\n",
+        "the detach keeps keys the retarget holds"
+    );
+    turn_and_finish(&mut port, second.id, godot_saves);
+    assert_eq!(port.h.text(), "one\n", "the x ran after the last save");
+}
+
+/// Cancelling the last request that holds keys runs them, as `fail` relies
+/// on.
+#[test]
+fn cancelling_the_last_request_runs_the_held_keys() {
+    let mut h = Harness::deferring_files("one\n");
+    h.feed(":w<CR>x");
+    let mut port = MockPort::new(&mut h);
+    let save = port.enqueue().unwrap();
+    assert_eq!(port.h.text(), "one\n");
+    port.cancel(save.request.unwrap());
+    assert_eq!(port.h.text(), "ne\n");
+    assert!(!port.h.engine().holds_keys());
+}
+
+/// An op dropped without an answer (exit, disable, panic recovery, a
+/// detach) drops the keys typed behind it once no request holds them, so
+/// they cannot run later on the next key.
+#[test]
+fn a_dropped_op_drops_the_keys_typed_behind_it() {
+    let mut h = Harness::deferring_files("one\ntwo\n");
+    h.feed("ix<Esc>:w | w<CR>dd");
+    let mut port = MockPort::new(&mut h);
+    port.enqueue().unwrap();
+    let ops = with_queue(FileQueue::cancel_all);
+    assert_eq!(ops.len(), 2);
+    port.h.remove_file_request(ops[0].request.unwrap());
+    assert!(holds_for_a_file(port.h), "the second still holds");
+    port.h.remove_file_request(ops[1].request.unwrap());
+    assert!(!port.h.engine().has_pending_keys(), "the dd went with it");
+    port.h.feed("x");
+    assert_eq!(port.h.text(), "one\ntwo\n", "only the new x ran");
+}
+
+/// Leaving the buffer with keys left behind a request that was forgotten
+/// drops them.
+#[test]
+fn leaving_the_buffer_drops_keys_no_request_holds() {
+    let mut h = Harness::deferring_files("one\n");
+    h.feed(":w<CR>x");
+    let id = h.take_file_requests()[0].request.unwrap();
+    assert!(h.engine().has_pending_keys());
+    h.leave_buffer();
+    assert!(holds_for_a_file(&h), "a pending request keeps its keys");
+    h.remove_file_request(id);
+    h.leave_buffer();
+    assert!(!h.engine().has_pending_keys());
+    assert_eq!(h.text(), "one\n");
+}
+
+/// An emergency reset while a save waits (panic recovery, a set text
+/// outside Normal) drops the held keys and the barrier; the late answer
+/// finds nothing pending and the next key runs alone.
+#[test]
+fn an_emergency_reset_ends_the_hold() {
+    let mut h = Harness::deferring_files("one\n");
+    h.feed(":w<CR>x");
+    let id = h.take_file_requests()[0].request.unwrap();
+    h.emergency_reset();
+    assert!(!h.engine().holds_keys());
+    assert!(!h.complete_file_request(&HostResult::Success { id, message: None }));
+    h.feed("x");
+    assert_eq!(h.text(), "ne\n");
+}
+
+/// Visual `<C-w>`: vim-core ends Visual before the window command, so the
+/// selection is gone when the command runs (Vim `do_window()`).
+#[test]
+fn a_visual_window_command_ends_visual_first() {
+    for keys in ["vj<C-w>s", "vj<C-w>l"] {
+        let mut h = Harness::new("one\ntwo\n");
+        h.feed(keys);
+        assert!(h.mode().is_normal(), "{keys}");
+        assert_eq!(h.selection(), None, "{keys}");
+    }
+}

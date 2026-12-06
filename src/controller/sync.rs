@@ -253,16 +253,47 @@ pub(crate) fn begin_entry<H: SyncHost>(
 /// it, so no id is answered twice ("unexpected host result id"). The one
 /// way godot-vim completes a request: `complete_request_checked` exists
 /// only on vim-core's own `SessionHost`.
+///
+/// The completion runs the keys the request held: `None` when it was no
+/// longer pending, else what those keys left for the host.
 pub(crate) fn complete_once<H: SyncHost>(
     entry: &mut Entry<'_, H>,
     result: &vim_core::execution::HostResult,
-) -> bool {
+) -> Option<vim_core::execution::host_api::ProcessResult> {
     if !entry.engine().has_pending_host_request(result.id()) {
         log::debug!("complete_once: {:?} is no longer pending", result.id());
-        return false;
+        return None;
     }
-    let _ = entry.complete_request(result);
-    true
+    Some(entry.complete_request(result))
+}
+
+/// Forget a deferred file request without answering it (a detach, exit,
+/// disable or panic recovery dropped its op). Returns whether the engine
+/// waited for it. When it was the last file request holding keys, the
+/// keys typed behind it go too: they were typed for the op that will not
+/// run, and would otherwise run on the next key, maybe in another buffer.
+pub(crate) fn forget_file_request(
+    engine: &mut vim_core::execution::VimEngine,
+    id: vim_core::execution::HostRequestId,
+) -> bool {
+    use vim_core::keymap::KeyHold;
+    let held = engine.key_hold() == Some(KeyHold::FileRequest);
+    let waited = engine.remove_pending_host_request(id).is_some();
+    if held && engine.key_hold() != Some(KeyHold::FileRequest) {
+        engine.discard_held_keys();
+    }
+    waited
+}
+
+/// The engine leaves its buffer: keys still held there for a file request
+/// nothing will answer are dropped. A request that survives the detach (a
+/// save behind a tab switch, which retargets) keeps its keys.
+pub(crate) fn leave_held_keys(engine: &mut vim_core::execution::VimEngine) {
+    if engine.has_pending_keys()
+        && engine.key_hold() != Some(vim_core::keymap::KeyHold::FileRequest)
+    {
+        engine.discard_held_keys();
+    }
 }
 
 /// The message of a successful completion. `VimSession::complete_request`
