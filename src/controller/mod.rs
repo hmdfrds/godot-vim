@@ -1383,6 +1383,7 @@ impl VimController {
         let old_text = session.host().text();
 
         if old_text == new_text {
+            sync::note_reload_without_history(session, false);
             return false;
         }
 
@@ -1438,6 +1439,7 @@ impl VimController {
 
         // ⑧ Update shadow document directly to new text.
         session.engine_mut().set_shadow_text(&new_text);
+        sync::note_reload_without_history(session, true);
 
         // ⑨ Refresh the host text cache so it reflects the new text.
         session.host_mut().invalidate_cache();

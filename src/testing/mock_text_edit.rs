@@ -1248,6 +1248,14 @@ impl MockTextEdit {
         self.saved_version
     }
 
+    /// `TextEdit::clear_undo_history`.
+    pub(crate) fn clear_undo_history(&mut self) {
+        self.saved_version = 0;
+        self.current_op.kind = OpKind::None;
+        self.undo_pos = None;
+        self.undo_stack.clear();
+    }
+
     /// Outermost complex operations that closed with no op inside.
     pub(crate) fn empty_complex_pairs(&self) -> usize {
         self.empty_complex_pairs

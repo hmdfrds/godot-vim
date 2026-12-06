@@ -22,7 +22,7 @@ use super::indent::{self, Indent};
 use crate::bridge::code_edit_ext::CodeEditExt;
 use crate::bridge::codec::{self, LineIndex};
 use crate::bridge::godot_host::GodotHost;
-use crate::state::sync::{HostNote, HostSync, SyncRecord};
+use crate::state::sync::{HostNote, HostSync, SavedPoint, SyncRecord};
 use crate::state::ShellState;
 
 /// Godot's `TextEdit::SelectionMode`.
@@ -61,6 +61,8 @@ pub(crate) trait SyncPort {
     fn set_caret(&mut self, caret: (i32, i32));
     /// The left mouse button is down now, wherever its press went.
     fn left_button_held(&self) -> bool;
+    /// `TextEdit::tag_saved_version`: the live version reads saved.
+    fn tag_saved_version(&mut self);
     /// Godot's indent for this editor.
     fn indent(&self) -> Indent;
 }
@@ -88,6 +90,11 @@ pub(crate) trait SyncHost: VimHost + Document {
     /// What the end of the pass compares against (completion follow).
     fn snapshot_pass_start(&mut self);
     fn shell_state(&mut self) -> &mut ShellState;
+    /// Put `text` into the resource that holds the tab's edits, as `:q!`
+    /// does (`file::write_resource`).
+    fn write_resource(&mut self, text: &str);
+    /// `name_changed`, so the tab's `(*)` redraws.
+    fn notify_name_changed(&mut self);
 }
 
 /// Why an entry or a pull runs.
@@ -179,6 +186,7 @@ impl<H: SyncHost> Drop for Entry<'_, H> {
             return;
         }
         if !std::thread::panicking() {
+            saved_point_landing(self.session);
             end_compare(self.session);
         }
         self.session.host_mut().host_sync().entry_open = false;
@@ -308,7 +316,7 @@ fn save_point_step<H: SyncHost>(
     session: &mut Entry<'_, H>,
     point: Option<SavePoint>,
     reload: bool,
-) {
+) -> Saved {
     let port = session.host().port();
     let (version, saved) = (port.version(), port.saved_version());
     let group_open = session.engine().undo_tree().has_pending_group();
@@ -322,10 +330,130 @@ fn save_point_step<H: SyncHost>(
             .filter(|&v| v == version && saved == version),
     };
     record.save_unmarked = candidate.filter(|_| group_open);
-    if candidate.is_some() && !group_open {
-        log::debug!("pull: save point at version {version}");
-        session.engine_mut().undo_tree_mut().mark_save();
+    match candidate {
+        None => Saved::No,
+        Some(_) if group_open => Saved::InGroup,
+        Some(_) => {
+            log::debug!("pull: save point at version {version}");
+            session.engine_mut().undo_tree_mut().mark_save();
+            Saved::Marked
+        }
     }
+}
+
+/// What [`save_point_step`] did with a save it saw.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Saved {
+    No,
+    /// The saved text is not a node yet.
+    InGroup,
+    Marked,
+}
+
+/// Move the buffer's saved point after the pull: to the current node at a
+/// save, a reload (no save number, as Neovim's reload) or an attach that
+/// reads clean; cleared by a save inside an open group. The fence sets its
+/// own. Godot reading clean alone never sets it.
+fn saved_point_step<H: SyncHost>(
+    session: &mut Entry<'_, H>,
+    saved: Saved,
+    reload: bool,
+    attach: bool,
+) {
+    let port = session.host().port();
+    let clean = port.version() == port.saved_version();
+    let set = match saved {
+        Saved::Marked => true,
+        Saved::InGroup => {
+            session.host_mut().sync_record().saved_point = None;
+            return;
+        }
+        Saved::No => (reload || attach) && clean,
+    };
+    if !set {
+        return;
+    }
+    let seq = session.engine().undo_tree().current_info().sequence();
+    let text = session.host().port().text();
+    let record = session.host_mut().sync_record();
+    match &mut record.saved_point {
+        // An attach keeps the nodes it already knows hold this text.
+        Some(point) if attach && saved == Saved::No && point.same_text(&text) => {
+            if !point.seqs.contains(&seq) {
+                point.seqs.push(seq);
+            }
+        }
+        slot => *slot = Some(SavedPoint::new(seq, &text)),
+    }
+}
+
+/// A fence leaves only the root: the saved point is the root when Godot
+/// reads clean, otherwise no node holds the saved text.
+fn fence_saved_point<H: SyncHost>(host: &mut H, text: &str) {
+    let port = host.port();
+    let clean = port.version() == port.saved_version();
+    host.sync_record().saved_point = clean.then(|| SavedPoint::new(0, text));
+}
+
+/// `set_text` with Godot's history cleared after it (`reconcile_text_set`
+/// without history): a reload, never a save. The next pull finds the saved
+/// version already seen. Godot reading clean makes the current node (the
+/// root after a fence) the saved point; a fence while dirty clears it, since
+/// the old tree's sequences are gone.
+pub(crate) fn note_reload_without_history<H: SyncHost>(session: &mut VimSession<H>, fenced: bool) {
+    let seq = session.engine().undo_tree().current_info().sequence();
+    let host = session.host_mut();
+    let port = host.port();
+    let saved = port.saved_version();
+    let text = (port.version() == saved).then(|| port.text());
+    let record = host.sync_record();
+    record.saved_version = Some(saved);
+    match text {
+        Some(text) => record.saved_point = Some(SavedPoint::new(seq, &text)),
+        None if fenced => record.saved_point = None,
+        None => {}
+    }
+}
+
+/// After a Vim undo command moved the tree: back on the last write's node
+/// with its text, the resource gets the text and the buffer reads saved
+/// again (`undo.c` `u_undoredo` calls `unchanged` unless `UH_CHANGED`;
+/// `u_unchanged` flags every other node at a write).
+fn saved_point_landing<H: SyncHost>(session: &mut VimSession<H>) {
+    if !std::mem::take(&mut session.host_mut().sync_record().undo_landed) {
+        return;
+    }
+    let tree = session.engine().undo_tree();
+    if tree.has_pending_group() {
+        return;
+    }
+    let seq = tree.current_info().sequence();
+    let host = session.host_mut();
+    let on_node = host
+        .sync_record()
+        .saved_point
+        .as_ref()
+        .is_some_and(|point| point.seqs.contains(&seq));
+    if !on_node {
+        return;
+    }
+    let text = host.port().text();
+    let matched = host
+        .sync_record()
+        .saved_point
+        .as_ref()
+        .is_some_and(|point| point.same_text(&text));
+    if !matched {
+        return;
+    }
+    log::debug!("undo: back on the saved text at sequence {seq}");
+    host.write_resource(&text);
+    let port = host.port();
+    if port.version() != port.saved_version() {
+        host.port_mut().tag_saved_version();
+        note_self_tag(host);
+    }
+    host.notify_name_changed();
 }
 
 /// Bring the engine, the text cache and the undo store up to the live editor.
@@ -361,8 +489,20 @@ fn pull<H: SyncHost>(session: &mut Entry<'_, H>, reason: Reason) -> Pulled {
     } else {
         None
     };
-    let reload = reason == Reason::Reload || edit.is_some_and(|e| e.class == EditClass::Reload);
-    save_point_step(session, save_point, reload);
+    // Godot's own saves keep its history, so a fence is a reload too.
+    let reload =
+        reason == Reason::Reload || edit.is_some_and(|e| e.class == EditClass::Reload || e.fenced);
+    let saved = save_point_step(session, save_point, reload);
+    saved_point_step(session, saved, reload, reason == Reason::Attach);
+    if edit.is_some_and(|e| matches!(e.class, EditClass::GodotUndo | EditClass::GodotRedo)) {
+        let port = session.host().port();
+        if port.version() == port.saved_version() {
+            // Godot reads clean already; its Script copy may still hold
+            // the undone edit (`script_text_editor.cpp` `_validate_script`).
+            let text = port.text();
+            session.host_mut().write_resource(&text);
+        }
+    }
     Pulled { edit, save_point }
 }
 
@@ -555,6 +695,7 @@ fn fence<H: SyncHost>(session: &mut VimSession<H>, live: String, version: u32) {
     let _ = engine.take_last_external_edit_node();
     engine.set_shadow_text(&live);
     let host = session.host_mut();
+    fence_saved_point(host, &live);
     host.clear_undo_store();
     host.adopt_text(live, version);
     collapse_carets(session);
@@ -686,6 +827,11 @@ impl SyncPort for Gd<CodeEdit> {
         editor.set_caret_column(caret.1);
     }
 
+    fn tag_saved_version(&mut self) {
+        let editor: &mut CodeEdit = self;
+        editor.tag_saved_version();
+    }
+
     fn left_button_held(&self) -> bool {
         godot::classes::Input::singleton().is_mouse_button_pressed(godot::global::MouseButton::LEFT)
     }
@@ -759,5 +905,15 @@ impl SyncHost for GodotHost {
 
     fn shell_state(&mut self) -> &mut ShellState {
         self.state_mut()
+    }
+
+    fn write_resource(&mut self, text: &str) {
+        let mut editor = crate::host::editor_host::GodotEditorHost(self.editor_mut());
+        crate::host::file::write_resource(&mut editor, text);
+    }
+
+    fn notify_name_changed(&mut self) {
+        use crate::host::editor_host::EditorHost;
+        crate::host::editor_host::GodotEditorHost(self.editor_mut()).notify_name_changed();
     }
 }

@@ -419,6 +419,24 @@ pub(crate) fn discard_changes(editor: &mut impl EditorHost) -> Result<(), HostEr
     Ok(())
 }
 
+/// Puts the buffer's own `text` into the resource that holds the tab's
+/// edits, as [`discard_changes`] puts the disk text: the Script, the
+/// Shader, nothing for a text file. Godot copies editor text into the
+/// Script only on its idle validate (`script_text_editor.cpp`
+/// `_validate_script`), and closing a clean tab saves nothing.
+pub(crate) fn write_resource(editor: &mut impl EditorHost, text: &str) {
+    match editor.tab_file() {
+        // A built-in script is still the attached CodeEdit's Script.
+        TabFile::Script(_) | TabFile::BuiltIn => editor.update_script_source(text),
+        TabFile::Shader(path) => {
+            if let Err(e) = editor.update_shader_code(&path, text) {
+                log::debug!("file::write_resource: {e}");
+            }
+        }
+        TabFile::Text(_) | TabFile::Unknown => {}
+    }
+}
+
 /// `:e!`: the disk text into the buffer, with `set_text` (one undoable
 /// operation while Godot keeps its history), and into the resource that
 /// holds the tab's edits, tagged saved. Returns the path and the text, line
@@ -1676,6 +1694,38 @@ mod tests {
         assert_eq!(editor.script_source_updated, None);
         assert_eq!(editor.shader_code_updated, None);
         assert_eq!(editor.buffer_state, MockBufferState::Closed);
+    }
+
+    #[test]
+    fn write_resource_puts_the_buffer_text_where_the_tab_keeps_its_edits() {
+        let text = "shader_type canvas_item;\n// edit\n";
+        let mut editor = edited_tab(TabFile::Shader("res://t.gdshader".into()));
+        write_resource(&mut editor, text);
+        assert_eq!(
+            editor.shader_code_updated,
+            Some(("res://t.gdshader".to_string(), text.to_string()))
+        );
+        assert_eq!(editor.script_source_updated, None);
+        assert!(!editor.save_called, "the tag is the caller's");
+
+        for tab in [TabFile::Script("res://main.gd".into()), TabFile::BuiltIn] {
+            let mut editor = MockEditorHost::new(text, Some("res://main.gd"));
+            editor.tab = Some(tab.clone());
+            write_resource(&mut editor, text);
+            assert_eq!(
+                editor.script_source_updated.as_deref(),
+                Some(text),
+                "{tab:?}"
+            );
+            assert_eq!(editor.shader_code_updated, None, "{tab:?}");
+        }
+
+        for tab in [TabFile::Text("res://notes.txt".into()), TabFile::Unknown] {
+            let mut editor = edited_tab(tab.clone());
+            write_resource(&mut editor, text);
+            assert_eq!(editor.script_source_updated, None, "{tab:?}");
+            assert_eq!(editor.shader_code_updated, None, "{tab:?}");
+        }
     }
 
     #[test]

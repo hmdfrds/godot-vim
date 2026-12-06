@@ -620,6 +620,7 @@ pub(crate) fn dispatch(
                     }
                 }
                 if any_applied {
+                    state.buffer(editor_id).sync_mut().undo_landed = true;
                     // Each step's changes are relative to the text after the
                     // previous step — not the original. Diff original→final
                     // produces correct coordinates in the original space.
@@ -654,6 +655,7 @@ pub(crate) fn dispatch(
                     }
                 }
                 if any_applied {
+                    state.buffer(editor_id).sync_mut().undo_landed = true;
                     commit_strategy = CommitStrategy::Diff;
                     deferred_undo_cursors = last_cursors;
                     text_mutated = true;

@@ -53,7 +53,7 @@ const MODE_RE := "^(?:recording @. )?(NORMAL|INSERT|VISUAL|V-LINE|V-BLOCK|SELECT
 # status bar of the first editor (src/config/source.rs, `status`).
 const LOAD_REPORT_RE := "(?:; see Output(?: or :messages)?|panel keys come from the active config only)$"
 
-const HARNESS_RE := "^(?:now|confirm|reopen|undo|redo|wait(?::\\d+)?|(?:snap|set):[a-z0-9_-]+|select:\\d+,\\d+,\\d+,\\d+|(?:[SC]-)*(?:press|move|release|click):\\d+,\\d+)$"
+const HARNESS_RE := "^(?:now|confirm|reopen|undo|redo|reloadclear|wait(?::\\d+)?|(?:snap|set):[a-z0-9_-]+|select:\\d+,\\d+,\\d+,\\d+|(?:[SC]-)*(?:press|move|release|click):\\d+,\\d+)$"
 
 const MOUSE_RE := "^<((?:[SC]-)*)(press|move|release|click):(\\d+),(\\d+)>$"
 

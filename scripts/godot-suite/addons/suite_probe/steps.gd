@@ -18,7 +18,7 @@ func _init(edit: CodeEdit, base: int) -> void:
 
 
 static func is_step(tok: String) -> bool:
-	return tok == "<undo>" or tok == "<redo>" or tok.begins_with("<select:") or not C.mouse_step(tok).is_empty()
+	return tok == "<undo>" or tok == "<redo>" or tok == "<reloadclear>" or tok.begins_with("<select:") or not C.mouse_step(tok).is_empty()
 
 
 static func dirty(edit: CodeEdit) -> bool:
@@ -46,6 +46,11 @@ func run(tok: String) -> Dictionary:
 		ce.undo()
 	elif tok == "<redo>":
 		ce.redo()
+	elif tok == "<reloadclear>":
+		# text_shader_editor.cpp set_edited_code, one frame.
+		ce.set_text(FileAccess.get_file_as_string("res://main.gd"))
+		ce.clear_undo_history()
+		ce.tag_saved_version()
 	elif tok.begins_with("<select:"):
 		var a := C.select_args(tok)
 		var e := _cell_error(a[0], a[1])

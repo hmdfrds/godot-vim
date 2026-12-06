@@ -122,6 +122,7 @@ Harness steps, none of them a Vim key name:
 | `<reopen>` | open `main.gd` again, as a double click in the FileSystem dock does, and wait for godot-vim to attach; later steps and snapshots use that tab (`gd` cases only) |
 | `<E-key>` | the key as a key-repeat event |
 | `<undo>`, `<redo>` | `CodeEdit.undo()`, `redo()`, as Edit > Undo and the context menu call them |
+| `<reloadclear>` | `main.gd`'s text on disk into the CodeEdit with `set_text`, then `clear_undo_history()` and `tag_saved_version()` in the same frame, as Godot opens a shader or text file (`text_shader_editor.cpp` `set_edited_code`) |
 | `<select:R1,C1,R2,C2>` | `CodeEdit.select()` from row R1, column C1 to the caret at row R2, column C2 |
 | `<press:R,C>`, `<release:R,C>` | the left button down or up at row R, column C |
 | `<move:R,C>` | the pointer to row R, column C, with the left button in its mask while it is down |
@@ -129,7 +130,7 @@ Harness steps, none of them a Vim key name:
 
 Rows count as `caret` counts them, and a step outside the text fails the
 case. A key costs two frames (press, release) plus the gap; so do `<undo>`,
-`<redo>`, `<select>` and the mouse steps. Snapshots are `start` (after
+`<redo>`, `<reloadclear>`, `<select>` and the mouse steps. Snapshots are `start` (after
 setup), every `<snap:NAME>`, and `end` (400 ms after the last step).
 
 Mouse steps take `S-` and `C-` prefixes (`<S-click:1,4>`) and always reach

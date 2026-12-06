@@ -20,11 +20,11 @@ godot = { git = "https://github.com/godot-rust/gdext", tag = "v0.5.5", features 
 vim-core = { git = "https://github.com/hmdfrds/vim-core.git", tag = "v0.10.1" }
 bitflags = "2"
 unicode-segmentation = "1.10"
+smallvec = "1"
 log = { version = "0.4", features = ["max_level_trace", "release_max_level_trace"] }
 
 [dev-dependencies]
 proptest = "1.4"
-smallvec = "1"
 
 
 [profile.release]
