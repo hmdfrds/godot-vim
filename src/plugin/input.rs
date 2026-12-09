@@ -24,7 +24,6 @@ use crate::actions::surface::{FocusChain, Seal, SurfacePath};
 use crate::bridge;
 use crate::controller::sync::SelectionMode;
 use crate::controller::view::{classify, PointerEvent, RawPointer, Route};
-use crate::controller::VimController;
 
 use super::outcome::EngineOutcome;
 use super::processing_guard::ProcessingKeyGuard;
@@ -189,7 +188,7 @@ impl GodotVimCore {
         if !self.enabled {
             return;
         }
-        let Ok(key_event) = event.try_cast::<InputEventKey>() else {
+        let Ok(key_event) = event.clone().try_cast::<InputEventKey>() else {
             return;
         };
         let Some(key_event) = self.android_key(key_event) else {
@@ -211,6 +210,21 @@ impl GodotVimCore {
                 | Key::NUMLOCK
                 | Key::SCROLLLOCK
         ) {
+            return;
+        }
+
+        // ── S0.5: keys the attached editor routes ────────────────────
+        // A key a floating editor already routed comes back here through
+        // `ShortcutBin` (4.5, 4.6); Godot's `_input`-stage line operations
+        // are routed before Godot runs them.
+        if self
+            .routed_event
+            .as_ref()
+            .is_some_and(|routed| routed.instance_id() == event.instance_id())
+        {
+            return;
+        }
+        if self.early_route(&event, &key_event) {
             return;
         }
 
@@ -579,7 +593,7 @@ impl GodotVimCore {
             return;
         }
 
-        let Ok(key_event) = event.try_cast::<InputEventKey>() else {
+        let Ok(key_event) = event.clone().try_cast::<InputEventKey>() else {
             return;
         };
         let Some(key_event) = self.android_key(key_event) else {
@@ -650,81 +664,63 @@ impl GodotVimCore {
         // Done before cloning `editor` to avoid borrow conflicts with `&mut self`.
         self.cancel_pending_tooltip();
 
-        // Re-borrow after the mutable cancel call.
+        self.route_editor_key(&event, &key_event, key);
+    }
+
+    /// One key on the attached editor, from `gui_input` or from the
+    /// `_input` early route: routed once, by the controller after its pull.
+    fn route_editor_key(
+        &mut self,
+        event: &Gd<InputEvent>,
+        key_event: &Gd<InputEventKey>,
+        key: KeyEvent,
+    ) {
         let Some(editor) = &self.attached_editor else {
             return;
         };
         let mut ed = editor.clone();
+        if self
+            .routed_event
+            .as_ref()
+            .is_some_and(|routed| routed.instance_id() == event.instance_id())
+        {
+            log::trace!("route: key={key} already routed");
+            return;
+        }
+        self.routed_event = Some(event.clone());
 
-        // The overlay layer, at the exact site the transport-only lookup
-        // occupied: AFTER the IME guard above (a preedit must reach TextEdit
-        // untouched) and before the vim engine sees anything. Resolved here
-        // and handed down, rather than looked up inside the controller: the
-        // `BindingIndex` lives on the plugin, and the controller holding a
-        // reference to it would be a second cache of the index generation to
-        // keep honest.
-        //
-        // No chain is sampled and `ChainCache` is not read. The guards at the
-        // top of this function have already established that this event is on
-        // the attached editor and that it has focus, which is both facts the
-        // overlay's predicate asks; `FocusChain::sample` would walk twenty
-        // ancestors to answer questions nothing here asks, and for a floated
-        // editor it would answer them against the wrong viewport.
-        let plan = {
-            let index = &self.bindings;
-            let registry = &self.actions;
-            let mut facts = crate::actions::surface::OverlayFacts {
-                at_attached_editor: true,
-                mode: self.controller.as_ref().map(VimController::mode),
-                selected_index: ed.get_code_completion_selected_index(),
-                host_key: crate::actions::surface::HostKey::None,
-            };
-            if facts.insert_like() {
-                facts.host_key = host_completion_key(&key_event, facts.popup());
-            }
-            // Candidates only; the facts cross on BOTH arms, because a key no
-            // row claims can still be one of Godot's popup keys.
-            let candidates = match index.forest().overlay(&facts) {
-                None => Vec::new(),
-                Some(path) => {
-                    // The SAME key vocabulary every other surface uses:
-                    // langmap applied and a Latin collapse offered, neither of
-                    // which `parse_godot_key` does. Probe 3 is withheld by
-                    // `refuses_positional`, audited by V-O3.
-                    let probes = crate::actions::keys::probes(&key_event, self.langmap.as_ref());
-                    let input = ResolveInput {
-                        probes: &probes,
-                        path: &path,
-                        index,
-                        registry,
-                    };
-                    match resolve::resolve(&input) {
-                        Resolution::Run { candidates, .. } => candidates,
-                        // A4': EVERY stop, `Stop::Native` included, hands the
-                        // key onward. `native` here is exactly as powerful as
-                        // no rule at all, which is what keeps three lines in a
-                        // committed project vimrc from suppressing the engine
-                        // on <Esc>, <C-c> and <C-[>: `hit_from` returns
-                        // `Hit::Native` ABOVE the capability test, so a
-                        // `native` rule carries no `requires` and cannot be
-                        // gated.
-                        Resolution::None(_) => Vec::new(),
-                    }
-                }
-            };
-            OverlayPlan {
-                facts,
-                candidates,
-                is_echo: key_event.is_echo(),
-            }
+        let typed = crate::controller::bindings::Combo::of_typed(key_event);
+        let keys = self
+            .godot_keys
+            .get_or_insert_with(crate::controller::bindings::read);
+        let godot = crate::controller::route::GodotFacts {
+            user_assigned: keys.user_assigned(&typed),
+            godot_binds: keys.godot_binds(&typed),
+            text_action: crate::controller::bindings::is_text_action(key_event),
         };
 
+        // The overlay layer: built inside the controller's entry, from the
+        // state it pulled, before the route. The `BindingIndex` lives on
+        // the plugin, and the controller holding a reference to it would be
+        // a second cache of the index generation to keep honest.
+        //
+        // No chain is sampled and `ChainCache` is not read: the guards of
+        // the caller established that this event is on the attached editor
+        // and that it has focus, which is both facts the overlay's
+        // predicate asks; for a floated editor `FocusChain::sample` would
+        // answer them against the wrong viewport.
+        let index = &self.bindings;
+        let registry = &self.actions;
+        let langmap = self.langmap.as_ref();
+        let plan = |pulled: crate::controller::route::Pulled| {
+            overlay_plan(index, registry, langmap, key_event, pulled)
+        };
         let outcome = {
             let _guard = ProcessingKeyGuard::new(&mut self.processing_key);
             let Some(controller) = &mut self.controller else {
                 return;
             };
-            controller.process_cycle(key, &mut ed, plan)
+            controller.process_cycle(key, &mut ed, godot, plan)
         };
 
         let snap = {
@@ -746,7 +742,7 @@ impl GodotVimCore {
             applied.pipeline.log_label()
         );
         if applied.pipeline.should_mark_handled() {
-            if let Some(mut vp) = editor.get_viewport() {
+            if let Some(mut vp) = ed.get_viewport() {
                 vp.set_input_as_handled();
             }
         }
@@ -770,6 +766,38 @@ impl GodotVimCore {
                 timer.stop();
             }
         }
+    }
+
+    /// `_input` early route: Godot runs its line operations (move, delete,
+    /// duplicate and, from 4.7, join lines) in `CodeTextEditor::input`,
+    /// before any `gui_input` (code_editor.cpp:897-921 at 4.5-stable), so
+    /// a mapping of one of their keys would never run. Such a key on the
+    /// focused attached editor is routed here instead. Returns whether it
+    /// was. A floating script editor's `_input` never reaches this node
+    /// (input is per viewport): there Godot's operation wins.
+    fn early_route(&mut self, event: &Gd<InputEvent>, key_event: &Gd<InputEventKey>) -> bool {
+        let Some(editor) = self.attached_editor.clone() else {
+            return false;
+        };
+        if !editor.is_instance_valid() || !editor.has_focus() || editor.has_ime_text() {
+            return false;
+        }
+        let typed = crate::controller::bindings::Combo::of_typed(key_event);
+        let keys = self
+            .godot_keys
+            .get_or_insert_with(crate::controller::bindings::read);
+        if !keys.is_line_op(&typed) {
+            return false;
+        }
+        let Some(key) = bridge::input::parse_godot_key(key_event) else {
+            return false;
+        };
+        self.cancel_pending_tooltip();
+        let (event, key_event) = (event.clone(), key_event.clone());
+        self.run_key_pass("early_route", |this| {
+            this.route_editor_key(&event, &key_event, key);
+        });
+        true
     }
 
     /// Fired by the mapping timer after `timeoutlen` ms without further input.
@@ -997,6 +1025,61 @@ fn set_allow_search(control: &Gd<Control>, allow: bool) -> Option<bool> {
         return Some(previous);
     }
     None
+}
+
+/// What the `editor.completion` overlay resolves this key to, from the
+/// mode and popup the entry pulled.
+fn overlay_plan(
+    index: &crate::actions::bind::BindingIndex,
+    registry: &crate::actions::action::ActionRegistry,
+    langmap: Option<&vim_core::keymap::LangmapTable>,
+    key_event: &Gd<InputEventKey>,
+    pulled: crate::controller::route::Pulled,
+) -> OverlayPlan {
+    let mut facts = crate::actions::surface::OverlayFacts {
+        at_attached_editor: true,
+        mode: Some(pulled.mode()),
+        selected_index: pulled.selected_index(),
+        host_key: crate::actions::surface::HostKey::None,
+    };
+    if facts.insert_like() {
+        facts.host_key = host_completion_key(key_event, facts.popup());
+    }
+    // Candidates only; the facts cross on BOTH arms, because a key no row
+    // claims can still be one of Godot's popup keys.
+    let candidates = match index.forest().overlay(&facts) {
+        None => Vec::new(),
+        Some(path) => {
+            // The SAME key vocabulary every other surface uses: langmap
+            // applied and a Latin collapse offered, neither of which
+            // `parse_godot_key` does. The positional probe is withheld:
+            // an overlay refuses it (`refuses_positional`, checked by
+            // `Forest::audit`).
+            let probes = crate::actions::keys::probes(key_event, langmap);
+            let input = ResolveInput {
+                probes: &probes,
+                path: &path,
+                index,
+                registry,
+            };
+            match resolve::resolve(&input) {
+                Resolution::Run { candidates, .. } => candidates,
+                // Every stop, `Stop::Native` included, hands the key
+                // onward. `native` here is exactly as powerful as no rule
+                // at all, which is what keeps three lines in a committed
+                // project vimrc from suppressing the engine on <Esc>,
+                // <C-c> and <C-[>: `hit_from` returns `Hit::Native` ABOVE
+                // the capability test, so a `native` rule carries no
+                // `requires` and cannot be gated.
+                Resolution::None(_) => Vec::new(),
+            }
+        }
+    };
+    OverlayPlan {
+        facts,
+        candidates,
+        is_echo: key_event.is_echo(),
+    }
 }
 
 /// Godot's verdict on this key event, read from the live InputMap with

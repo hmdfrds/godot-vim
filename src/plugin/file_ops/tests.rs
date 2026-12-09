@@ -490,6 +490,55 @@ fn the_flag_gates_keys_pokes_the_timeout_attach_and_detach_only_during_the_actio
     assert!(!in_flight(), "cleared on unwind");
 }
 
+/// A key pressed while Godot's own Save runs, by either key handler, is
+/// consumed and never reaches the engine.
+#[test]
+fn a_key_pass_while_an_action_runs_is_consumed_without_the_engine() {
+    let act = || Act {
+        action: (),
+        menu: FileOp::Save,
+        before: Before::default(),
+    };
+    let mut h = Harness::new("abc\n");
+    let mut consumed = false;
+    run(act(), |()| {
+        let ended = key_pass(
+            &mut (&mut h, &mut consumed),
+            "test",
+            |(_, consumed)| **consumed = true,
+            |(h, _)| h.feed("x"),
+            |_| unreachable!("nothing panicked"),
+        );
+        assert_eq!(ended, KeyPass::Gated);
+        true
+    });
+    assert!(consumed);
+    assert_eq!(h.text(), "abc\n", "the engine was not entered");
+    let ended = key_pass(&mut h, "test", |_| unreachable!(), |h| h.feed("x"), |_| {});
+    assert_eq!(ended, KeyPass::Ran);
+    assert_eq!(h.text(), "bc\n");
+}
+
+/// A pass that panics halfway is recovered, and the next key works.
+#[test]
+fn a_panicking_key_pass_is_recovered_and_the_next_key_works() {
+    let mut h = Harness::new("abc\n");
+    let ended = key_pass(
+        &mut h,
+        "test",
+        |_| unreachable!(),
+        |h| {
+            h.feed("d");
+            panic!("a pass that panics with an operator pending");
+        },
+        |h| h.engine_mut().emergency_reset(),
+    );
+    assert_eq!(ended, KeyPass::Recovered);
+    assert_eq!(h.engine().mode(), vim_core::primitives::Mode::Normal);
+    key_pass(&mut h, "test", |_| unreachable!(), |h| h.feed("x"), |_| {});
+    assert_eq!(h.text(), "bc\n", "x deletes a character, not a d motion");
+}
+
 #[test]
 fn evidence_is_recorded_while_the_flag_is_set() {
     let mut h = Harness::deferring_files("x\n");
@@ -1412,7 +1461,6 @@ fn plugin_handlers_check_the_flag_they_should() {
         &rest[..end]
     };
     let gated_handlers = [
-        ("handle_gui_input", "Handler::Key"),
         ("on_text_changed", "Handler::TextPoke"),
         ("on_text_set", "Handler::TextPoke"),
         ("on_caret_changed", "Handler::CaretPoke"),
@@ -1460,6 +1508,7 @@ fn plugin_handlers_check_the_flag_they_should() {
     let mut listed: Vec<String> = gated_handlers
         .iter()
         .map(|(name, _)| *name)
+        .chain(["handle_gui_input"])
         .chain(ungated)
         .map(str::to_owned)
         .collect();
@@ -1477,6 +1526,18 @@ fn plugin_handlers_check_the_flag_they_should() {
     for name in ungated {
         assert!(!body(name).contains("gated("), "{name} must not be gated");
     }
+    // Key passes go through `key_pass`, which checks `gated(Handler::Key)`.
+    assert!(body("handle_gui_input").contains("self.run_key_pass("));
+    assert!(body("run_key_pass").contains("Self::recover_controller_from_panic"));
+    let input = include_str!("../input.rs");
+    let early = &input[input.find("fn early_route(").expect("early_route")..];
+    let early = &early[..early.find("\n    }\n").expect("end of early_route")];
+    assert!(early.contains("self.run_key_pass("), "{early}");
+    assert!(!early.contains("panic_guard("));
+    let own = include_str!("../file_ops.rs");
+    let pass = &own[own.find("fn key_pass<").expect("key_pass")..];
+    let pass = &pass[..pass.find("\n}\n").expect("end of key_pass")];
+    assert!(pass.contains("gated(Handler::Key)"));
     let sync = include_str!("../../controller/sync.rs");
     assert!(
         !sync.contains("in_flight"),

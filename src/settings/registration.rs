@@ -121,6 +121,11 @@ pub(crate) fn register_all(settings: &mut EditorSettings) {
 
     // ── Input ─────────────────────────────────────────────────────────────
     register_string(settings, keys::PASSTHROUGH_KEYS, defaults::PASSTHROUGH_KEYS);
+    register_bool(
+        settings,
+        keys::VIM_KEYS_PRIORITY,
+        defaults::VIM_KEYS_PRIORITY,
+    );
     if crate::platform::is_android() {
         register_bool(settings, keys::BACK_AS_ESCAPE, defaults::BACK_AS_ESCAPE);
     }

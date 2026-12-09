@@ -32,6 +32,7 @@ impl GodotVimCore {
             log::trace!("attach: same editor #{}, skipping", new_id.to_i64());
             return;
         }
+        self.godot_keys = None;
 
         // Evict buffer state for editors freed since last attach to prevent
         // unbounded growth of the per-editor buffer map. Safe to call in

@@ -610,6 +610,7 @@ frame, so it never trails the text it sits on.
 | Setting | Key | Type | Default | Description |
 |---------|-----|------|---------|-------------|
 | Passthrough Keys | `plugins/GodotVim/input/passthrough_keys` | `string` | `""` | Comma-separated keys the script editor hands to Godot instead of Vim (e.g. `<C-v>,<C-a>`). Docks never check it. |
+| Vim Keys Priority | `plugins/GodotVim/input/vim_keys_priority` | `bool` | `true` | In the script editor, a key Vim acts on goes to Vim even when Godot binds it too. Off, such a key goes to Godot (Ctrl+A selects all instead of incrementing). A key you map, a shortcut you assign in Editor Settings, and Esc, Ctrl+C and Ctrl+[ are not affected. |
 | Back As Escape | `plugins/GodotVim/input/back_as_escape` | `bool` | `true` | Android only, and listed only there: in the script editor the Back key and gesture back act as Esc. Off, Back does what the Android editor does with it. |
 
 Godot builds the settings tree from the key path, so these render under

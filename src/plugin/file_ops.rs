@@ -127,6 +127,46 @@ pub(crate) fn gated(handler: Handler) -> bool {
     }
 }
 
+/// How a key pass ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum KeyPass {
+    /// An action ran: the key was consumed and the engine not entered.
+    Gated,
+    Ran,
+    /// The pass panicked and `recover` ran.
+    Recovered,
+}
+
+/// The rules every key handler of the attached editor runs its pass under:
+/// while an action runs, `consume` and nothing else; otherwise `pass` under
+/// a panic guard, and `recover` when it panicked.
+pub(crate) fn key_pass<S>(
+    state: &mut S,
+    label: &str,
+    consume: impl FnOnce(&mut S),
+    pass: impl FnOnce(&mut S),
+    recover: impl FnOnce(&mut S),
+) -> KeyPass {
+    if gated(Handler::Key) {
+        consume(state);
+        return KeyPass::Gated;
+    }
+    let ok = crate::safety::panic_guard(
+        label,
+        || {
+            pass(state);
+            true
+        },
+        false,
+    );
+    if ok {
+        KeyPass::Ran
+    } else {
+        recover(state);
+        KeyPass::Recovered
+    }
+}
+
 /// A deferred attach or detach held while an action ran.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum HeldCall<T> {

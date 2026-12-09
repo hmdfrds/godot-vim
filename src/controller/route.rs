@@ -1,0 +1,590 @@
+//! One route per key on the attached editor, decided in one place.
+//!
+//! [`route_key`] is a pure function over [`RouteFacts`]: what the engine says
+//! about the key after the entry pulled Godot's state, what Godot binds it
+//! to, and the user's settings. The order:
+//!
+//! 1. a key held by the engine (`key_hold`), except a pending mapping
+//!    prefix, goes to the engine, ahead of the popup: a held key is never a
+//!    popup key;
+//! 2. popup keys ([`Decision::Popup`]: the `editor.completion` overlay and
+//!    Godot's own popup actions; a pending prefix keeps its flush rule
+//!    there);
+//! 3. any other hold, or a key a mapping of this mode starts with: the
+//!    engine;
+//! 4. the per-key choice: `:sethandler` for this key and mode, then
+//!    Passthrough Keys;
+//! 5. the completion query in an Insert-like mode (the popup stage's
+//!    `HostKey::Query` path);
+//! 6. Shift+Enter in Insert with no popup: Godot when one of its text
+//!    actions binds it exactly (4.7+ `ui_text_newline`), else the engine as
+//!    `<CR>`;
+//! 7. a Godot shortcut the user assigned, and F keys and Meta chords;
+//! 8. a key the engine claims: the engine while `vim_keys_priority` is on,
+//!    otherwise Godot when Godot binds it;
+//! 9. a key the engine leaves: swallowed where Godot would type or edit in
+//!    a mode that does not type (#36), else Godot.
+//!
+//! Escape, Ctrl+C and Ctrl+[ are never handed to Godot by 7 or 8: a
+//! built-in action override over-approximates (it counts the defaults too),
+//! and one on `ui_cancel` must not keep the user in Insert mode.
+
+use vim_core::keymap::{Handler, Key, KeyClaim, KeyEvent, KeyHold, MappingMode, Modifiers};
+use vim_core::primitives::Mode;
+
+/// Where a key goes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum KeyRoute {
+    /// vim-core processes it and the event is consumed.
+    Engine,
+    /// Godot types or moves, and the engine follows (Insert with host
+    /// typing). Chosen only while the engine's `native_insert` is on.
+    HostTypes(HostKeyClass),
+    /// Godot handles the event untouched.
+    Godot,
+    /// Consumed, and nothing runs.
+    Swallow,
+}
+
+/// What kind of edit a key Godot types makes, for the pull that follows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum HostKeyClass {
+    Typing,
+    Backspace,
+    Move,
+}
+
+/// What [`route_key`] decided.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Decision {
+    /// The popup stage takes it; if that declines, the route is decided
+    /// again with [`RouteFacts::popup_spent`].
+    Popup,
+    Route(KeyRoute),
+}
+
+/// What Godot makes of the key event, read before the entry: none of it
+/// depends on the engine.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct GodotFacts {
+    /// A reachable Godot shortcut whose events the user changed binds it
+    /// (built-in overrides count every event).
+    pub(crate) user_assigned: bool,
+    /// Any reachable Godot shortcut or `ui_*` action binds it.
+    pub(crate) godot_binds: bool,
+    /// One of Godot's text-editing actions binds it exactly
+    /// ([`crate::controller::bindings::TEXT_ACTIONS`]).
+    pub(crate) text_action: bool,
+}
+
+/// Everything [`route_key`] reads.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct RouteFacts {
+    pub(crate) key: KeyEvent,
+    pub(crate) mode: Mode,
+    pub(crate) hold: Option<KeyHold>,
+    pub(crate) claim: KeyClaim,
+    /// `:sethandler` for this key in this mode.
+    pub(crate) explicit: Option<Handler>,
+    /// In the user's Passthrough Keys.
+    pub(crate) passthrough: bool,
+    /// A mapping of this mode starts with the key.
+    pub(crate) maps: bool,
+    /// The popup is visible.
+    pub(crate) popup: bool,
+    /// The overlay claimed the key, or it is one of Godot's popup actions
+    /// with the popup visible.
+    pub(crate) popup_key: bool,
+    /// Godot's completion query action.
+    pub(crate) query: bool,
+    /// The popup stage ran and declined.
+    pub(crate) popup_spent: bool,
+    pub(crate) godot: GodotFacts,
+    /// `plugins/GodotVim/input/vim_keys_priority`.
+    pub(crate) vim_keys_priority: bool,
+    /// The engine leaves Insert typing to the host.
+    pub(crate) native_insert: bool,
+}
+
+impl RouteFacts {
+    /// The engine's half of the facts, read inside the entry.
+    pub(crate) fn read(
+        engine: &vim_core::execution::VimEngine,
+        key: KeyEvent,
+        passthrough_keys: &std::collections::HashSet<KeyEvent>,
+        godot: GodotFacts,
+        vim_keys_priority: bool,
+    ) -> Self {
+        let mode = engine.mode();
+        let normalized = super::process::normalize_key_for_mapping(key);
+        Self {
+            key,
+            mode,
+            hold: engine.key_hold(),
+            claim: engine.claim_key(key),
+            explicit: MappingMode::from_mode(mode)
+                .and_then(|mm| engine.handler_map().explicit(key, mm)),
+            passthrough: passthrough_keys.contains(&key) || passthrough_keys.contains(&normalized),
+            maps: engine.could_start_mapping(normalized),
+            popup: false,
+            popup_key: false,
+            query: false,
+            popup_spent: false,
+            godot,
+            vim_keys_priority,
+            native_insert: engine.native_insert(),
+        }
+    }
+
+    fn insert_like(&self) -> bool {
+        self.mode.is_insert() || self.mode.is_replace()
+    }
+}
+
+/// The state the popup stage reads, taken inside an open entry after its
+/// pull: only the controller can make one, so the overlay plan cannot be
+/// built from the state before the pull.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Pulled {
+    mode: Mode,
+    selected_index: i32,
+}
+
+impl Pulled {
+    pub(super) fn read<H: super::sync::SyncHost>(
+        entry: &super::sync::Entry<'_, H>,
+        selected_index: i32,
+    ) -> Self {
+        Self {
+            mode: entry.engine().mode(),
+            selected_index,
+        }
+    }
+
+    pub(crate) const fn mode(&self) -> Mode {
+        self.mode
+    }
+
+    /// `get_code_completion_selected_index()`: -1 with no popup.
+    pub(crate) const fn selected_index(&self) -> i32 {
+        self.selected_index
+    }
+}
+
+/// Escape and the keys Vim treats as it.
+pub(crate) fn is_escape_class(key: KeyEvent) -> bool {
+    key.key() == Key::Escape || key == KeyEvent::ctrl('c') || key == KeyEvent::ctrl('[')
+}
+
+/// Whether the engine keeps a key it was routed, even when it does nothing
+/// with it: a key it was waiting for (a register name, a pending
+/// operator's motion) is used up, as Vim's `<C-r><CR>` is (edit.c
+/// `ins_reg()`), and a key `:sethandler` gives to Vim never reaches Godot,
+/// in every mode.
+pub(crate) fn engine_keeps(f: &RouteFacts) -> bool {
+    let held = f.hold.is_some_and(|hold| hold != KeyHold::PendingMapping);
+    held || (matches!(f.explicit, Some(Handler::Vim))
+        && route_key(f) == Decision::Route(KeyRoute::Engine))
+}
+
+/// Shift+Enter, which 4.5 to 4.6 bind to nothing and 4.7 to a new line.
+pub(crate) fn is_shift_enter(key: KeyEvent) -> bool {
+    key.key() == Key::Enter && key.modifiers() == Modifiers::SHIFT
+}
+
+/// The key the engine gets for a route to it: Shift+Enter in Insert with
+/// no popup is `<CR>`.
+pub(crate) fn engine_key(facts: &RouteFacts) -> KeyEvent {
+    if facts.mode.is_insert() && !facts.popup && is_shift_enter(facts.key) {
+        KeyEvent::enter()
+    } else {
+        facts.key
+    }
+}
+
+/// Where the key goes. See the module doc for the order.
+pub(crate) fn route_key(f: &RouteFacts) -> Decision {
+    use Decision::{Popup, Route};
+    use KeyRoute::{Engine, Godot};
+
+    let popup_stage = !f.popup_spent;
+    match f.hold {
+        Some(KeyHold::PendingMapping) if popup_stage && f.popup_key => return Popup,
+        Some(_) => return Route(Engine),
+        None => {}
+    }
+    if popup_stage && f.popup_key {
+        return Popup;
+    }
+    if f.maps {
+        return Route(Engine);
+    }
+    match f.explicit {
+        Some(Handler::Vim) => return Route(Engine),
+        Some(Handler::Host) => return Route(Godot),
+        _ => {}
+    }
+    if f.passthrough {
+        return Route(Godot);
+    }
+    if popup_stage && f.query && f.insert_like() {
+        return Popup;
+    }
+    if f.mode.is_insert() && !f.popup && is_shift_enter(f.key) {
+        return Route(if f.godot.text_action { Godot } else { Engine });
+    }
+    let protected = is_escape_class(f.key);
+    if !protected && f.godot.user_assigned {
+        return Route(Godot);
+    }
+    if matches!(f.key.key(), Key::F(_)) || f.key.modifiers().contains(Modifiers::META) {
+        return Route(Godot);
+    }
+    if f.claim != KeyClaim::Host {
+        let to_godot = !f.vim_keys_priority && f.godot.godot_binds && !protected;
+        return Route(if to_godot { Godot } else { Engine });
+    }
+    Route(unclaimed(f))
+}
+
+/// A key the engine does nothing with.
+fn unclaimed(f: &RouteFacts) -> KeyRoute {
+    let types_text = f.key.as_char().is_some_and(|c| c >= ' ' && !c.is_control())
+        && !f
+            .key
+            .modifiers()
+            .intersects(Modifiers::CTRL | Modifiers::META);
+    match f.mode {
+        Mode::Normal
+        | Mode::Visual(_)
+        | Mode::Select(_)
+        | Mode::OperatorPending(_)
+        | Mode::CommandLine
+            if types_text || f.godot.text_action =>
+        {
+            KeyRoute::Swallow
+        }
+        Mode::Insert if f.native_insert => KeyRoute::HostTypes(class_of(f.key)),
+        _ => KeyRoute::Godot,
+    }
+}
+
+fn class_of(key: KeyEvent) -> HostKeyClass {
+    match key.key() {
+        Key::Backspace | Key::Delete => HostKeyClass::Backspace,
+        Key::Left
+        | Key::Right
+        | Key::Up
+        | Key::Down
+        | Key::Home
+        | Key::End
+        | Key::PageUp
+        | Key::PageDown => HostKeyClass::Move,
+        _ => HostKeyClass::Typing,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::HashSet;
+    use vim_core::execution::VimEngine;
+
+    fn facts(engine: &VimEngine, key: KeyEvent) -> RouteFacts {
+        RouteFacts::read(engine, key, &HashSet::new(), GodotFacts::default(), true)
+    }
+
+    fn route(engine: &VimEngine, key: KeyEvent) -> Decision {
+        route_key(&facts(engine, key))
+    }
+
+    fn engine_with(config: &str) -> VimEngine {
+        use vim_core::execution::{ConfigText, TrustAll};
+        let mut engine = VimEngine::new();
+        let _ = engine.source_script(
+            ConfigText::new("user://.godot-vimrc", config),
+            &mut TrustAll::new(),
+        );
+        engine
+    }
+
+    /// The engine after `keys`, typed through a session.
+    fn typed(engine: &mut VimEngine, keys: &str) {
+        let mut h = crate::testing::Harness::with_engine(std::mem::take(engine), "one two\n");
+        h.feed(keys);
+        *engine = h.into_engine();
+    }
+
+    const ENGINE: Decision = Decision::Route(KeyRoute::Engine);
+    const GODOT: Decision = Decision::Route(KeyRoute::Godot);
+    const SWALLOW: Decision = Decision::Route(KeyRoute::Swallow);
+
+    #[test]
+    fn a_held_key_goes_to_the_engine_before_the_popup() {
+        let mut engine = VimEngine::new();
+        typed(&mut engine, "i<C-r>");
+        let mut f = facts(&engine, KeyEvent::enter());
+        assert_eq!(f.hold, Some(KeyHold::ParserArgument));
+        f.popup = true;
+        f.popup_key = true;
+        assert_eq!(route_key(&f), ENGINE);
+    }
+
+    /// `sethandler <C-s> i:vim`: Ctrl+S in Insert is the engine's even
+    /// though Insert mode does nothing with it, so Godot does not save.
+    #[test]
+    fn a_key_sethandler_gives_to_vim_is_kept_in_every_mode() {
+        for (line, keys) in [
+            ("sethandler <C-s> i:vim", "i"),
+            ("sethandler <C-s> n:vim", ""),
+            ("sethandler <C-s> v:vim", "v"),
+        ] {
+            let mut engine = engine_with(line);
+            if !keys.is_empty() {
+                typed(&mut engine, keys);
+            }
+            let f = facts(&engine, KeyEvent::ctrl('s'));
+            assert_eq!(route_key(&f), ENGINE, "{line}");
+            assert!(engine_keeps(&f), "{line}");
+        }
+        // Without the line, a key the engine claims but ignores is not kept.
+        let mut engine = VimEngine::new();
+        typed(&mut engine, "i");
+        let f = facts(&engine, KeyEvent::ctrl('o'));
+        assert!(!engine_keeps(&f));
+        let mut engine = VimEngine::new();
+        typed(&mut engine, "i<C-r>");
+        assert!(
+            engine_keeps(&facts(&engine, KeyEvent::enter())),
+            "a held key"
+        );
+    }
+
+    /// A pending Insert mapping prefix keeps the popup stage, whose flush
+    /// rule decides between the mapping and the popup.
+    #[test]
+    fn a_pending_prefix_still_reaches_the_popup_stage() {
+        let mut engine = engine_with("inoremap jk <Esc>");
+        typed(&mut engine, "ij");
+        let mut f = facts(&engine, KeyEvent::enter());
+        assert_eq!(f.hold, Some(KeyHold::PendingMapping));
+        f.popup_key = true;
+        assert_eq!(route_key(&f), Decision::Popup);
+        f.popup_spent = true;
+        assert_eq!(route_key(&f), ENGINE);
+    }
+
+    #[test]
+    fn popup_keys_then_the_query() {
+        let mut engine = VimEngine::new();
+        typed(&mut engine, "i");
+        let mut f = facts(&engine, KeyEvent::enter());
+        f.popup = true;
+        f.popup_key = true;
+        assert_eq!(route_key(&f), Decision::Popup);
+        let mut q = facts(&engine, KeyEvent::ctrl(' '));
+        q.query = true;
+        assert_eq!(route_key(&q), Decision::Popup);
+        q.popup_spent = true;
+        assert_ne!(route_key(&q), Decision::Popup);
+    }
+
+    /// Ctrl+Space in Normal is not a query: Godot's own popup opens, as in
+    /// 1.x.
+    #[test]
+    fn ctrl_space_in_normal_goes_to_godot() {
+        let engine = VimEngine::new();
+        let mut f = facts(&engine, KeyEvent::ctrl(' '));
+        f.query = true;
+        assert_eq!(route_key(&f), GODOT);
+    }
+
+    #[test]
+    fn sethandler_and_passthrough_keys_come_before_the_claim() {
+        let engine = engine_with("sethandler <C-a> n:host\nsethandler <C-s> n:vim");
+        assert_eq!(route(&engine, KeyEvent::ctrl('a')), GODOT);
+        assert_eq!(route(&engine, KeyEvent::ctrl('s')), ENGINE);
+
+        let engine = VimEngine::new();
+        let keys: HashSet<KeyEvent> = [KeyEvent::char('j')].into();
+        let f = RouteFacts::read(
+            &engine,
+            KeyEvent::char('j'),
+            &keys,
+            GodotFacts::default(),
+            true,
+        );
+        assert_eq!(route_key(&f), GODOT);
+        let engine = engine_with("nnoremap j x");
+        let f = RouteFacts::read(
+            &engine,
+            KeyEvent::char('j'),
+            &keys,
+            GodotFacts::default(),
+            true,
+        );
+        assert_eq!(route_key(&f), ENGINE, "a mapping keeps the key, as in 1.x");
+    }
+
+    #[test]
+    fn passthrough_keys_match_the_latin_key_of_a_non_latin_layout() {
+        let engine = VimEngine::new();
+        let keys: HashSet<KeyEvent> = [KeyEvent::char('j')].into();
+        let key = KeyEvent::char('\u{043E}').with_latin(Key::Char('j'));
+        let f = RouteFacts::read(&engine, key, &keys, GodotFacts::default(), true);
+        assert_eq!(route_key(&f), GODOT);
+    }
+
+    #[test]
+    fn a_user_assigned_shortcut_wins_over_the_claim() {
+        let engine = VimEngine::new();
+        let mut f = facts(&engine, KeyEvent::ctrl('a'));
+        assert_eq!(route_key(&f), ENGINE);
+        f.godot.user_assigned = true;
+        assert_eq!(route_key(&f), GODOT);
+    }
+
+    /// A mapping the user wrote is as explicit as a Godot shortcut they
+    /// assigned, and was the engine's in 1.x too.
+    #[test]
+    fn a_mapping_wins_over_a_user_assigned_shortcut() {
+        let engine = engine_with("nnoremap <C-a> x\nnnoremap <A-Up> dd");
+        for key in [KeyEvent::ctrl('a'), KeyEvent::new(Key::Up, Modifiers::ALT)] {
+            let mut f = facts(&engine, key);
+            f.godot.user_assigned = true;
+            f.godot.godot_binds = true;
+            f.vim_keys_priority = false;
+            assert_eq!(route_key(&f), ENGINE, "{key}");
+        }
+    }
+
+    #[test]
+    fn escape_class_keys_are_never_handed_to_godot_by_a_binding() {
+        let mut engine = VimEngine::new();
+        typed(&mut engine, "i");
+        for key in [KeyEvent::escape(), KeyEvent::ctrl('c'), KeyEvent::ctrl('[')] {
+            let mut f = facts(&engine, key);
+            f.godot.user_assigned = true;
+            f.godot.godot_binds = true;
+            f.vim_keys_priority = false;
+            assert_eq!(route_key(&f), ENGINE, "{key}");
+        }
+    }
+
+    #[test]
+    fn the_checkbox_decides_a_claimed_key_godot_binds() {
+        let engine = VimEngine::new();
+        let mut f = facts(&engine, KeyEvent::ctrl('o'));
+        f.godot.godot_binds = true;
+        assert_eq!(route_key(&f), ENGINE, "on by default");
+        f.vim_keys_priority = false;
+        assert_eq!(route_key(&f), GODOT);
+        f.godot.godot_binds = false;
+        assert_eq!(route_key(&f), ENGINE, "off, but Godot binds nothing");
+    }
+
+    #[test]
+    fn f_keys_and_meta_go_to_godot_unless_mapped() {
+        let engine = VimEngine::new();
+        assert_eq!(
+            route(&engine, KeyEvent::new(Key::F(5), Modifiers::NONE)),
+            GODOT
+        );
+        assert_eq!(
+            route(&engine, KeyEvent::new(Key::Char('s'), Modifiers::META)),
+            GODOT
+        );
+        let engine = engine_with("nnoremap <F5> x");
+        assert_eq!(
+            route(&engine, KeyEvent::new(Key::F(5), Modifiers::NONE)),
+            ENGINE
+        );
+    }
+
+    /// #36: a key no Normal command uses would type into the buffer.
+    #[test]
+    fn printable_keys_the_engine_leaves_are_swallowed_outside_insert() {
+        let engine = VimEngine::new();
+        for c in ['Q', '\\'] {
+            assert_eq!(route(&engine, KeyEvent::char(c)), SWALLOW, "{c}");
+        }
+        let mut engine = VimEngine::new();
+        typed(&mut engine, "v");
+        for c in ['K', 'R', 'Z', '.'] {
+            let f = facts(&engine, KeyEvent::char(c));
+            if f.claim == KeyClaim::Host {
+                assert_eq!(route_key(&f), SWALLOW, "Visual {c}");
+            }
+        }
+        assert_eq!(route(&engine, KeyEvent::ctrl('s')), GODOT);
+    }
+
+    #[test]
+    fn text_editing_actions_are_swallowed_outside_insert() {
+        let engine = VimEngine::new();
+        let mut f = facts(&engine, KeyEvent::new(Key::Enter, Modifiers::SHIFT));
+        if f.claim == KeyClaim::Host {
+            f.godot.text_action = true;
+            assert_eq!(route_key(&f), SWALLOW);
+        }
+        let mut engine = VimEngine::new();
+        typed(&mut engine, ":");
+        let mut f = facts(&engine, KeyEvent::new(Key::Delete, Modifiers::SHIFT));
+        assert_eq!(f.mode, Mode::CommandLine);
+        f.claim = KeyClaim::Host;
+        assert_eq!(route_key(&f), GODOT);
+        f.godot.text_action = true;
+        assert_eq!(route_key(&f), SWALLOW);
+    }
+
+    #[test]
+    fn an_unclaimed_key_in_insert_goes_to_godot_while_native_insert_is_off() {
+        let mut engine = VimEngine::new();
+        typed(&mut engine, "i");
+        let f = facts(
+            &engine,
+            KeyEvent::new(Key::Char('v'), Modifiers::CTRL | Modifiers::SHIFT),
+        );
+        assert_eq!(f.claim, KeyClaim::Host);
+        assert!(!f.native_insert);
+        assert_eq!(route_key(&f), GODOT);
+        let mut on = f;
+        on.native_insert = true;
+        assert_eq!(
+            route_key(&on),
+            Decision::Route(KeyRoute::HostTypes(HostKeyClass::Typing))
+        );
+    }
+
+    /// Godot 4.5 to 4.6 bind Shift+Enter to nothing, so it is the
+    /// engine's `<CR>`; 4.7 binds it to `ui_text_newline`.
+    #[test]
+    fn shift_enter_in_insert() {
+        let mut engine = VimEngine::new();
+        typed(&mut engine, "i");
+        let key = KeyEvent::new(Key::Enter, Modifiers::SHIFT);
+        let mut f = facts(&engine, key);
+        assert_eq!(route_key(&f), ENGINE);
+        assert_eq!(engine_key(&f), KeyEvent::enter());
+        f.godot.text_action = true;
+        assert_eq!(route_key(&f), GODOT);
+        f.popup = true;
+        f.godot.text_action = false;
+        assert_eq!(engine_key(&f), key, "a popup keeps Godot's own meaning");
+    }
+
+    #[test]
+    fn keys_the_engine_claims_go_to_it() {
+        let engine = VimEngine::new();
+        for key in [KeyEvent::char('j'), KeyEvent::escape(), KeyEvent::ctrl('a')] {
+            assert_eq!(route(&engine, key), ENGINE, "{key}");
+        }
+    }
+
+    #[test]
+    fn native_insert_stays_off() {
+        assert!(!crate::controller::VimController::new()
+            .engine()
+            .native_insert());
+    }
+}

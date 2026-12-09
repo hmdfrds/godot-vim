@@ -104,6 +104,13 @@ pub struct GodotVimCore {
     /// its surface reserves a bare prefix key. See
     /// `input::GodotVimCore::sync_search_suppression`.
     search_suppression: Option<SearchSuppression>,
+    /// What Godot binds each key to (`controller::bindings`), read at the
+    /// first key after the settings changed or an editor attached.
+    godot_keys: Option<crate::controller::bindings::Bindings>,
+    /// The last key event routed on the attached editor: a floating editor
+    /// on 4.5 and 4.6 forwards it into the main window, whose `_input`
+    /// must not route it again (`window_wrapper.cpp` `ShortcutBin`).
+    routed_event: Option<Gd<godot::classes::InputEvent>>,
     settings: Option<crate::settings::SettingsSnapshot>,
     /// Project overrides of user-only settings already warned about.
     override_notice: crate::settings::overrides::OverrideNotice,
@@ -185,6 +192,8 @@ impl INode for GodotVimCore {
             completion_arm: None,
             pending: crate::actions::sequence::Pending::default(),
             search_suppression: None,
+            godot_keys: None,
+            routed_event: None,
             settings: None,
             override_notice: crate::settings::overrides::OverrideNotice::default(),
             mapping_dialog: None,
@@ -223,6 +232,9 @@ impl INode for GodotVimCore {
     /// script editor.
     fn on_notification(&mut self, what: NodeNotification) {
         if i32::from(what) == i32::from(EditorSettingsNotification::EDITOR_SETTINGS_CHANGED) {
+            // A shortcut edit takes effect when the dialog closes, which
+            // sends this on OK and on Cancel (editor_settings_dialog.cpp).
+            self.godot_keys = None;
             self.base_mut()
                 .call_deferred("on_editor_settings_notified", &[]);
         }
@@ -806,28 +818,7 @@ impl GodotVimCore {
         if self.controller.is_none() {
             return;
         }
-        if gated(Handler::Key) {
-            if let Some(mut viewport) = self
-                .attached_editor
-                .as_ref()
-                .filter(|e| e.is_instance_valid())
-                .and_then(|e| e.get_viewport())
-            {
-                viewport.set_input_as_handled();
-            }
-            return;
-        }
-        let ok = panic_guard(
-            "handle_gui_input",
-            || {
-                self.handle_gui_input_impl(event);
-                true
-            },
-            false,
-        );
-        if !ok {
-            self.recover_controller_from_panic();
-        }
+        self.run_key_pass("handle_gui_input", |this| this.handle_gui_input_impl(event));
     }
 
     /// Android only: every event of the root window, before dispatch.
@@ -1149,6 +1140,7 @@ impl GodotVimCore {
 
                 let snapshot = crate::settings::reader::read_all(&editor_settings);
                 log::debug!("settings_changed: log_level={:?}", snapshot.log_level);
+                self.godot_keys = None;
                 crate::logging::set_level(snapshot.log_level);
 
                 self.enabled = snapshot.enabled;
@@ -1435,6 +1427,31 @@ impl GodotVimCore {
                     other,
                 );
             }
+        }
+    }
+
+    /// A key pass on the attached editor, under the rules of
+    /// [`file_ops::key_pass`]: `gui_input` and the `_input` early route
+    /// both come through here.
+    fn run_key_pass(&mut self, label: &str, pass: impl FnOnce(&mut Self)) -> file_ops::KeyPass {
+        file_ops::key_pass(
+            self,
+            label,
+            Self::consume_attached_key,
+            pass,
+            Self::recover_controller_from_panic,
+        )
+    }
+
+    /// Mark the key handled on the attached editor's viewport.
+    fn consume_attached_key(&mut self) {
+        if let Some(mut viewport) = self
+            .attached_editor
+            .as_ref()
+            .filter(|e| e.is_instance_valid())
+            .and_then(|e| e.get_viewport())
+        {
+            viewport.set_input_as_handled();
         }
     }
 

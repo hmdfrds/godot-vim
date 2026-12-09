@@ -11,17 +11,19 @@
 //! Sub-modules:
 //! - [`process`] -- keystroke pipeline (`process_cycle`, `resolve_mapping_timeout`)
 //! - [`completion`] -- CodeEdit autocomplete popup interception
-//! - [`passthrough`] -- key bypass chain-of-responsibility (F-keys, Meta, user overrides, engine query)
+//! - [`route`] -- one route per key: engine, Godot or swallowed
+//! - [`bindings`] -- what Godot binds a key to
 //! - [`perf`] -- per-keystroke latency tracking (`:perf`)
 //! - [`vimdebug`] -- effect inspector (`:vimdebug watch/step`)
 
+pub(crate) mod bindings;
 pub(crate) mod completion;
 pub(crate) mod indent;
-mod passthrough;
 pub(crate) mod perf;
 mod pipeline_outcome;
 mod process;
 pub(crate) mod reconcile;
+pub(crate) mod route;
 pub(crate) mod sync;
 pub(crate) mod view;
 pub(crate) mod vimdebug;
@@ -333,6 +335,8 @@ pub(crate) struct ControllerContext {
     pub(crate) file_requests: Vec<crate::host::file::FileRequest>,
     /// The panel layer's keys in the script editor.
     pub(crate) editor_keys: EditorKeyMappings,
+    /// `plugins/GodotVim/input/vim_keys_priority`.
+    pub(crate) vim_keys_priority: bool,
 }
 
 /// Per-editor orchestrator that bridges Godot's event-driven input to
@@ -385,6 +389,7 @@ impl VimController {
                 line_number_default: (false, false),
                 file_requests: Vec::new(),
                 editor_keys: EditorKeyMappings::default(),
+                vim_keys_priority: crate::settings::defaults::VIM_KEYS_PRIORITY,
             },
         }
     }
@@ -591,6 +596,7 @@ impl VimController {
         }
         self.ctx.last_applied = Some(snapshot.clone());
         self.set_passthrough_keys(&snapshot.passthrough_keys);
+        self.ctx.vim_keys_priority = snapshot.vim_keys_priority;
         self.set_security_policy(crate::host::SecurityPolicy {
             shell_execution: snapshot.shell_execution,
             file_access_scope: snapshot.file_access_scope,
@@ -1655,18 +1661,21 @@ pub(crate) use sync::sync_undo_nodes_after_external_edit;
 impl VimController {
     // ── Processing entry points ────────────────────────────────────────
 
-    /// Single entry point for keystroke processing from `gui_input`.
-    /// `plan` is what the `editor.completion` overlay resolved this key to,
-    /// resolved by the caller because the `BindingIndex` lives on
-    /// `GodotVimCore` and the controller deliberately holds no reference to it
-    /// — a controller that could read the binding plane could also read a
-    /// stale generation of it. `Candidate` copies the `&'static ActionSpec`
-    /// out of the registry, so no borrow crosses the seam.
+    /// Single entry point for keystroke processing from `gui_input` (and
+    /// the `_input` early route). `plan` builds what the `editor.completion`
+    /// overlay resolves this key to, from the state the entry pulled; it is
+    /// the caller's because the `BindingIndex` lives on `GodotVimCore` and
+    /// the controller deliberately holds no reference to it: a controller
+    /// that could read the binding plane could also read a stale generation
+    /// of it. `Candidate` copies the `&'static ActionSpec` out of the
+    /// registry, so no borrow crosses the seam. `godot` is what Godot binds
+    /// the event to.
     pub(crate) fn process_cycle(
         &mut self,
         key: KeyEvent,
         editor: &mut Gd<CodeEdit>,
-        plan: crate::actions::resolve::OverlayPlan,
+        godot: route::GodotFacts,
+        plan: impl FnOnce(route::Pulled) -> crate::actions::resolve::OverlayPlan,
     ) -> PipelineOutcome {
         let ControllerPhase::Attached { ref mut session } = self.phase else {
             log::warn!("process_cycle: not attached");
@@ -1676,6 +1685,10 @@ impl VimController {
         let mut entry = sync::begin_entry(session, sync::Reason::Key);
         let begin_entry_us =
             perf::Microseconds(u64::try_from(started.elapsed().as_micros()).unwrap_or(u64::MAX));
+        let plan = plan(route::Pulled::read(
+            &entry,
+            editor.get_code_completion_selected_index(),
+        ));
         let quiet = self.ctx.editor_keys.arm(entry.engine_mut(), key);
         entry
             .host_mut()
@@ -1688,6 +1701,7 @@ impl VimController {
             key,
             editor,
             plan,
+            godot,
             begin_entry_us,
         );
         self.ctx.editor_keys.disarm(entry.engine_mut());
@@ -1838,6 +1852,7 @@ mod tests {
                 line_number_default: _,        // config
                 file_requests: _,              // handed on by take_file_requests()
                 editor_keys: _,                // config
+                vim_keys_priority: _,          // config
             } = ctx;
         }
     }

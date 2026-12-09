@@ -126,7 +126,7 @@ mod tests {
     fn every_engine_entry_rechecks_the_delay() {
         let src = include_str!("input.rs");
         let production = src.split_once("\n#[cfg(test)]").map_or(src, |(h, _)| h);
-        for name in ["handle_gui_input_impl", "on_mapping_timeout_impl"] {
+        for name in ["route_editor_key", "on_mapping_timeout_impl"] {
             assert!(
                 method(production, name).contains("self.recheck_completion_delay();"),
                 "`{name}` must recheck the delay, or Esc then `a` inside the delay \

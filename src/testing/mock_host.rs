@@ -534,6 +534,11 @@ impl Harness {
         }
     }
 
+    /// The engine, with what the keys left in it.
+    pub(crate) fn into_engine(self) -> VimEngine {
+        self.session.into_parts().0
+    }
+
     /// `:w`, `:q` and `:wq` answered `Deferred`, for the file-op queue.
     pub(crate) fn deferring_files(text: &str) -> Self {
         let mut harness = Self::new(text);
@@ -1084,6 +1089,10 @@ impl Harness {
 
     pub(crate) fn engine(&self) -> &VimEngine {
         self.session.engine()
+    }
+
+    pub(crate) fn engine_mut(&mut self) -> &mut VimEngine {
+        self.session.engine_mut()
     }
 
     /// What the status bar shows.
