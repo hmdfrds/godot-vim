@@ -112,7 +112,7 @@ pub(crate) fn list_report(
             // Printed anyway: "this surface exists and binds nothing" is the
             // answer to half the questions the listing is asked.
             let note = match seal {
-                Seal::Barrier => "  (barrier — takes no bindings)",
+                Seal::Barrier => "  (barrier: takes no bindings)",
                 _ => "  (no bindings)",
             };
             let _ = writeln!(out, "{surface}{note}");
@@ -732,7 +732,7 @@ mod tests {
     fn insta_like(report: &str) {
         let expected = "\
 --- panel bindings ---
-editor  (barrier — takes no bindings)
+editor  (barrier: takes no bindings)
 editor.nav  (no bindings)
 editor.completion  (overlay: while the script editor is in an insert-like mode, seal: Open)
   panelmap editor.completion <C-n> godotvim.completion.next    [godotvim.completion]
@@ -762,7 +762,7 @@ dock  (parent: panel, seal: Open)
   panelmap <physical> dock / godotvim.dock.search    [preset]
   panelmap dock <CR> godotvim.item.activate    [preset]
   panelmap dock <Esc> godotvim.focus.editor    [preset]
-foreign  (barrier — takes no bindings)
+foreign  (barrier: takes no bindings)
 unknown  (no bindings)
 panel  (parent: -, seal: Open)
   panelmap <physical> <void> <norepeat> panel <C-h> godotvim.focus.left    [preset]

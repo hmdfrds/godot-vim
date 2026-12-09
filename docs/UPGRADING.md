@@ -12,9 +12,9 @@ in Normal mode, each still runs its action, now as a Vim mapping made for
 that key, `nnoremap <silent> <C-h> <Action>(godotvim.focus.left)` and so
 on. Two things differ from 1.11: a count typed before the key is used up
 (`2<C-l>x` deletes one character, not two), and a macro records the key
-and, replayed, does what Vim does with it. A Normal-mode mapping of your own that starts with
-the key still wins, and `:panelmap` lists the keys. Visual,
-Operator-pending, Insert and the other modes are unchanged.
+and, replayed, does what Vim does with it. A Normal-mode mapping of your
+own that starts with the key still wins, and `:panelmap` lists the keys.
+Visual, Operator-pending, Insert and the other modes are unchanged.
 `panelunmap panel <C-h>` gives the key back to Vim and Godot. Each project
 tells you this once, in Output and as a toast, when the config gives the
 script editor at least one key. Going back to 1.11.1 keeps every setting.
