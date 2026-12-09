@@ -191,3 +191,32 @@ fn a_macro_records_the_chord_and_replays_the_engines_key() {
         "the replayed <C-h> moved left, x deleted the b"
     );
 }
+
+#[test]
+fn a_non_latin_layout_arms_the_key_by_its_latin_key() {
+    use vim_core::keymap::Key;
+    let mut engine = VimEngine::new();
+    let mut m = EditorKeyMappings::default();
+    let _ = m.install(&mut engine, &preset_keys());
+    // Ctrl+Cyrillic "el", typed on the Latin L key.
+    let key = KeyEvent::ctrl('\u{043B}').with_latin(Key::Char('l'));
+    assert_eq!(m.arm(&mut engine, key), Some("godotvim.focus.right"));
+    assert!(engine.could_start_mapping(KeyEvent::ctrl('l')));
+    m.disarm(&mut engine);
+    assert!(!engine.could_start_mapping(KeyEvent::ctrl('l')));
+}
+
+#[test]
+fn a_panic_mid_key_leaves_no_mapping_armed() {
+    use crate::controller::DisarmOnUnwind;
+    let mut engine = VimEngine::new();
+    let mut m = EditorKeyMappings::default();
+    let _ = m.install(&mut engine, &preset_keys());
+    assert!(m.arm(&mut engine, KeyEvent::ctrl('l')).is_some());
+    let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let _armed = DisarmOnUnwind::new(&mut engine, |engine| engine);
+        panic!("mid-key");
+    }));
+    assert!(unwound.is_err());
+    assert!(!engine.could_start_mapping(KeyEvent::ctrl('l')));
+}

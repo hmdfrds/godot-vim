@@ -133,6 +133,40 @@ impl EditorKeyMappings {
     }
 }
 
+/// Drops the panel layer's mapping if the key's pass panics, so no
+/// later entry (a mapping timeout, a file request) meets it armed.
+pub(crate) struct DisarmOnUnwind<'e, T> {
+    inner: &'e mut T,
+    engine: fn(&mut T) -> &mut VimEngine,
+}
+
+impl<'e, T> DisarmOnUnwind<'e, T> {
+    pub(crate) fn new(inner: &'e mut T, engine: fn(&mut T) -> &mut VimEngine) -> Self {
+        Self { inner, engine }
+    }
+}
+
+impl<T> std::ops::Deref for DisarmOnUnwind<'_, T> {
+    type Target = T;
+    fn deref(&self) -> &T {
+        self.inner
+    }
+}
+
+impl<T> std::ops::DerefMut for DisarmOnUnwind<'_, T> {
+    fn deref_mut(&mut self) -> &mut T {
+        self.inner
+    }
+}
+
+impl<T> Drop for DisarmOnUnwind<'_, T> {
+    fn drop(&mut self) {
+        if std::thread::panicking() {
+            (self.engine)(self.inner).unregister_host_mappings(EDITOR_KEYS_OWNER);
+        }
+    }
+}
+
 fn free_in_normal(engine: &VimEngine, key: KeyEvent) -> bool {
     use vim_core::keymap::{MappingMode, TrieLookup};
     matches!(
@@ -1695,15 +1729,18 @@ impl VimController {
             .state_mut()
             .globals_mut()
             .set_quiet_action(quiet);
-        let outcome = process::process_cycle_impl(
-            &mut entry,
-            &mut self.ctx,
-            key,
-            editor,
-            plan,
-            godot,
-            begin_entry_us,
-        );
+        let outcome = {
+            let mut armed = DisarmOnUnwind::new(&mut entry, |entry| entry.engine_mut());
+            process::process_cycle_impl(
+                &mut armed,
+                &mut self.ctx,
+                key,
+                editor,
+                plan,
+                godot,
+                begin_entry_us,
+            )
+        };
         self.ctx.editor_keys.disarm(entry.engine_mut());
         entry
             .host_mut()
