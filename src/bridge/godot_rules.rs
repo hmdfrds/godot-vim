@@ -165,7 +165,7 @@ pub(crate) fn smart_home(line: &str, col: usize, rows: &[usize]) -> usize {
 }
 
 /// Godot's `is_whitespace` (`core/string/char_utils.h`).
-fn is_whitespace(c: char) -> bool {
+pub(crate) fn is_whitespace(c: char) -> bool {
     matches!(
         c,
         ' ' | '\u{a0}'

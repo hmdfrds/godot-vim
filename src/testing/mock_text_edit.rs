@@ -22,6 +22,9 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::bridge::port::{FoldCapable, TextEditorPort};
 
+mod godot_types;
+pub(crate) use godot_types::GodotTypes;
+
 // ─── Data structures ────────────────────────────────────────────────────────
 // These mirror Godot's internal structs (Caret, Selection) at the field level.
 // Using separate Rust structs rather than tuple aliases preserves the same
@@ -161,6 +164,8 @@ pub(crate) struct MockTextEdit {
     pub(crate) indent: crate::controller::indent::Indent,
     /// Godot's `selection_mode`: `select` and `deselect` leave it alone.
     pub(crate) selection_mode: crate::controller::sync::SelectionMode,
+    /// Set, the mock types keys as Godot's script editor does.
+    godot_types: Option<GodotTypes>,
 }
 
 impl MockTextEdit {
@@ -207,6 +212,7 @@ impl MockTextEdit {
                 tabstop: 4,
             },
             selection_mode: crate::controller::sync::SelectionMode::None,
+            godot_types: None,
         }
     }
 

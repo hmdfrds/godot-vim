@@ -194,10 +194,12 @@ cases that name them, so no other case's recording or digest changes.
 `addons/suite_probe/corpus.gd` into the script editor and writes
 `corpus/<godot>.jsonl`, for a cargo test that checks a model of Godot's
 typing rules against it. The sequences come from a fixed seed with a
-generator of its own, so every Godot version gets the same 1,500: printable
+generator of its own, so every Godot version gets the same 2,000: printable
 keys with pairs and quotes, Enter after a colon, typing in comments and
-strings, Backspace and Delete next to pairs, and Tab and Shift+Tab with and
-without a selection, over three fixture texts (one indented with spaces).
+strings, Backspace and Delete next to pairs, Tab and Shift+Tab with and
+without a selection, a printable, Backspace or Delete over a selection,
+Home, and Ctrl+Enter and Ctrl+Shift+Enter (`o` and `O`), over three fixture
+texts (one indented with spaces).
 Code completion is off, so no popup takes a key. Each sequence starts from
 the fixture's text with its undo history cleared; a key is a press, a frame,
 a release and a frame.
