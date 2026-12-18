@@ -307,7 +307,7 @@ fn effect_cursor_to_top() {
             .join("\n"),
     );
     mock.set_caret_line(20);
-    crate::effects::scroll::handle_cursor_to_top(&mut mock);
+    crate::effects::scroll::handle_cursor_to_top(&mut mock, 0);
     assert_editor!(mock, scroll: 20);
 }
 
@@ -331,7 +331,7 @@ fn effect_cursor_to_bottom() {
     );
     mock.set_visible_line_count(10);
     mock.set_caret_line(20);
-    crate::effects::scroll::handle_cursor_to_bottom(&mut mock);
+    crate::effects::scroll::handle_cursor_to_bottom(&mut mock, 0);
     assert_editor!(mock, scroll: 11);
 }
 
@@ -373,12 +373,33 @@ fn zt_zz_zb_count_folded_rows() {
     let mut mock = two_folds();
     // Line 60 is row 45.
     mock.set_caret_line(60);
-    crate::effects::scroll::handle_cursor_to_top(&mut mock);
+    crate::effects::scroll::handle_cursor_to_top(&mut mock, 0);
     assert_editor!(mock, scroll: 60);
     crate::effects::scroll::handle_center_cursor(&mut mock);
     assert_editor!(mock, scroll: 50);
-    crate::effects::scroll::handle_cursor_to_bottom(&mut mock);
+    crate::effects::scroll::handle_cursor_to_bottom(&mut mock, 0);
     assert_editor!(mock, scroll: 41);
+}
+
+/// `zt` and `zb` keep `scrolloff` rows between the caret and the edge (Vim
+/// `move.c` `scroll_cursor_top`, `scroll_cursor_bot`), in screen rows.
+#[test]
+fn zt_zb_keep_scrolloff_rows() {
+    let mut mock = two_folds();
+    // Line 60 is row 45; row 40 is line 55 and row 31 line 46.
+    mock.set_caret_line(60);
+    crate::effects::scroll::handle_cursor_to_top(&mut mock, 5);
+    assert_editor!(mock, scroll: 55);
+    crate::effects::scroll::handle_cursor_to_bottom(&mut mock, 5);
+    assert_editor!(mock, scroll: 46);
+    // Near the start the view cannot go higher.
+    mock.set_caret_line(1);
+    crate::effects::scroll::handle_cursor_to_top(&mut mock, 5);
+    assert_editor!(mock, scroll: 0);
+    // A scrolloff larger than half the view puts the caret in the middle.
+    mock.set_caret_line(60);
+    crate::effects::scroll::handle_cursor_to_top(&mut mock, 50);
+    assert_editor!(mock, scroll: 51);
 }
 
 #[test]
@@ -390,11 +411,11 @@ fn zt_zz_zb_count_wrapped_rows() {
     mock.set_wrap_width(10);
     // Line 5 takes rows 5 to 9, so line 40 is row 44.
     mock.set_caret_line(40);
-    crate::effects::scroll::handle_cursor_to_top(&mut mock);
+    crate::effects::scroll::handle_cursor_to_top(&mut mock, 0);
     assert_editor!(mock, scroll: 40);
     crate::effects::scroll::handle_center_cursor(&mut mock);
     assert_editor!(mock, scroll: 30);
-    crate::effects::scroll::handle_cursor_to_bottom(&mut mock);
+    crate::effects::scroll::handle_cursor_to_bottom(&mut mock, 0);
     assert_editor!(mock, scroll: 21);
     // Line 12 is row 16, ten rows under line 5's second row.
     mock.set_caret_line(12);

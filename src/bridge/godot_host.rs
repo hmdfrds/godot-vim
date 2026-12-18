@@ -283,7 +283,7 @@ impl VimHost for GodotHost {
         };
 
         let editor_id = self.editor.instance_id();
-        let scrolloff = self.scrolloff;
+        let scrolloff = self.sync.effect_scrolloff(self.scrolloff);
         let highlight_yank_duration_ms = self.highlight_yank_duration_ms;
 
         let cursor_count = self.editor.get_caret_count().max(1) as usize;

@@ -354,6 +354,28 @@ fn issue_105_l_keeps_scrolloff_below_a_fold() {
     assert_eq!(h.caret(), (26, 0));
 }
 
+/// Visual mode keeps `scrolloff` rows around the head, as Normal mode does.
+#[test]
+fn visual_head_keeps_scrolloff() {
+    for visual in ["v", "V", "<C-v>"] {
+        let text: Vec<String> = (0..80).map(|i| format!("line {i}")).collect();
+        let mut h = Harness::new(&text.join("\n"));
+        h.godot_edit(|m| m.set_visible_line_count(20));
+        h.set_scrolloff(5);
+        h.feed(visual);
+        h.feed("19j");
+        assert_eq!(h.editor().get_first_visible_line(), 5, "{visual} down");
+        h.feed("40j");
+        let from_top = 59 - h.editor().get_first_visible_line();
+        assert!(
+            (5..=14).contains(&from_top),
+            "{visual} far down: {from_top}"
+        );
+        h.feed("10k");
+        assert_eq!(h.editor().get_first_visible_line(), 44, "{visual} up");
+    }
+}
+
 /// Ctrl-D and Ctrl-U move the caret, scrolloff moves the view with it, and
 /// only then does the view take the top line they ask for. The caret ends on
 /// the top line because vim-core does not run Vim's `cursor_correct()`

@@ -86,13 +86,14 @@ pub(crate) fn enforce_scrolloff(editor: &mut impl TextEditorPort, scrolloff: i32
 /// driven by `UiCoordinator::update` via `UiSnapshot::block_visual`.
 ///
 /// After setting the selection, moves the caret off a folded head line and
-/// scrolls the viewport to follow.
+/// scrolls the viewport to follow, keeping `scrolloff`.
 pub(crate) fn handle_set_selection(
     editor: &mut impl TextEditorPort,
     doc: &DocumentView,
     anchor: usize,
     head: usize,
     shape: SelectionShape,
+    scrolloff: i32,
 ) {
     let anchor_pos = doc.line_index.byte_to_line_col(doc.text, anchor);
     let head_pos = doc.line_index.byte_to_line_col(doc.text, head);
@@ -210,6 +211,7 @@ pub(crate) fn handle_set_selection(
             }
         }
     }
+    enforce_scrolloff(editor, scrolloff);
 }
 
 /// Deselect all text and remove secondary carets (return to normal caret-only state).

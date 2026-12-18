@@ -615,3 +615,25 @@ fn godot_echoing_a_backward_visual_changes_nothing() {
     h.feed("d");
     assert_eq!(h.line(1), "\tvalpha = 1");
 }
+
+/// A drag to the bottom row keeps the view where it is: Vim drops
+/// `'scrolloff'` while the mouse drags (`move.c` `cursor_correct`,
+/// `mouse_dragging`). A key in the Visual mode it entered keeps the margin.
+#[test]
+fn a_drag_keeps_the_view_and_a_key_after_it_keeps_scrolloff() {
+    let text: Vec<String> = (0..80).map(|i| format!("line {i}")).collect();
+    let mut h = Harness::new(&text.join("\n"));
+    h.godot_edit(|m| m.set_visible_line_count(20));
+    h.set_scrolloff(5);
+    h.press(3, 0);
+    for line in 4..=19 {
+        h.drag(line, 0, SelectionMode::Pointer);
+        assert_eq!(h.editor().get_first_visible_line(), 0, "drag to {line}");
+    }
+    h.release(SelectionMode::Pointer);
+    assert_eq!(h.editor().get_first_visible_line(), 0, "release");
+    assert_eq!(h.mode(), Mode::Visual(VisualType::Char));
+    // The head is on line 18, before the caret Godot left at (19, 0).
+    h.feed("j");
+    assert_eq!(h.editor().get_first_visible_line(), 5, "j after the drag");
+}

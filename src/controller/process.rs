@@ -575,6 +575,7 @@ fn apply_step_effect_to_host(
                 anchor.get(),
                 head.get(),
                 shape,
+                scrolloff,
             );
             let head_pos = doc.line_index.byte_to_line_col(doc.text, head.get());
             let anchor_pos = doc.line_index.byte_to_line_col(doc.text, anchor.get());

@@ -486,8 +486,29 @@ fn followed_extents(
     })
 }
 
+/// `HostSync::pointer_view` while it lives, reset on drop so a panic in
+/// between cannot leave keys without `'scrolloff'`.
+struct PointerView<'e, 'a, H: SyncHost>(&'e mut Entry<'a, H>);
+
+impl<'e, 'a, H: SyncHost> PointerView<'e, 'a, H> {
+    fn new(entry: &'e mut Entry<'a, H>) -> Self {
+        entry.host_mut().host_sync().pointer_view = true;
+        Self(entry)
+    }
+}
+
+impl<H: SyncHost> Drop for PointerView<'_, '_, H> {
+    fn drop(&mut self) {
+        self.0.host_mut().host_sync().pointer_view = false;
+    }
+}
+
 fn enter_visual<H: SyncHost>(entry: &mut Entry<'_, H>, extents: VisualExtents) {
-    let result = entry.process_mouse_selection(extents.anchor, extents.head, extents.shape);
+    let result = PointerView::new(entry).0.process_mouse_selection(
+        extents.anchor,
+        extents.head,
+        extents.shape,
+    );
     if !result.deferred_actions.is_empty() {
         log::warn!(
             "mouse selection: deferred actions dropped: {:?}",
@@ -499,7 +520,7 @@ fn enter_visual<H: SyncHost>(entry: &mut Entry<'_, H>, extents: VisualExtents) {
 /// Show `extents` as Visual's without an engine entry: Visual's extents
 /// live with the host, and its mode does not change.
 fn render<H: SyncHost>(entry: &mut Entry<'_, H>, extents: VisualExtents) {
-    entry.host_mut().apply_effects(&[
+    PointerView::new(entry).0.host_mut().apply_effects(&[
         Effect::SetSelection {
             anchor: Offset::new(extents.anchor),
             head: Offset::new(extents.head),

@@ -55,17 +55,28 @@ pub(crate) fn handle_center_cursor(editor: &mut impl TextEditorPort) {
     viewport::put_caret_row(editor, rows / 2);
 }
 
-/// `zt` — caret at top of viewport.
-pub(crate) fn handle_cursor_to_top(editor: &mut impl TextEditorPort) {
+/// `zt`: caret at top of viewport, `scrolloff` rows below it (Vim
+/// `move.c` `scroll_cursor_top`).
+pub(crate) fn handle_cursor_to_top(editor: &mut impl TextEditorPort, scrolloff: i32) {
     log::trace!("cursor_to_top: line={}", editor.get_caret_line());
-    viewport::put_caret_row(editor, 0);
+    let margin = edge_margin(editor, scrolloff);
+    viewport::put_caret_row(editor, margin);
 }
 
-/// `zb` — caret at bottom of viewport (fold-aware).
-pub(crate) fn handle_cursor_to_bottom(editor: &mut impl TextEditorPort) {
+/// `zb`: caret at bottom of viewport, `scrolloff` rows above it (Vim
+/// `move.c` `scroll_cursor_bot`), fold-aware.
+pub(crate) fn handle_cursor_to_bottom(editor: &mut impl TextEditorPort, scrolloff: i32) {
     let rows = editor.get_visible_line_count();
     log::trace!("cursor_to_bottom: line={}", editor.get_caret_line());
-    viewport::put_caret_row(editor, (rows - 1).max(0));
+    let margin = edge_margin(editor, scrolloff);
+    viewport::put_caret_row(editor, (rows - 1 - margin).max(0));
+}
+
+/// The rows `zt` and `zb` keep between the caret and the edge: a
+/// `scrolloff` too large for the view puts the caret in the middle, as `zz`.
+fn edge_margin(editor: &impl TextEditorPort, scrolloff: i32) -> i32 {
+    let rows = editor.get_visible_line_count();
+    scrolloff.clamp(0, ((rows - 1) / 2).max(0))
 }
 
 /// `zh` — scroll viewport left by `count` columns.

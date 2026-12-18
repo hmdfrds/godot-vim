@@ -256,7 +256,7 @@ impl VimHost for MockHost {
                 state: &mut self.state,
                 editor_id: Self::editor_id(),
                 line_index_hint,
-                scrolloff: self.scrolloff,
+                scrolloff: self.sync.effect_scrolloff(self.scrolloff),
                 highlight_yank_duration_ms: 0,
                 clipboard: &mut self.clipboard,
                 cursor_count,
