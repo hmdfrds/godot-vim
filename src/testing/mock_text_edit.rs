@@ -366,6 +366,17 @@ impl MockTextEdit {
         ((first + walked - 1).clamp(0, self.last_line()), last_wrap)
     }
 
+    /// `GodotHost`'s last line whose every row is on screen.
+    pub(crate) fn last_whole_line(&self) -> i32 {
+        let (first, _) = self.top();
+        let (last, wrap) = self.last_full_visible();
+        if last > first && wrap < self.line_wrap_count(last) {
+            last - self.get_next_visible_line_offset_from(last - 1, -1)
+        } else {
+            last
+        }
+    }
+
     /// As Godot 4.6+, which leaves the row above a sliver at the top (the
     /// 0.999 of `_get_visible_lines_offset`); 4.5 rounds it away.
     fn set_line_as_last_visible(&mut self, line: i32, wrap: i32) {
@@ -806,7 +817,7 @@ impl TextEditorPort for MockTextEdit {
 
     /// `set_caret_line` with `can_be_hidden = false`: a line inside a closed
     /// fold gives the first visible line below it, else the one above.
-    fn set_caret_line_unfold(&mut self, line: i32, viewport: crate::bridge::port::ViewportAdjust) {
+    fn set_caret_line_unfold(&mut self, line: i32) {
         let mut line = self.clamp_line(line);
         if self.is_line_hidden(line) {
             let down = self.get_next_visible_line_offset_from(line, 1) - 1;
@@ -818,9 +829,11 @@ impl TextEditorPort for MockTextEdit {
             }
         }
         self.set_caret_line(line);
-        if viewport == crate::bridge::port::ViewportAdjust::Adjust {
-            self.adjust_viewport_to_caret();
-        }
+        self.adjust_viewport_to_caret();
+    }
+
+    fn set_caret_line_may_hide(&mut self, line: i32) {
+        self.set_caret_line(line);
     }
 
     fn adjust_viewport_to_caret(&mut self) {
@@ -1114,6 +1127,59 @@ impl FoldCapable for MockTextEdit {
 
     fn unfold_all_lines(&mut self) {
         self.refold(|m| m.folded.clear());
+    }
+}
+
+/// `OwnedGodotFoldProvider` over the mock's folds and wrap: the same rules
+/// over the mock's copy of Godot's walk.
+impl vim_core::document::FoldProvider for MockTextEdit {
+    fn next_visible_line(
+        &self,
+        line: vim_core::primitives::LineNumber,
+        direction: vim_core::primitives::Direction,
+    ) -> vim_core::primitives::LineNumber {
+        use crate::bridge::fold_rules;
+        let line_i32 = crate::bridge::codec::usize_to_i32(usize::from(line));
+        let offset = |l, a| self.get_next_visible_line_offset_from(l, a);
+        let result = match direction {
+            vim_core::primitives::Direction::Backward => {
+                fold_rules::next_visible_up(line_i32, self.last_line(), offset)
+            }
+            _ => fold_rules::next_visible_down(line_i32, self.last_line(), offset),
+        };
+        vim_core::primitives::LineNumber::from(crate::bridge::codec::i32_to_usize(result))
+    }
+
+    fn is_folded(&self, line: vim_core::primitives::LineNumber) -> bool {
+        let line_i32 = crate::bridge::codec::usize_to_i32(usize::from(line));
+        crate::bridge::fold_rules::is_hidden(line_i32, self.last_line(), |l, a| {
+            self.get_next_visible_line_offset_from(l, a)
+        })
+    }
+
+    fn enclosing_fold(
+        &self,
+        line: vim_core::primitives::LineNumber,
+    ) -> Option<(
+        vim_core::primitives::LineNumber,
+        vim_core::primitives::LineNumber,
+    )> {
+        let line_i32 = crate::bridge::codec::usize_to_i32(usize::from(line));
+        let (start, end) =
+            crate::bridge::fold_rules::enclosing(line_i32, self.last_line(), |l, a| {
+                self.get_next_visible_line_offset_from(l, a)
+            })?;
+        let at =
+            |l: i32| vim_core::primitives::LineNumber::from(crate::bridge::codec::i32_to_usize(l));
+        Some((at(start), at(end)))
+    }
+
+    fn screen_rows(&self, line: vim_core::primitives::LineNumber) -> usize {
+        let line_i32 = crate::bridge::codec::usize_to_i32(usize::from(line));
+        if line_i32 > self.last_line() {
+            return 1;
+        }
+        1 + crate::bridge::codec::i32_to_usize(self.line_wrap_count(line_i32))
     }
 }
 

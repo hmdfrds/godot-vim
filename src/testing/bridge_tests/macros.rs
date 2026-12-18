@@ -395,5 +395,5 @@ pub(super) fn apply_set_selection(
     let text = mock.get_text();
     let li = crate::bridge::codec::LineIndex::new(&text);
     let doc = crate::bridge::codec::DocumentView::new(&text, &li);
-    crate::effects::cursor::handle_set_selection(mock, &doc, anchor, head, shape);
+    crate::effects::cursor::handle_set_selection(mock, &doc, anchor, head, shape, 0);
 }

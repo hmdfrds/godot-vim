@@ -12,6 +12,7 @@ use vim_core::VimString;
 
 use super::code_edit_ext::CodeEditExt;
 use super::codec;
+use super::fold_rules;
 use super::godot_rules::{self, IndentRules, NewLine, NewLineIndent};
 
 /// Owned fold provider for use as a field in [`GodotHost`].
@@ -33,35 +34,50 @@ impl OwnedGodotFoldProvider {
     }
 }
 
+impl OwnedGodotFoldProvider {
+    fn last_line(&self) -> i32 {
+        self.editor.get_line_count() - 1
+    }
+
+    fn offset_from(&self, line: i32, amount: i32) -> i32 {
+        self.editor.get_next_visible_line_offset_from(line, amount)
+    }
+}
+
 impl FoldProvider for OwnedGodotFoldProvider {
     fn next_visible_line(&self, line: LineNumber, direction: Direction) -> LineNumber {
-        if !self.is_folded(line) {
-            return line;
-        }
         let line_i32 = codec::usize_to_i32(usize::from(line));
+        let offset = |l, a| self.offset_from(l, a);
         let result = match direction {
-            Direction::Forward => self.editor.move_down_visible(line_i32),
-            Direction::Backward => self.editor.move_up_visible(line_i32),
-            _ => {
-                log::warn!(
-                    "Unknown Direction variant {:?} in next_visible_line — treating as Forward",
-                    direction
-                );
-                self.editor.move_down_visible(line_i32)
-            }
+            Direction::Backward => fold_rules::next_visible_up(line_i32, self.last_line(), offset),
+            _ => fold_rules::next_visible_down(line_i32, self.last_line(), offset),
         };
         LineNumber::from(codec::i32_to_usize(result))
     }
 
     fn is_folded(&self, line: LineNumber) -> bool {
         let line_i32 = codec::usize_to_i32(usize::from(line));
-        let line_count = self.editor.get_line_count();
-        if line_i32 >= line_count {
-            log::trace!("is_folded: line {} >= count {}", line_i32, line_count);
-            return false;
+        fold_rules::is_hidden(line_i32, self.last_line(), |l, a| self.offset_from(l, a))
+    }
+
+    /// The default derives the end from the next visible line, which a
+    /// fold ending on the last line does not have.
+    fn enclosing_fold(&self, line: LineNumber) -> Option<(LineNumber, LineNumber)> {
+        let line_i32 = codec::usize_to_i32(usize::from(line));
+        let (start, end) =
+            fold_rules::enclosing(line_i32, self.last_line(), |l, a| self.offset_from(l, a))?;
+        Some((
+            LineNumber::from(codec::i32_to_usize(start)),
+            LineNumber::from(codec::i32_to_usize(end)),
+        ))
+    }
+
+    fn screen_rows(&self, line: LineNumber) -> usize {
+        let line_i32 = codec::usize_to_i32(usize::from(line));
+        if line_i32 >= self.editor.get_line_count() {
+            return 1;
         }
-        let offset = self.editor.get_next_visible_line_offset_from(line_i32, 1);
-        offset > 1
+        1 + codec::i32_to_usize(self.editor.get_line_wrap_count(line_i32))
     }
 }
 

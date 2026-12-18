@@ -153,4 +153,19 @@ pub(crate) struct HostSync {
     pub(crate) gesture: PointerGesture,
     /// Godot's version when the open entry's pull ended.
     pub(crate) pass_version: u32,
+    /// The pointer or Godot moved Visual's selection, not a key: the view
+    /// follows without `'scrolloff'`, as Vim's does while the mouse drags
+    /// (`move.c` `cursor_correct`, `mouse_dragging`).
+    pub(crate) pointer_view: bool,
+}
+
+impl HostSync {
+    /// The `'scrolloff'` effects keep now: none while `pointer_view`.
+    pub(crate) fn effect_scrolloff(&self, scrolloff: i32) -> i32 {
+        if self.pointer_view {
+            0
+        } else {
+            scrolloff
+        }
+    }
 }

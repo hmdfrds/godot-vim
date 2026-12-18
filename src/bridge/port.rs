@@ -13,12 +13,6 @@
 
 use crate::types::CharLineCol;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum ViewportAdjust {
-    Adjust,
-    NoAdjust,
-}
-
 /// Core text editor abstraction used by the effect dispatch layer.
 ///
 /// Mirrors Godot's CodeEdit API with Rust-native types (`String`/`&str`
@@ -48,7 +42,25 @@ pub(crate) trait TextEditorPort {
 
     /// Set caret line with `can_be_hidden=false`: a line inside a closed fold
     /// gives the first visible line below it (Godot does not unfold).
-    fn set_caret_line_unfold(&mut self, line: i32, viewport: ViewportAdjust);
+    fn set_caret_line_unfold(&mut self, line: i32);
+    /// Set caret line with `can_be_hidden=true`: the caret stays on a line
+    /// inside a closed fold, where vim-core keeps a target until the key
+    /// ends and then opens the fold (`Effect::UnfoldLine`).
+    fn set_caret_line_may_hide(&mut self, line: i32);
+    /// Run `effects::cursor::follow_caret` again once the editor has laid
+    /// out its lines. Godot grows the scrollbar's range only when it draws
+    /// (`text_edit.cpp` `_update_scrollbars` from `NOTIFICATION_DRAW`), so
+    /// after an unfold near the end the scroll is clamped until then; its
+    /// own `CodeTextEditor::goto_line` defers the same way. The mock lays
+    /// out at once and needs nothing.
+    fn follow_caret_after_layout(&mut self, _scrolloff: i32) {}
+    /// A line of the text inside a closed fold, which Godot draws no row
+    /// for.
+    fn is_line_hidden(&self, line: i32) -> bool {
+        super::fold_rules::is_hidden(line, i32::MAX, |l, a| {
+            self.get_next_visible_line_offset_from(l, a)
+        })
+    }
     fn adjust_viewport_to_caret(&mut self);
 
     /// `from` = selection origin (anchor), `to` = caret position (head).

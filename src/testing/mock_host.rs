@@ -211,7 +211,9 @@ impl Document for MockHost {
 
 impl VimHost for MockHost {
     fn capabilities(&self) -> HostCapabilitySet {
-        HostCapabilitySet::FULL.without(HostCapability::NativeInsert)
+        HostCapabilitySet::FULL
+            .without(HostCapability::NativeInsert)
+            .with(HostCapability::KeepHiddenTarget)
     }
 
     fn cursor_offset(&self) -> usize {
@@ -224,6 +226,7 @@ impl VimHost for MockHost {
             codec::i32_to_usize(self.editor.get_visible_line_count()),
             80,
         )
+        .with_last_line(codec::i32_to_usize(self.editor.last_whole_line()))
     }
 
     fn selection(&self) -> Option<SelectionRange> {
@@ -234,7 +237,7 @@ impl VimHost for MockHost {
     }
 
     fn providers(&self) -> Providers<'_> {
-        Providers::default()
+        Providers::default().with_fold(&self.editor)
     }
 
     fn apply_effects(&mut self, effects: &[Effect]) {
@@ -255,7 +258,7 @@ impl VimHost for MockHost {
                 state: &mut self.state,
                 editor_id: Self::editor_id(),
                 line_index_hint,
-                scrolloff: self.scrolloff,
+                scrolloff: self.sync.effect_scrolloff(self.scrolloff),
                 highlight_yank_duration_ms: 0,
                 clipboard: &mut self.clipboard,
                 cursor_count,
@@ -1016,6 +1019,16 @@ impl Harness {
     pub(crate) fn caret(&self) -> (i32, i32) {
         let editor = &self.session.host().editor;
         (editor.get_caret_line(), editor.get_caret_column())
+    }
+
+    /// The cursor vim-core reads for the next key (`VimHost::cursor_offset`),
+    /// as (line, column).
+    pub(crate) fn engine_cursor(&self) -> (i32, i32) {
+        let host = self.session.host();
+        let pos = host
+            .line_index
+            .byte_to_line_col(&host.text_cache, VimHost::cursor_offset(host));
+        (pos.line, pos.col)
     }
 
     pub(crate) fn mode(&self) -> Mode {

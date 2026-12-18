@@ -5,14 +5,17 @@ use vim_core::primitives::SelectionShape;
 
 use super::viewport;
 use crate::bridge::codec::{i32_to_usize, usize_to_i32, DocumentView};
-use crate::bridge::port::{TextEditorPort, ViewportAdjust};
+use crate::bridge::port::TextEditorPort;
 use crate::types::CharLineCol;
 
 /// Move the caret to the given byte `offset` and scroll the viewport to follow,
 /// keeping Vim's `scrolloff` margin.
 ///
-/// A target inside a closed fold puts the caret on the first visible line
-/// after it (`set_caret_line_unfold`).
+/// A target inside a closed fold keeps the caret there, so the next key of a
+/// mapping starts from it; vim-core opens the fold when the key ends
+/// (`follow_unfolded_caret`), and the view follows then. A move from a fold's
+/// header to the last line, when that fold hides it, stays on the header
+/// (`stays_on_fold_header`).
 pub(crate) fn handle_set_cursor(
     editor: &mut impl TextEditorPort,
     doc: &DocumentView,
@@ -26,10 +29,52 @@ pub(crate) fn handle_set_cursor(
         pos.line,
         pos.col
     );
-    editor.set_caret_line_unfold(pos.line, ViewportAdjust::Adjust);
+    let last = usize_to_i32(doc.line_index.line_count()) - 1;
+    let line = if stays_on_fold_header(editor, pos.line, last) {
+        editor.get_caret_line()
+    } else {
+        pos.line
+    };
+    editor.set_caret_line_may_hide(line);
     editor.set_caret_column(pos.col);
+    if editor.is_line_hidden(editor.get_caret_line()) {
+        return;
+    }
 
     // adjust_viewport_to_caret only guarantees visibility, not scrolloff margin.
+    editor.adjust_viewport_to_caret();
+    enforce_scrolloff(editor, scrolloff);
+}
+
+/// The caret is on the header of a closed fold that runs to the last line,
+/// and `line` is that last line: `j`, `+` or `G` from the header. Vim moves
+/// there and shows the cursor on the closed fold (`edit.c`
+/// `cursor_down_inner`, `fold.c` `foldAdjustCursor`); the caret stays on the
+/// header, so the fold stays closed.
+fn stays_on_fold_header(editor: &impl TextEditorPort, line: i32, last: i32) -> bool {
+    let from = editor.get_caret_line();
+    line == last
+        && line > from
+        && editor.is_line_hidden(line)
+        && line - editor.get_next_visible_line_offset_from(line, -1) + 1 == from
+}
+
+/// After `UnfoldLine`: a caret the fold hid is on screen now, so the view
+/// follows it as `handle_set_cursor` would have, now and once more after
+/// Godot's next layout (`TextEditorPort::follow_caret_after_layout`).
+pub(crate) fn follow_unfolded_caret(
+    editor: &mut impl TextEditorPort,
+    caret_was_hidden: bool,
+    scrolloff: i32,
+) {
+    if caret_was_hidden && !editor.is_line_hidden(editor.get_caret_line()) {
+        follow_caret(editor, scrolloff);
+        editor.follow_caret_after_layout(scrolloff);
+    }
+}
+
+/// Scroll so the caret is on screen with `scrolloff` rows around it.
+pub(crate) fn follow_caret(editor: &mut impl TextEditorPort, scrolloff: i32) {
     editor.adjust_viewport_to_caret();
     enforce_scrolloff(editor, scrolloff);
 }
@@ -85,14 +130,16 @@ pub(crate) fn enforce_scrolloff(editor: &mut impl TextEditorPort, scrolloff: i32
 /// max_col+1). The full block highlight is rendered by `BlockVisualOverlay`,
 /// driven by `UiCoordinator::update` via `UiSnapshot::block_visual`.
 ///
-/// After setting the selection, moves the caret off a folded head line and
-/// scrolls the viewport to follow.
+/// After setting the selection, puts the caret on the head line (inside a
+/// closed fold too, as `handle_set_cursor`) and scrolls the viewport to
+/// follow, keeping `scrolloff`.
 pub(crate) fn handle_set_selection(
     editor: &mut impl TextEditorPort,
     doc: &DocumentView,
     anchor: usize,
     head: usize,
     shape: SelectionShape,
+    scrolloff: i32,
 ) {
     let anchor_pos = doc.line_index.byte_to_line_col(doc.text, anchor);
     let head_pos = doc.line_index.byte_to_line_col(doc.text, head);
@@ -190,8 +237,10 @@ pub(crate) fn handle_set_selection(
         }
     }
 
-    // A head line inside a closed fold gives the line after the fold.
-    editor.set_caret_line_unfold(head_line, ViewportAdjust::NoAdjust);
+    editor.set_caret_line_may_hide(head_line);
+    if editor.is_line_hidden(head_line) {
+        return;
+    }
 
     // Viewport scrolling strategy depends on selection shape because Godot's
     // caret after select() may not match the Vim head position.
@@ -210,6 +259,7 @@ pub(crate) fn handle_set_selection(
             }
         }
     }
+    enforce_scrolloff(editor, scrolloff);
 }
 
 /// Deselect all text and remove secondary carets (return to normal caret-only state).

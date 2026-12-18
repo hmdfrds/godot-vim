@@ -233,7 +233,9 @@ impl Document for GodotHost {
 
 impl VimHost for GodotHost {
     fn capabilities(&self) -> HostCapabilitySet {
-        HostCapabilitySet::FULL.without(HostCapability::NativeInsert)
+        HostCapabilitySet::FULL
+            .without(HostCapability::NativeInsert)
+            .with(HostCapability::KeepHiddenTarget)
     }
 
     fn cursor_offset(&self) -> usize {
@@ -283,7 +285,7 @@ impl VimHost for GodotHost {
         };
 
         let editor_id = self.editor.instance_id();
-        let scrolloff = self.scrolloff;
+        let scrolloff = self.sync.effect_scrolloff(self.scrolloff);
         let highlight_yank_duration_ms = self.highlight_yank_duration_ms;
 
         let cursor_count = self.editor.get_caret_count().max(1) as usize;
@@ -682,7 +684,8 @@ impl GodotHost {
             codec::i32_to_usize(self.editor.get_first_visible_line()),
             rows,
             columns,
-        );
+        )
+        .with_last_line(codec::i32_to_usize(last_whole_line(&self.editor)));
     }
 
     /// Forget the measured rows and columns, for a change the cache key does
@@ -971,6 +974,20 @@ fn approximate_viewport_width(editor: &Gd<CodeEdit>, pixel_width: f32, font_size
         DEFAULT_VIEWPORT_WIDTH
     } else {
         columns
+    }
+}
+
+/// The last line whose every row is on screen, as Vim's `w_botline - 1`:
+/// Godot's last full line may show only its first wrap rows.
+fn last_whole_line(editor: &Gd<CodeEdit>) -> i32 {
+    let first = editor.get_first_visible_line();
+    let last = editor.get_last_full_visible_line();
+    if last > first
+        && editor.get_last_full_visible_line_wrap_index() < editor.get_line_wrap_count(last)
+    {
+        editor.move_up_visible(last)
+    } else {
+        last
     }
 }
 

@@ -618,7 +618,14 @@ pub(crate) fn dispatch(
                         head.get(),
                         shape
                     );
-                    cursor::handle_set_selection(editor, &doc, anchor.get(), head.get(), shape);
+                    cursor::handle_set_selection(
+                        editor,
+                        &doc,
+                        anchor.get(),
+                        head.get(),
+                        shape,
+                        scrolloff,
+                    );
                     let head_pos = doc.line_index.byte_to_line_col(doc.text, head.get());
                     let anchor_pos = doc.line_index.byte_to_line_col(doc.text, anchor.get());
                     state
@@ -795,7 +802,7 @@ pub(crate) fn dispatch_pass2_effect(
         | Effect::ScrollHalfScreenRight { .. }
         | Effect::ScrollCursorToLeftEdge
         | Effect::ScrollCursorToRightEdge => {
-            dispatch_scroll_effect(effect, editor, env.doc, env.top_line);
+            dispatch_scroll_effect(effect, editor, env.doc, env.top_line, env.scrolloff);
         }
         // ── Fold ────────────────────────────────────────────────────────
         Effect::FoldLine { .. }
@@ -811,7 +818,7 @@ pub(crate) fn dispatch_pass2_effect(
         | Effect::SetFoldEnable { .. }
         | Effect::EliminateAllFolds
         | Effect::ToggleFoldEnable => {
-            dispatch_fold_effect(effect, editor);
+            dispatch_fold_effect(effect, editor, env.scrolloff);
         }
 
         // ── Window ──────────────────────────────────────────────────────
@@ -1228,14 +1235,15 @@ fn dispatch_scroll_effect(
     editor: &mut impl TextEditorPort,
     doc: &DocumentView,
     top_line: i32,
+    scrolloff: i32,
 ) {
     match effect {
         Effect::ScrollTo { offset } => {
             scroll::handle_scroll_to(editor, doc, offset.get(), top_line);
         }
         Effect::CenterCursor => scroll::handle_center_cursor(editor),
-        Effect::CursorToTop => scroll::handle_cursor_to_top(editor),
-        Effect::CursorToBottom => scroll::handle_cursor_to_bottom(editor),
+        Effect::CursorToTop => scroll::handle_cursor_to_top(editor, scrolloff),
+        Effect::CursorToBottom => scroll::handle_cursor_to_bottom(editor, scrolloff),
         Effect::ScrollLeft { count } => scroll::handle_scroll_left(editor, count),
         Effect::ScrollRight { count } => scroll::handle_scroll_right(editor, count),
         Effect::ScrollHalfScreenLeft { count } => scroll::handle_scroll_half_left(editor, count),
@@ -1246,13 +1254,15 @@ fn dispatch_scroll_effect(
     }
 }
 
-fn dispatch_fold_effect(effect: Effect, editor: &mut impl FoldCapable) {
+fn dispatch_fold_effect(effect: Effect, editor: &mut impl FoldCapable, scrolloff: i32) {
     match effect {
         Effect::FoldLine { line } => {
             editor.fold_line(usize_to_i32(line.get()));
         }
         Effect::UnfoldLine { line } => {
+            let caret_was_hidden = editor.is_line_hidden(editor.get_caret_line());
             editor.unfold_line(usize_to_i32(line.get()));
+            cursor::follow_unfolded_caret(editor, caret_was_hidden, scrolloff);
         }
         Effect::ToggleFold { line } | Effect::ToggleFoldRecursive { line } => {
             // CodeEdit has no recursive fold toggle — best-effort non-recursive.

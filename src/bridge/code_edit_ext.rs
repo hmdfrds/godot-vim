@@ -31,10 +31,9 @@ use super::codec;
 /// - **Line motions** (`j`, `k`): skip folded lines (fold = one visible line).
 /// - **Jump motions** (`G`, `gg`, search, marks): unfold to reveal the target.
 ///
-/// `move_up_visible`/`move_down_visible` handle the first case. Godot does
-/// not unfold for the second: `set_caret_line_unfold` passes
-/// `can_be_hidden(false)`, which moves a caret inside a closed fold to the
-/// first visible line below it.
+/// `bridge::fold_rules` handles the first case. For the
+/// second the caret stays on the hidden target until the key ends, when
+/// vim-core opens the fold (`Effect::UnfoldLine`).
 pub(crate) trait CodeEditExt {
     /// Indent size in characters, clamped to at least 1.
     fn safe_indent_size(&self) -> usize;
@@ -44,11 +43,8 @@ pub(crate) trait CodeEditExt {
     fn safe_line_height(&self) -> i32;
     /// Number of visible lines in the viewport, clamped to at least 1.
     fn safe_visible_line_count(&self) -> usize;
-    /// Total document line count, clamped to at least 1.
-    fn safe_line_count(&self) -> usize;
 
     fn move_up_visible(&self, current_line: i32) -> i32;
-    fn move_down_visible(&self, current_line: i32) -> i32;
 
     /// Godot returns -1 for the selected index when no popup is visible.
     fn completion_popup_open(&self) -> bool;
@@ -73,10 +69,6 @@ impl CodeEditExt for Gd<CodeEdit> {
         codec::i32_to_usize(self.get_visible_line_count().max(1))
     }
 
-    fn safe_line_count(&self) -> usize {
-        codec::i32_to_usize(self.get_line_count().max(1))
-    }
-
     fn move_up_visible(&self, current_line: i32) -> i32 {
         if current_line <= 0 {
             return 0;
@@ -86,19 +78,6 @@ impl CodeEditExt for Gd<CodeEdit> {
         // gives the distance to the previous visible line above.
         let offset = self.get_next_visible_line_offset_from(current_line - 1, -1);
         (current_line - offset).max(0)
-    }
-
-    fn move_down_visible(&self, current_line: i32) -> i32 {
-        let last_line = self.safe_line_count().saturating_sub(1);
-        let last_line_i32 = codec::usize_to_i32(last_line);
-        if current_line >= last_line_i32 {
-            return last_line_i32;
-        }
-        // Probe from (current+1) forward to find the next visible line.
-        // Clamping `from` prevents out-of-range input to the Godot API.
-        let from = (current_line + 1).clamp(0, last_line_i32);
-        let offset = self.get_next_visible_line_offset_from(from, 1);
-        (current_line + offset).min(last_line_i32)
     }
 
     fn completion_popup_open(&self) -> bool {
