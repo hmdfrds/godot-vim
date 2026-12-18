@@ -604,16 +604,12 @@ fn an_abbreviation_that_changes_length_leaves_the_caret_after_it() {
 fn type_into(mock: &mut MockTextEdit, keys: &str) {
     use crate::bridge::codec::LineIndex;
     use crate::bridge::document::GodotDocument;
-    use vim_core::execution::{InputContext, VimEngine};
+    use vim_core::execution::{InputContext, MacroOutput, VimEngine};
     use vim_core::keymap::KeyEvent;
 
     let mut engine = VimEngine::new();
     let mut ctx = DispatchCtx::new();
-    for ch in keys.chars() {
-        let key = match ch {
-            '\x1b' => KeyEvent::escape(),
-            _ => KeyEvent::char(ch),
-        };
+    let mut run = |engine: &mut VimEngine, mock: &mut MockTextEdit, key| {
         let text = mock.get_text();
         let cursor = LineIndex::new(&text).line_col_to_byte(
             &text,
@@ -624,6 +620,17 @@ fn type_into(mock: &mut MockTextEdit, keys: &str) {
         let input = InputContext::new(&doc, cursor).validate_clamped();
         let effects = engine.process(key, input).take_effects();
         ctx.dispatch(mock, effects);
+    };
+    for ch in keys.chars() {
+        let key = match ch {
+            '\x1b' => KeyEvent::escape(),
+            _ => KeyEvent::char(ch),
+        };
+        run(&mut engine, mock, key);
+        // `.` replays its keys through the typeahead, as VimSession drains it.
+        while let Some(MacroOutput::Key(key)) = engine.drain_next_key() {
+            run(&mut engine, mock, key);
+        }
     }
 }
 

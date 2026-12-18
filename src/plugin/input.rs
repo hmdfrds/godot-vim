@@ -839,11 +839,7 @@ impl GodotVimCore {
                 // Dummy ProcessResult -- only may_have_moved_cursor() matters,
                 // which is true for EngineConsumed regardless of the payload.
                 crate::controller::PipelineOutcome::EngineConsumed(
-                    vim_core::execution::host_api::ProcessResult {
-                        consumed: true,
-                        host_requests: Vec::new(),
-                        deferred_actions: Vec::new(),
-                    },
+                    vim_core::execution::host_api::ProcessResult::new(true),
                 )
             } else {
                 crate::controller::PipelineOutcome::Passthrough
@@ -991,11 +987,7 @@ impl GodotVimCore {
 /// caret change it causes.
 fn engine_consumed() -> crate::controller::PipelineOutcome {
     crate::controller::PipelineOutcome::EngineConsumed(
-        vim_core::execution::host_api::ProcessResult {
-            consumed: true,
-            host_requests: Vec::new(),
-            deferred_actions: Vec::new(),
-        },
+        vim_core::execution::host_api::ProcessResult::new(true),
     )
 }
 
