@@ -70,6 +70,7 @@ struct MockHost {
     /// What `write_resource` put into the tab's Script, in order.
     resource_writes: Vec<String>,
     name_changes: usize,
+    pass_undo: crate::effects::pass_undo::PassUndo,
 }
 
 impl MockHost {
@@ -97,6 +98,7 @@ impl MockHost {
             inline_switches: 0,
             resource_writes: Vec::new(),
             name_changes: 0,
+            pass_undo: crate::effects::pass_undo::PassUndo::default(),
         }
     }
 
@@ -257,6 +259,7 @@ impl VimHost for MockHost {
                 highlight_yank_duration_ms: 0,
                 clipboard: &mut self.clipboard,
                 cursor_count,
+                pass_undo: self.sync.entry_open.then_some(&mut self.pass_undo),
             },
             &self.text_cache,
         );
@@ -457,6 +460,10 @@ impl SyncHost for MockHost {
 
     fn notify_name_changed(&mut self) {
         self.name_changes += 1;
+    }
+
+    fn end_pass_undo(&mut self) {
+        self.pass_undo.close(&mut self.editor);
     }
 }
 

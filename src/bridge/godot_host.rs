@@ -137,6 +137,8 @@ pub(crate) struct GodotHost {
 
     /// The entry guard and the drift counter (`controller::sync`).
     sync: crate::state::sync::HostSync,
+    /// The engine pass's one Godot undo step.
+    pass_undo: crate::effects::pass_undo::PassUndo,
 
     /// Visible rows and columns, kept while their inputs are unchanged:
     /// Godot's `get_visible_line_count` and the font queries cost more than
@@ -297,6 +299,8 @@ impl VimHost for GodotHost {
             cached_version,
             cursor_offset,
             pending_ui_actions,
+            sync,
+            pass_undo,
             ..
         } = self;
 
@@ -313,6 +317,7 @@ impl VimHost for GodotHost {
                 highlight_yank_duration_ms,
                 clipboard,
                 cursor_count,
+                pass_undo: sync.entry_open.then_some(pass_undo),
             },
             text_cache,
         );
@@ -608,6 +613,7 @@ impl GodotHost {
             switched: false,
             vimdebug_enabled: false,
             sync: crate::state::sync::HostSync::default(),
+            pass_undo: crate::effects::pass_undo::PassUndo::default(),
             view_metrics: ViewMetrics::default(),
         }
     }
@@ -768,6 +774,15 @@ impl GodotHost {
     }
 
     // ── Undo safety ─────────────────────────────────────────────────────
+
+    /// End of an engine entry: close the pass's Godot undo step.
+    pub(crate) fn close_pass_undo(&mut self) {
+        if self.pass_undo.is_open() && self.editor.is_instance_valid() {
+            let mut port = CodeEditPort(&mut self.editor, &mut self.pending_ui_actions);
+            self.pass_undo.close(&mut port);
+        }
+        self.pass_undo = crate::effects::pass_undo::PassUndo::default();
+    }
 
     /// End of one engine entry. `engine_pending` is vim-core's
     /// `has_pending_group()`: the host keeps its start text exactly while the

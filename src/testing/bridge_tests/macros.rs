@@ -343,6 +343,7 @@ impl DispatchCtx {
                 highlight_yank_duration_ms: 150,
                 clipboard: &mut self.clipboard,
                 cursor_count,
+                pass_undo: None,
             },
             &text,
         );

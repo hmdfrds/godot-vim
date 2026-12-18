@@ -1261,6 +1261,11 @@ impl MockTextEdit {
         self.empty_complex_pairs
     }
 
+    /// Complex operations open now.
+    pub(crate) fn complex_depth(&self) -> u32 {
+        self.complex_operation_count
+    }
+
     /// Calls to `close_godot_action`.
     pub(crate) fn godot_action_closes(&self) -> usize {
         self.godot_action_closes

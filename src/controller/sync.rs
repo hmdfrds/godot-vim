@@ -95,6 +95,8 @@ pub(crate) trait SyncHost: VimHost + Document {
     fn write_resource(&mut self, text: &str);
     /// `name_changed`, so the tab's `(*)` redraws.
     fn notify_name_changed(&mut self);
+    /// The entry ends: the pass's one Godot undo step closes.
+    fn end_pass_undo(&mut self);
 }
 
 /// Why an entry or a pull runs.
@@ -189,6 +191,7 @@ impl<H: SyncHost> Drop for Entry<'_, H> {
             saved_point_landing(self.session);
             end_compare(self.session);
         }
+        self.session.host_mut().end_pass_undo();
         self.session.host_mut().host_sync().entry_open = false;
     }
 }
@@ -943,5 +946,9 @@ impl SyncHost for GodotHost {
     fn notify_name_changed(&mut self) {
         use crate::host::editor_host::EditorHost;
         crate::host::editor_host::GodotEditorHost(self.editor_mut()).notify_name_changed();
+    }
+
+    fn end_pass_undo(&mut self) {
+        self.close_pass_undo();
     }
 }

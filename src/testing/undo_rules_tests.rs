@@ -118,18 +118,20 @@ fn u_after_an_empty_insert_undoes_the_change_before_it() {
 }
 
 /// A pass that opens or closes a Vim undo group, or moves through the tree,
-/// ends Godot's edit action after its commit; a motion does not.
+/// ends Godot's edit action after its commit; a motion does not. A pass
+/// that changes the text also closes it before its first change and after
+/// its last (`PassUndo`).
 #[test]
 fn boundary_closes_godot_action() {
     let mut h = Harness::new("abc\ndef");
     for (keys, closes) in [
         ("l", 0),
-        ("x", 1),
+        ("x", 3),
         ("i", 1),
-        ("z", 0),
+        ("z", 2),
         ("<Esc>", 1),
-        ("u", 1),
-        ("<C-r>", 1),
+        ("u", 3),
+        ("<C-r>", 3),
         ("j", 0),
     ] {
         let before = h.editor().godot_action_closes();
@@ -137,4 +139,35 @@ fn boundary_closes_godot_action() {
         assert_eq!(h.editor().godot_action_closes() - before, closes, "{keys}");
     }
     assert_eq!(h.text(), "azc\ndef");
+}
+
+/// A replay drains key by key, each key its own dispatch; Godot's undo
+/// takes the whole pass back in one step, as `u` does.
+#[test]
+fn ctrl_z_after_a_macro_undoes_the_whole_replay() {
+    let mut h = Harness::new("abc\nabc\nabc\nabc");
+    h.feed("qqxjxqj@q");
+    assert_eq!(h.text(), "bc\nbc\nbc\nbc");
+    h.godot_undo();
+    assert_eq!(h.text(), "bc\nbc\nabc\nabc");
+    assert_eq!(h.editor().empty_complex_pairs(), 0);
+}
+
+#[test]
+fn ctrl_z_after_dot_of_a_change_undoes_the_repeat() {
+    let mut h = Harness::new("one two\none two");
+    h.feed("cwfoo(<Esc>j0.");
+    assert_eq!(h.text(), "foo( two\nfoo( two");
+    h.godot_undo();
+    assert_eq!(h.text(), "foo( two\none two");
+    assert_eq!(h.editor().empty_complex_pairs(), 0);
+}
+
+/// A pass that changes nothing opens no Godot operation.
+#[test]
+fn a_pass_without_a_change_opens_no_operation() {
+    let mut h = Harness::new("abc\ndef");
+    h.feed("jkllqqjq@q");
+    assert_eq!(h.editor().empty_complex_pairs(), 0);
+    assert_eq!(h.editor().complex_depth(), 0);
 }

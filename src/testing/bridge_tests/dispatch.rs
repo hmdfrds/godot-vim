@@ -796,6 +796,7 @@ fn primary_caret_enforces_scrolloff() {
             highlight_yank_duration_ms: 0,
             clipboard: &mut crate::bridge::clipboard::MockClipboard::new(),
             cursor_count: 1,
+            pass_undo: None,
         },
         &text,
     );
@@ -820,6 +821,7 @@ fn primary_caret_enforces_scrolloff() {
             highlight_yank_duration_ms: 0,
             clipboard: &mut crate::bridge::clipboard::MockClipboard::new(),
             cursor_count: 1,
+            pass_undo: None,
         },
         &text,
     );

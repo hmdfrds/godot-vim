@@ -46,6 +46,8 @@ pub(crate) struct DispatchContext<'a> {
     /// Godot's caret count before the pass (1 = single cursor). Above 1,
     /// carets are left to the multi-cursor sync in `finish_engine_pass`.
     pub(crate) cursor_count: usize,
+    /// The engine pass's complex operation, inside an engine entry.
+    pub(crate) pass_undo: Option<&'a mut super::pass_undo::PassUndo>,
 }
 
 /// Read-only environment for pass-2 effect dispatch. Separates immutable
@@ -389,6 +391,7 @@ pub(crate) fn dispatch(
         highlight_yank_duration_ms,
         clipboard,
         cursor_count,
+        pass_undo,
     } = ctx;
     log::trace!("dispatch: {} effects", effects.len());
     let top_line = editor.get_first_visible_line();
@@ -557,6 +560,7 @@ pub(crate) fn dispatch(
                 None => LineIndex::new(text_ref),
             };
             let original_doc = DocumentView::new(text_ref, &original_line_index);
+            super::pass_undo::open_pass(pass_undo, editor);
             let guard = ComplexOpGuard::new(editor);
             undo::apply_changes(guard.editor, &original_doc, &changes);
         }

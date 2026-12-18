@@ -13,6 +13,7 @@ pub(crate) mod dispatch;
 pub(crate) mod messages;
 pub(crate) mod mode;
 pub(crate) mod navigation;
+pub(crate) mod pass_undo;
 mod registers;
 pub(crate) mod scroll;
 pub(crate) mod search;
