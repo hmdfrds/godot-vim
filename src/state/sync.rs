@@ -11,6 +11,22 @@ pub(crate) struct HostNote {
     pub(crate) version: u32,
     pub(crate) insert_like: bool,
     pub(crate) popup_open: bool,
+    /// Counts the keys noted on this editor, for the trace.
+    pub(crate) seq: u64,
+    /// The key and its class when Godot types it for Insert mode
+    /// (`KeyRoute::HostTypes`); `None` for a key passed to Godot untouched.
+    pub(crate) typed: Option<NotedKey>,
+    /// Godot's caret when the key went to it.
+    pub(crate) caret: (i32, i32),
+    /// Godot's selection the key types over, as (origin, caret).
+    pub(crate) selection: Option<((i32, i32), (i32, i32))>,
+}
+
+/// A key Godot types in Insert mode.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct NotedKey {
+    pub(crate) key: vim_core::keymap::KeyEvent,
+    pub(crate) class: crate::controller::route::HostKeyClass,
 }
 
 /// One buffer's side of the agreement with Godot.
@@ -157,6 +173,25 @@ pub(crate) struct HostSync {
     /// follows without `'scrolloff'`, as Vim's does while the mouse drags
     /// (`move.c` `cursor_correct`, `mouse_dragging`).
     pub(crate) pointer_view: bool,
+    /// Keys noted so far, for [`HostNote::seq`].
+    pub(crate) noted_keys: u64,
+    /// Godot's caret and selection as the last entry left them: a
+    /// `caret_changed` that finds them so is godot-vim's own move.
+    pub(crate) agreed_view: Option<AgreedView>,
+    /// Since the last edit a pull took: an IME composition ran, the editor
+    /// lost focus, the popup was open. An unnoted edit at the caret after
+    /// one of them is typing.
+    pub(crate) ime_seen: bool,
+    pub(crate) focus_lost: bool,
+    pub(crate) popup_seen: bool,
+    /// Where the engine last put the caret in the open entry, read back
+    /// when the entry ends.
+    pub(crate) cursor_written: Option<usize>,
+    /// Read-backs that found Godot's caret elsewhere, for tests and logs.
+    pub(crate) read_backs: u64,
+    /// A pull took an edit or a move Godot typed in Insert or Replace: the
+    /// view follows the caret once.
+    pub(crate) follow: bool,
 }
 
 impl HostSync {
@@ -168,4 +203,11 @@ impl HostSync {
             scrolloff
         }
     }
+}
+
+/// Godot's caret and selection (origin, caret), as read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct AgreedView {
+    pub(crate) caret: (i32, i32),
+    pub(crate) selection: Option<((i32, i32), (i32, i32))>,
 }

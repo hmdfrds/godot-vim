@@ -646,7 +646,7 @@ impl GodotVimCore {
                         );
                         let popup_open =
                             bridge::code_edit_ext::CodeEditExt::completion_popup_open(editor);
-                        controller.note_host_key(popup_open);
+                        controller.note_ime_key(popup_open);
                         return;
                     }
                 } else {
@@ -716,9 +716,19 @@ impl GodotVimCore {
         let index = &self.bindings;
         let registry = &self.actions;
         let langmap = self.langmap.as_ref();
+        // Read in every mode: the facts carry the query in Insert only, and
+        // Ctrl+Space in Normal or Visual goes to Godot, whose popup the
+        // watch would cancel without the mark.
+        let query =
+            host_completion_key(key_event, false) == crate::actions::surface::HostKey::Query;
         let plan = |pulled: crate::controller::route::Pulled| {
-            overlay_plan(index, registry, langmap, key_event, pulled)
+            let plan = overlay_plan(index, registry, langmap, key_event, pulled);
+            if query {
+                super::editor_watch::mark_user_query();
+            }
+            plan
         };
+        super::editor_watch::clear_user_query();
         let outcome = {
             let _guard = ProcessingKeyGuard::new(&mut self.processing_key);
             let Some(controller) = &mut self.controller else {
@@ -729,6 +739,14 @@ impl GodotVimCore {
             controller.set_key_stage(None);
             outcome
         };
+        if self
+            .controller
+            .as_ref()
+            .is_some_and(crate::controller::VimController::host_typed)
+        {
+            // Godot types the key and opens its own popup from its own timer.
+            self.disarm_completion_delay();
+        }
         if let Some(notice) = self
             .controller
             .as_mut()
@@ -744,11 +762,8 @@ impl GodotVimCore {
             controller.ui_snapshot(ed.instance_id())
         };
 
-        let applied = EngineOutcome::with_snapshot(snap, outcome).apply_ui_update(
-            &mut self.ui,
-            &mut ed,
-            &mut self.caret_reconciler,
-        );
+        let applied =
+            EngineOutcome::with_snapshot(snap, outcome).apply_ui_update(&mut self.ui, &mut ed);
 
         log::trace!(
             "gui_input: key={} outcome={}",
@@ -763,6 +778,7 @@ impl GodotVimCore {
 
         self.run_pending_ui_actions();
         self.recheck_completion_delay();
+        self.sync_completion_watch();
 
         // Start/restart the mapping timer if keys are buffered, stop if not.
         if let Some(controller) = &self.controller {
@@ -838,26 +854,17 @@ impl GodotVimCore {
         let editor_id = ed.instance_id();
         if let Some(controller) = &mut self.controller {
             let snap = controller.ui_snapshot(editor_id);
-            // Use EngineConsumed when operations happened so apply_ui_update
-            // sets a caret expectation; Passthrough otherwise so it does not.
             let pipeline = if had_operations {
-                // Dummy ProcessResult -- only may_have_moved_cursor() matters,
-                // which is true for EngineConsumed regardless of the payload.
-                crate::controller::PipelineOutcome::EngineConsumed(
-                    vim_core::execution::host_api::ProcessResult::new(true),
-                )
+                engine_consumed()
             } else {
                 crate::controller::PipelineOutcome::Passthrough
             };
-            EngineOutcome::with_snapshot(snap, pipeline).apply_ui_update(
-                &mut self.ui,
-                &mut ed,
-                &mut self.caret_reconciler,
-            );
+            EngineOutcome::with_snapshot(snap, pipeline).apply_ui_update(&mut self.ui, &mut ed);
         }
 
         self.run_pending_ui_actions();
         self.recheck_completion_delay();
+        self.sync_completion_watch();
 
         // Timeout resolution may produce new pending keys (e.g. partial
         // match of a longer mapping) -- restart the timer so they resolve.
@@ -870,6 +877,15 @@ impl GodotVimCore {
                 }
             }
         }
+    }
+
+    /// Tell the completion watch whether a popup Godot opens now is wanted.
+    pub(super) fn sync_completion_watch(&self) {
+        let unwanted = self
+            .controller
+            .as_ref()
+            .is_some_and(crate::controller::VimController::popup_unwanted);
+        super::editor_watch::set_cancel(unwanted);
     }
 
     /// Run the UI actions the last engine pass deferred, then draw what they
@@ -906,10 +922,9 @@ impl GodotVimCore {
             return;
         }
         let snap = controller.ui_snapshot(editor.instance_id());
-        // Passthrough: no caret expectation, so a caret the work moved is
-        // still read back as an external move.
         EngineOutcome::with_snapshot(snap, crate::controller::PipelineOutcome::Passthrough)
-            .apply_ui_update(&mut self.ui, &mut editor, &mut self.caret_reconciler);
+            .apply_ui_update(&mut self.ui, &mut editor);
+        self.sync_completion_watch();
     }
 
     /// A left-button event, before TextEdit handles it (`gui_input` is
@@ -928,11 +943,8 @@ impl GodotVimCore {
         };
         if controller.pointer_event(pointer, mode) {
             let snap = controller.ui_snapshot(ed.instance_id());
-            EngineOutcome::with_snapshot(snap, engine_consumed()).apply_ui_update(
-                &mut self.ui,
-                &mut ed,
-                &mut self.caret_reconciler,
-            );
+            EngineOutcome::with_snapshot(snap, engine_consumed())
+                .apply_ui_update(&mut self.ui, &mut ed);
         }
         if pointer == PointerEvent::Release {
             self.base_mut().call_deferred("on_pointer_released", &[]);
@@ -947,23 +959,35 @@ impl GodotVimCore {
     /// `caret_changed`, deferred: the view after a caret move godot-vim did
     /// not make (a click, a drag, Godot's own selection or caret change).
     pub(super) fn on_caret_changed_impl(&mut self) {
-        let (line, col) = {
-            let Some(editor) = &self.attached_editor else {
-                return;
-            };
-            if !editor.is_instance_valid() {
-                return;
-            }
-            (editor.get_caret_line(), editor.get_caret_column())
+        let Some(editor) = &self.attached_editor else {
+            return;
         };
-
-        match self.caret_reconciler.check_and_consume(line, col) {
-            super::caret_reconcile::CaretOrigin::VimDriven => return,
-            super::caret_reconcile::CaretOrigin::External => {}
+        if !editor.is_instance_valid() {
+            return;
         }
+        let Some(controller) = &mut self.controller else {
+            return;
+        };
+        if !controller.view_is_agreed() {
+            self.cancel_pending_tooltip();
+            self.view_step(Route::Caret);
+        }
+        self.insert_follow();
+    }
 
-        self.cancel_pending_tooltip();
-        self.view_step(Route::Caret);
+    /// Insert and Replace: the view follows the caret Godot typed to, as
+    /// the engine's own caret writes keep `'scrolloff'`.
+    fn insert_follow(&mut self) {
+        let Some(mut ed) = self.attached_editor.clone() else {
+            return;
+        };
+        let Some(controller) = &mut self.controller else {
+            return;
+        };
+        if let Some(scrolloff) = controller.insert_follow_scrolloff() {
+            let mut port = crate::bridge::port_impl::CodeEditPort(&mut ed, &mut Vec::new());
+            crate::effects::cursor::enforce_scrolloff(&mut port, scrolloff);
+        }
     }
 
     fn view_step(&mut self, route: Route) {
@@ -976,15 +1000,17 @@ impl GodotVimCore {
         let Some(controller) = &mut self.controller else {
             return;
         };
-        if !controller.caret_step(route) {
+        let changed = controller.caret_step(route);
+        self.sync_completion_watch();
+        if !changed {
             return;
         }
+        let Some(controller) = &mut self.controller else {
+            return;
+        };
         let snap = controller.ui_snapshot(ed.instance_id());
-        EngineOutcome::with_snapshot(snap, engine_consumed()).apply_ui_update(
-            &mut self.ui,
-            &mut ed,
-            &mut self.caret_reconciler,
-        );
+        EngineOutcome::with_snapshot(snap, engine_consumed())
+            .apply_ui_update(&mut self.ui, &mut ed);
     }
 }
 

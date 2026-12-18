@@ -28,6 +28,9 @@ mod editor_keys_tests;
 mod sync_tests;
 
 #[cfg(test)]
+mod godot_typing_tests;
+
+#[cfg(test)]
 mod view_tests;
 
 #[cfg(test)]
@@ -38,6 +41,9 @@ mod undo_trace_tests;
 
 #[cfg(test)]
 mod corpus_tests;
+
+#[cfg(test)]
+pub(crate) mod source_scan;
 
 #[cfg(test)]
 pub(crate) use mock_text_edit::MockTextEdit;

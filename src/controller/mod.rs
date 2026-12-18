@@ -384,6 +384,8 @@ pub(crate) struct ControllerContext {
     pub(crate) vim_keys_priority: bool,
     /// The notice the last routed key earned, for the plugin to take.
     pub(crate) key_notice: Option<(KeyEvent, vim_core::primitives::Mode, route::KeyNotice)>,
+    /// The last routed key went to Godot to type, with its class.
+    pub(crate) host_typed: Option<route::HostKeyClass>,
 }
 
 /// Per-editor orchestrator that bridges Godot's event-driven input to
@@ -439,6 +441,7 @@ impl VimController {
                 editor_keys: EditorKeyMappings::default(),
                 vim_keys_priority: crate::settings::defaults::VIM_KEYS_PRIORITY,
                 key_notice: None,
+                host_typed: None,
             },
         }
     }
@@ -581,6 +584,19 @@ impl VimController {
         matches!(self.phase, ControllerPhase::Attached { .. })
     }
 
+    /// A completion popup Godot opens now was not asked for: outside Insert
+    /// and Replace, or while the engine holds keys (a mapping prefix).
+    pub(crate) fn popup_unwanted(&self) -> bool {
+        let engine = self.engine();
+        let mode = engine.mode();
+        !(mode.is_insert() || mode.is_replace()) || engine.key_hold().is_some()
+    }
+
+    /// The last routed key went to Godot to type.
+    pub(crate) fn host_typed(&self) -> bool {
+        self.ctx.host_typed.is_some()
+    }
+
     /// The notice the last key earned (see [`route::key_notice`]).
     pub(crate) fn take_key_notice(
         &mut self,
@@ -605,6 +621,7 @@ impl VimController {
             &self.ctx.passthrough_keys,
             godot,
             self.ctx.vim_keys_priority,
+            None,
         );
         Some(route::moved_by_shortcut(&facts))
     }
@@ -1756,16 +1773,48 @@ impl VimController {
         process::finish_undo_entry(session);
     }
 
-    /// A key went to Godot untouched (passthrough, IME commit); the edit it
-    /// makes is pulled as Godot typing, or as a completion if the popup was
-    /// open.
-    pub(crate) fn note_host_key(&mut self, popup_open: bool) {
+    /// A key went to an IME composition; the edit it makes is pulled as
+    /// Godot typing, or as a completion if the popup was open.
+    pub(crate) fn note_ime_key(&mut self, popup_open: bool) {
         let ControllerPhase::Attached { ref mut session } = self.phase else {
             return;
         };
         let mode = session.engine().mode();
         let insert_like = mode.is_insert() || mode.is_replace();
-        sync::note_host_key(session, insert_like, popup_open);
+        sync::note_host_key(session, insert_like, popup_open, None);
+        sync::note_ime(session);
+    }
+
+    /// The attached editor lost focus.
+    pub(crate) fn note_focus_lost(&mut self) {
+        if let ControllerPhase::Attached { ref mut session } = self.phase {
+            sync::note_focus_lost(session);
+        }
+    }
+
+    /// The `'scrolloff'` to keep once, after a pull took Godot's typing in
+    /// Insert or Replace; `None` otherwise, and while a gesture is open.
+    pub(crate) fn insert_follow_scrolloff(&mut self) -> Option<i32> {
+        let ControllerPhase::Attached { ref mut session } = self.phase else {
+            return None;
+        };
+        let mode = session.engine().mode();
+        let scrolloff = crate::bridge::codec::usize_to_i32(session.engine().options().scrolloff());
+        let sync = session.host_mut().host_sync_mut();
+        let follow = std::mem::take(&mut sync.follow);
+        (follow && (mode.is_insert() || mode.is_replace()) && !sync.gesture.is_open())
+            .then_some(scrolloff)
+    }
+
+    /// Godot's caret and selection are where the last entry left them, so
+    /// a `caret_changed` now is godot-vim's own move.
+    pub(crate) fn view_is_agreed(&mut self) -> bool {
+        match self.phase {
+            ControllerPhase::Attached { ref mut session } => {
+                sync::view_is_agreed(session.host_mut())
+            }
+            _ => false,
+        }
     }
 }
 
@@ -1831,7 +1880,16 @@ impl VimController {
             use crate::bridge::code_edit_ext::CodeEditExt;
             let mode = entry.engine().mode();
             let insert_like = mode.is_insert() || mode.is_replace();
-            sync::note_host_key(&mut entry, insert_like, editor.completion_popup_open());
+            let typed = self
+                .ctx
+                .host_typed
+                .map(|class| crate::state::sync::NotedKey { key, class });
+            sync::note_host_key(
+                &mut entry,
+                insert_like,
+                editor.completion_popup_open(),
+                typed,
+            );
         }
         outcome
     }
@@ -1957,6 +2015,7 @@ mod tests {
             }
 
             let ControllerContext {
+                host_typed: _,                 // per key
                 transient: _,                  // transient: .reset()
                 passthrough_keys: _,           // config
                 security_policy: _,            // config

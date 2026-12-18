@@ -279,6 +279,11 @@ impl MockTextEdit {
         self
     }
 
+    /// [`Self::with_godot_types`] on a mock in place.
+    pub(crate) fn set_godot_types(&mut self, types: GodotTypes) {
+        self.godot_types = Some(types);
+    }
+
     fn types(&self) -> &GodotTypes {
         self.godot_types
             .as_ref()
@@ -672,8 +677,12 @@ impl TypingPort for MockTextEdit {
         self.godot_types.is_some() && self.carets.len() == 1
     }
 
-    fn text(&self) -> String {
-        self.get_text()
+    fn line_count(&self) -> i32 {
+        self.lines.len() as i32
+    }
+
+    fn line(&self, line: i32) -> String {
+        self.lines[line as usize].clone()
     }
 
     fn caret(&self) -> (i32, i32) {

@@ -129,16 +129,41 @@ fn a_note_older_than_the_agreed_text_classifies_nothing() {
 }
 
 #[test]
-fn kind_for_keeps_todays_kinds() {
-    for (class, kind) in [
-        (EditClass::Completion, ExternalEditKind::Completion),
-        (EditClass::GodotUndo, ExternalEditKind::HostNotified),
-        (EditClass::GodotRedo, ExternalEditKind::HostNotified),
-        (EditClass::GodotTyping, ExternalEditKind::HostNotified),
-        (EditClass::Reload, ExternalEditKind::HostNotified),
-        (EditClass::Other, ExternalEditKind::HostNotified),
+fn godot_typing_is_typed_and_so_is_godot_undo_inside_insert() {
+    for (class, outside, inside) in [
+        (
+            EditClass::Completion,
+            ExternalEditKind::Completion,
+            ExternalEditKind::Completion,
+        ),
+        (
+            EditClass::GodotUndo,
+            ExternalEditKind::HostNotified,
+            ExternalEditKind::Typed,
+        ),
+        (
+            EditClass::GodotRedo,
+            ExternalEditKind::HostNotified,
+            ExternalEditKind::Typed,
+        ),
+        (
+            EditClass::GodotTyping,
+            ExternalEditKind::Typed,
+            ExternalEditKind::Typed,
+        ),
+        (
+            EditClass::Reload,
+            ExternalEditKind::HostNotified,
+            ExternalEditKind::HostNotified,
+        ),
+        (
+            EditClass::Other,
+            ExternalEditKind::HostNotified,
+            ExternalEditKind::HostNotified,
+        ),
     ] {
-        assert_eq!(kind_for(class), kind, "{class:?}");
+        assert_eq!(kind_for(class, false), outside, "{class:?}");
+        assert_eq!(kind_for(class, true), inside, "{class:?} in Insert");
     }
 }
 

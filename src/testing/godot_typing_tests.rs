@@ -1,0 +1,138 @@
+//! Insert mode typed by Godot: a key the engine leaves is noted, Godot types
+//! it, and the next entry's pull records it as the engine's own typing.
+
+use super::mock_host::Harness;
+use crate::bridge::port::{FoldCapable, TextEditorPort};
+use crate::controller::sync::EditClass;
+use crate::testing::MockTextEdit;
+use vim_core::primitives::Mode;
+
+#[test]
+fn dot_repeats_what_godot_typed() {
+    let mut h = Harness::godot_typing("one\ntwo");
+    h.type_keys("ifoo<Esc>");
+    assert_eq!(h.text(), "fooone\ntwo");
+    assert_eq!(h.mode(), Mode::Normal);
+    h.type_keys("j0.");
+    assert_eq!(h.text(), "fooone\nfootwo");
+}
+
+/// Every key in one frame: no `caret_changed` between them, so each key's
+/// pull takes the key before it, and Esc's takes the last.
+#[test]
+fn keys_in_one_frame_are_each_taken_by_the_next_pull() {
+    let mut h = Harness::godot_typing("one\ntwo");
+    h.type_keys_fast("ifoo<Esc>");
+    assert_eq!(h.text(), "fooone\ntwo");
+    h.type_keys_fast("j0.");
+    assert_eq!(h.text(), "fooone\nfootwo");
+    h.type_keys_fast("uu");
+    assert_eq!(h.text(), "one\ntwo", "one undo step per insert");
+}
+
+#[test]
+fn a_macro_replays_what_godot_typed() {
+    let mut h = Harness::godot_typing("one\ntwo");
+    h.type_keys("qaibar<Esc>q");
+    h.type_keys("j0@a");
+    assert_eq!(h.text(), "barone\nbartwo");
+}
+
+/// An arrow Godot moved breaks the insert as Vim's does: `.` repeats only
+/// what was typed after it.
+#[test]
+fn an_arrow_starts_the_insert_again() {
+    let mut h = Harness::godot_typing("one\ntwo");
+    h.type_keys("ifoo<Left>x<Esc>");
+    assert_eq!(h.text(), "foxoone\ntwo");
+    h.type_keys("j0.");
+    assert_eq!(h.text(), "foxoone\nxtwo");
+}
+
+/// A Godot selection in Insert stays for the key that types over it.
+#[test]
+fn a_key_types_over_godots_selection_in_insert() {
+    let mut h = Harness::godot_typing("\n");
+    h.type_keys("ifoo<S-Left>");
+    assert_eq!(h.mode(), Mode::Insert);
+    assert_eq!(h.selection(), Some(((0, 3), (0, 2))));
+    h.type_keys("x");
+    assert_eq!(h.text(), "fox\n");
+    assert_eq!(h.mode(), Mode::Insert);
+}
+
+/// Godot's undo inside Insert stays in the open group: one `u` after Esc
+/// takes the whole insert back.
+#[test]
+fn godot_undo_inside_insert_breaks_no_undo() {
+    let mut h = Harness::godot_typing("one");
+    h.type_keys("Afoo");
+    h.godot_undo();
+    let undone = h.text();
+    assert_ne!(undone, "onefoo");
+    h.type_keys("x<Esc>");
+    h.type_keys("u");
+    assert_eq!(h.text(), "one");
+}
+
+/// The detach's pull takes the last key's note before the mode exits.
+#[test]
+fn the_detach_pull_takes_the_last_note() {
+    let mut h = Harness::godot_typing("one\ntwo");
+    h.type_keys_fast("ifoo");
+    h.escape_pipeline();
+    assert_eq!(h.mode(), Mode::Normal);
+    h.type_keys("j0.");
+    assert_eq!(h.text(), "fooone\nfootwo");
+}
+
+/// An edit nobody noted counts as typing only after an IME composition,
+/// a focus loss, or with the popup open, and only at the caret.
+#[test]
+fn an_unnoted_edit_at_the_caret_is_typing_only_after_a_flag() {
+    let insert_at_caret = |m: &mut MockTextEdit| {
+        let (line, col) = (m.get_caret_line(), m.get_caret_column());
+        m.insert_text("z", line, col);
+        m.set_caret_column(col + 1);
+    };
+    let mut h = Harness::godot_typing("one");
+    h.type_keys("A");
+    h.godot_edit(insert_at_caret);
+    assert_eq!(
+        h.pull_signal().edit.map(|e| e.class),
+        Some(EditClass::Other)
+    );
+
+    let mut h = Harness::godot_typing("one");
+    h.type_keys("A");
+    h.focus_lost();
+    h.godot_edit(insert_at_caret);
+    assert_eq!(
+        h.pull_signal().edit.map(|e| e.class),
+        Some(EditClass::GodotTyping)
+    );
+
+    let mut h = Harness::godot_typing("one\ntwo");
+    h.type_keys("A");
+    h.focus_lost();
+    h.godot_edit(|m| m.insert_text("z", 1, 0));
+    assert_eq!(
+        h.pull_signal().edit.map(|e| e.class),
+        Some(EditClass::Other),
+        "away from the caret"
+    );
+}
+
+/// A caret the engine writes into a closed fold is read back once, when
+/// the key ends after the fold opened, never while the key runs.
+#[test]
+fn a_caret_write_inside_a_fold_is_read_back_at_the_end_of_the_key() {
+    let mut h = Harness::godot_typing("a\nb\nc\nd\ne");
+    h.editor_mut().add_fold_region(0, 3);
+    h.editor_mut().fold_line(0);
+    let mid_key = h.caret_writes(&[(2, 0), (3, 0)], |editor| editor.unfold_line(0));
+    assert_eq!(mid_key, 0, "no read-back while the key runs");
+    assert!(h.read_backs() <= 1);
+    h.feed("x");
+    assert_eq!(h.engine().mode(), Mode::Normal);
+}

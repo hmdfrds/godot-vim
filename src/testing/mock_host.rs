@@ -212,7 +212,7 @@ impl Document for MockHost {
 impl VimHost for MockHost {
     fn capabilities(&self) -> HostCapabilitySet {
         HostCapabilitySet::FULL
-            .without(HostCapability::NativeInsert)
+            .with(HostCapability::HostTyping)
             .with(HostCapability::KeepHiddenTarget)
     }
 
@@ -277,6 +277,11 @@ impl VimHost for MockHost {
             self.editor.get_caret_line(),
             self.editor.get_caret_column(),
         );
+        if self.sync.entry_open {
+            if let Some(target) = sync::cursor_target(effects) {
+                self.sync.cursor_written = Some(target);
+            }
+        }
     }
 
     fn record_internal_undo_node(&mut self, node_id: NodeId, text_before: &str) {
@@ -390,6 +395,10 @@ impl SyncPort for MockTextEdit {
 
     fn indent(&self) -> crate::controller::indent::Indent {
         self.indent
+    }
+
+    fn popup_open(&self) -> bool {
+        self.popup_open
     }
 }
 
@@ -615,6 +624,91 @@ impl Harness {
         harness
     }
 
+    /// Godot types in Insert mode as the script editor does
+    /// (`GodotTypes::gdscript`, tabs).
+    pub(crate) fn godot_typing(text: &str) -> Self {
+        let mut harness = Self::new(text);
+        harness
+            .editor_mut()
+            .set_godot_types(crate::testing::mock_text_edit::GodotTypes::gdscript(
+                false, 4,
+            ));
+        harness
+    }
+
+    /// Keys routed as `process_cycle` routes them: a key the engine leaves
+    /// to Godot in Insert mode is noted and Godot types it, and the deferred
+    /// `caret_changed` that follows runs before the next key.
+    pub(crate) fn type_keys(&mut self, keys: &str) {
+        self.type_keys_with(keys, true);
+    }
+
+    /// [`Self::type_keys`] with every key in one frame: no `caret_changed`
+    /// runs between them, so each key's pull takes the key before it.
+    pub(crate) fn type_keys_fast(&mut self, keys: &str) {
+        self.type_keys_with(keys, false);
+    }
+
+    fn type_keys_with(&mut self, keys: &str, deferred: bool) {
+        for key in parse_keys_from_string(keys) {
+            let session = &mut self.session;
+            session.host_mut().state.globals_mut().clear_message();
+            let mut entry = begin_entry(session, Reason::Key);
+            let Some(class) = host_types(&entry, key) else {
+                run_key(&mut entry, key);
+                drop(entry);
+                self.finish_entry();
+                continue;
+            };
+            let mode = entry.engine().mode();
+            let typed = crate::state::sync::NotedKey { key, class };
+            sync::note_host_key(
+                &mut entry,
+                mode.is_insert() || mode.is_replace(),
+                false,
+                Some(typed),
+            );
+            drop(entry);
+            self.finish_entry();
+            godot_handles(self.editor_mut(), key);
+            if deferred && !sync::view_is_agreed(self.session.host_mut()) {
+                self.caret_step(Route::Caret);
+            }
+        }
+    }
+
+    /// The editor lost focus: `VimController::note_focus_lost`.
+    pub(crate) fn focus_lost(&mut self) {
+        sync::note_focus_lost(&mut self.session);
+    }
+
+    /// Read-backs that found Godot's caret elsewhere.
+    pub(crate) fn read_backs(&self) -> u64 {
+        self.session.host().sync.read_backs
+    }
+
+    /// One entry that writes the caret to each of `targets` (line, column),
+    /// then runs `end` with the entry still open, as a key's last effect.
+    pub(crate) fn caret_writes(
+        &mut self,
+        targets: &[(i32, i32)],
+        end: impl FnOnce(&mut MockTextEdit),
+    ) -> u64 {
+        let mut entry = begin_entry(&mut self.session, Reason::Key);
+        for &(line, col) in targets {
+            let text = entry.host().text().to_owned();
+            let offset = LineIndex::new(&text).line_col_to_byte(&text, line, col);
+            entry.host_mut().apply_effects(&[Effect::SetCursor {
+                offset: Offset::new(offset),
+            }]);
+        }
+        let mid_key = entry.host().sync.read_backs;
+        end(&mut entry.host_mut().editor);
+        drop(entry);
+        self.finish_entry();
+        mid_key
+    }
+
     /// Feed keys in Vim notation, one engine pass per key. Fails on an
     /// empty complex operation, which would chain Godot's undo.
     pub(crate) fn feed(&mut self, keys: &str) {
@@ -694,7 +788,7 @@ impl Harness {
 
     /// `VimController::note_host_key`.
     pub(crate) fn note_host_key(&mut self, insert_like: bool, popup_open: bool) {
-        sync::note_host_key(&mut self.session, insert_like, popup_open);
+        sync::note_host_key(&mut self.session, insert_like, popup_open, None);
     }
 
     /// The mapping timer fired: `VimController::resolve_mapping_timeout`,
@@ -1132,6 +1226,71 @@ impl Harness {
     pub(crate) fn modified(&self) -> bool {
         let editor = &self.session.host().editor;
         editor.get_version() != editor.get_saved_version()
+    }
+}
+
+/// The class of a key `process_cycle_impl` routes to Godot to type.
+fn host_types(
+    entry: &Entry<'_, MockHost>,
+    key: vim_core::keymap::KeyEvent,
+) -> Option<crate::controller::route::HostKeyClass> {
+    use crate::controller::route::{self, Decision, KeyRoute};
+    let host = entry.host();
+    let mut facts = route::RouteFacts::read(
+        entry.engine(),
+        key,
+        &std::collections::HashSet::new(),
+        route::GodotFacts::default(),
+        true,
+        Some((host.text(), host.cursor_offset())),
+    );
+    facts.extra_carets = host.editor.get_caret_count() > 1;
+    match route::route_key(&facts) {
+        Decision::Route(KeyRoute::HostTypes(class)) => Some(class),
+        _ => None,
+    }
+}
+
+/// What Godot does with a key it is given in Insert mode: the mock's model
+/// of its typing, and its caret moves (Shift extends a selection).
+fn godot_handles(editor: &mut MockTextEdit, key: vim_core::keymap::KeyEvent) {
+    use crate::bridge::godot_rules::NewLine;
+    use vim_core::keymap::{Key, Modifiers};
+    let shift = key.modifiers().contains(Modifiers::SHIFT);
+    match key.key() {
+        Key::Enter => editor.godot_new_line(NewLine::Split),
+        Key::Home => editor.godot_home(),
+        Key::Delete => editor.godot_delete(),
+        Key::Backspace => editor.godot_backspace(),
+        Key::Tab if shift => editor.godot_unindent_lines(),
+        Key::Tab => editor.godot_do_indent(),
+        Key::Left | Key::Right | Key::Up | Key::Down | Key::End => {
+            let from = (editor.get_caret_line(), editor.get_caret_column());
+            let origin = SyncPort::selection(editor).map_or(from, |s| s.origin);
+            let len = |line: i32| codec::usize_to_i32(editor.get_line(line).chars().count());
+            let last = editor.get_line_count() - 1;
+            let to = match key.key() {
+                Key::Left if from.1 > 0 => (from.0, from.1 - 1),
+                Key::Left if from.0 > 0 => (from.0 - 1, len(from.0 - 1)),
+                Key::Right if from.1 < len(from.0) => (from.0, from.1 + 1),
+                Key::Right if from.0 < last => (from.0 + 1, 0),
+                Key::Up if from.0 > 0 => (from.0 - 1, from.1.min(len(from.0 - 1))),
+                Key::Down if from.0 < last => (from.0 + 1, from.1.min(len(from.0 + 1))),
+                Key::End => (from.0, len(from.0)),
+                _ => from,
+            };
+            if shift {
+                SyncPort::select(editor, origin, to);
+            } else {
+                SyncPort::deselect(editor);
+                SyncPort::set_caret(editor, to);
+            }
+        }
+        _ => {
+            if let Some(c) = key.as_char() {
+                editor.godot_type_char(c);
+            }
+        }
     }
 }
 

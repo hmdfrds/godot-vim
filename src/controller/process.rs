@@ -48,6 +48,7 @@ pub(super) fn process_cycle_impl(
 ) -> PipelineOutcome {
     ctx.transient.operations_this_cycle = 0;
     ctx.key_notice = None;
+    ctx.host_typed = None;
 
     // Messages are one-shot: displayed after the producing keystroke,
     // cleared on the next. Mirrors vim-core's clear_transient().
@@ -58,14 +59,21 @@ pub(super) fn process_cycle_impl(
         return PipelineOutcome::VimdebugStep;
     }
 
+    let extra_carets = editor.get_caret_count() > 1;
     let route_facts = |session: &Entry<'_, GodotHost>, ctx: &ControllerContext| {
-        route::RouteFacts::read(
+        use vim_core::document::Document;
+        use vim_core::execution::VimHost;
+        let host = session.host();
+        let mut facts = route::RouteFacts::read(
             session.engine(),
             key,
             &ctx.passthrough_keys,
             godot,
             ctx.vim_keys_priority,
-        )
+            Some((host.text(), host.cursor_offset())),
+        );
+        facts.extra_carets = extra_carets;
+        facts
     };
     let mut facts = route_facts(session, ctx);
     facts.popup = plan.facts.popup();
@@ -97,6 +105,9 @@ pub(super) fn process_cycle_impl(
                 key,
                 session.engine().mode()
             );
+            if let route::KeyRoute::HostTypes(class) = route {
+                ctx.host_typed = Some(class);
+            }
             return PipelineOutcome::Passthrough;
         }
         route::KeyRoute::Swallow => {

@@ -234,7 +234,7 @@ impl Document for GodotHost {
 impl VimHost for GodotHost {
     fn capabilities(&self) -> HostCapabilitySet {
         HostCapabilitySet::FULL
-            .without(HostCapability::NativeInsert)
+            .with(HostCapability::HostTyping)
             .with(HostCapability::KeepHiddenTarget)
     }
 
@@ -343,6 +343,11 @@ impl VimHost for GodotHost {
             editor.get_caret_line(),
             editor.get_caret_column(),
         );
+        if sync.entry_open {
+            if let Some(target) = crate::controller::sync::cursor_target(effects) {
+                sync.cursor_written = Some(target);
+            }
+        }
     }
 
     /// Godot types the replayed key, inside the pass's undo step.
@@ -353,10 +358,15 @@ impl VimHost for GodotHost {
         );
         let ready = self.key_stage == Some(super::host_typing::KeyStage::GuiInput);
         let entry_open = self.sync.entry_open;
+        if self.cached_version != self.editor.get_version() {
+            self.invalidate_cache();
+        }
         let Self {
             editor,
             pending_ui_actions,
             pass_undo,
+            text_cache,
+            line_index,
             ..
         } = self;
         let outcome = super::host_typing::type_key(
@@ -368,10 +378,23 @@ impl VimHost for GodotHost {
                     pass_undo.open(&mut CodeEditPort(typing.0, pending_ui_actions));
                 }
             },
+            &|line| line_index.line_col_to_byte(text_cache, line, 0),
         );
-        if !matches!(outcome, HostTypeOutcome::Unsupported) {
-            self.invalidate_cache();
-            self.refresh_from_editor();
+        match &outcome {
+            HostTypeOutcome::Typed(edit) => {
+                // The cache takes the edit: no whole-text read per typed key.
+                let (start, end) = (edit.deleted().start().get(), edit.deleted().end().get());
+                let mut text = std::mem::take(&mut self.text_cache);
+                text.replace_range(start..end, edit.inserted().as_str());
+                let version = self.editor.get_version();
+                self.adopt_text_cache(text, version);
+                self.refresh_from_editor();
+            }
+            HostTypeOutcome::Rejected => {
+                self.invalidate_cache();
+                self.refresh_from_editor();
+            }
+            _ => {}
         }
         outcome
     }

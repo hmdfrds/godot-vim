@@ -4,8 +4,7 @@
 //! The compiler warns (or errors, via `#[deny(unused_must_use)]`) if the
 //! outcome is dropped without calling [`apply_ui_update`] or [`discard`].
 //!
-//! This consolidates the previously scattered `ui.update()` + caret
-//! reconciliation logic into a single exit point, preventing the class of
+//! This is the single exit point for `ui.update()`, preventing the class of
 //! bugs where a new code path forgets to refresh the UI.
 //!
 //! [`apply_ui_update`]: EngineOutcome::apply_ui_update
@@ -18,14 +17,12 @@ use crate::controller::PipelineOutcome;
 use crate::types::UiSnapshot;
 use crate::ui::UiCoordinator;
 
-use super::caret_reconcile::CaretReconciler;
-
 /// Wraps a [`PipelineOutcome`] and an optional [`UiSnapshot`], enforcing
 /// that the caller either applies the UI update or explicitly discards it.
 ///
 /// Constructed via [`with_snapshot`] (normal path) or [`no_update`]
 /// (passthrough / no-op paths). Consumed via [`apply_ui_update`] (pushes
-/// snapshot to UI + sets caret expectation) or [`discard`] (explicit no-op).
+/// the snapshot to the UI) or [`discard`] (explicit no-op).
 ///
 /// [`with_snapshot`]: EngineOutcome::with_snapshot
 /// [`no_update`]: EngineOutcome::no_update
@@ -64,30 +61,15 @@ impl EngineOutcome {
         }
     }
 
-    /// THE single UI update exit point. Pushes the snapshot (if present) to
-    /// the UI coordinator and automatically sets a caret expectation when
-    /// the pipeline indicates Vim may have moved the cursor.
-    ///
-    /// The caret reconciliation is intentionally unconditional when
-    /// `may_have_moved_cursor()` is true: even if the cursor didn't actually
-    /// move, the reconciler's position-based approach is self-healing -- the
-    /// next `caret_changed` signal will see the same position as the
-    /// expectation and classify it as `VimDriven`, which correctly suppresses
-    /// the no-op signal.
+    /// THE single UI update exit point: pushes the snapshot (if present) to
+    /// the UI coordinator.
     pub(super) fn apply_ui_update(
         self,
         ui: &mut UiCoordinator,
         editor: &mut Gd<CodeEdit>,
-        reconciler: &mut CaretReconciler,
     ) -> AppliedOutcome {
         if let Some(ref snap) = self.snapshot {
             ui.update(snap, editor);
-        }
-        // Automatic caret expectation when engine may have moved cursor.
-        if self.pipeline.may_have_moved_cursor() {
-            let line = editor.get_caret_line();
-            let col = editor.get_caret_column();
-            reconciler.expect_vim_move(line, col);
         }
         AppliedOutcome {
             pipeline: self.pipeline,

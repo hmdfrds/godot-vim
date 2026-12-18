@@ -10,7 +10,7 @@ use vim_core::keymap::{Key, KeyEvent, Modifiers};
 
 use super::mock_text_edit::GodotTypes;
 use crate::bridge::godot_rules::NewLine;
-use crate::bridge::host_typing::type_key;
+use crate::bridge::host_typing::{line_start, type_key};
 use crate::bridge::port::TextEditorPort;
 use crate::testing::MockTextEdit;
 use crate::types::CharLineCol;
@@ -298,7 +298,10 @@ fn godot_types_key(mock: &mut MockTextEdit, key: &str) {
         c if c.chars().count() == 1 => KeyEvent::char(c.chars().next().unwrap()),
         other => panic!("no corpus key {other}"),
     };
-    let outcome = type_key(mock, true, &HostTypeRequest::Key(event), |_| {});
+    let text = mock.get_text();
+    let outcome = type_key(mock, true, &HostTypeRequest::Key(event), |_| {}, &|line| {
+        line_start(&text, line)
+    });
     assert!(
         matches!(outcome, HostTypeOutcome::Typed(_)),
         "{key}: {outcome:?}"
