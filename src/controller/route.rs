@@ -192,6 +192,19 @@ pub(crate) fn is_shift_enter(key: KeyEvent) -> bool {
     key.key() == Key::Enter && key.modifiers() == Modifiers::SHIFT
 }
 
+/// A key Godot types with its popup open that leaves the popup on the old
+/// word: before 4.8 CodeEdit refilters only for printable keys, Left and
+/// Right (code_edit.cpp `gui_input`), so Enter or Tab typed past a popup
+/// that does not take them keeps it open for the next line. Shift+Tab
+/// dedents on the same line, and Godot keeps the popup there.
+pub(crate) fn host_key_outlives_popup(key: KeyEvent) -> bool {
+    match key.key() {
+        Key::Enter => (key.modifiers() & !Modifiers::SHIFT).is_empty(),
+        Key::Tab => key.modifiers().is_empty(),
+        _ => false,
+    }
+}
+
 /// The key the engine gets for a route to it: Shift+Enter in Insert with
 /// no popup is `<CR>`.
 pub(crate) fn engine_key(facts: &RouteFacts) -> KeyEvent {
@@ -388,6 +401,28 @@ mod tests {
 
     fn route(engine: &VimEngine, key: KeyEvent) -> Decision {
         route_key(&facts(engine, key))
+    }
+
+    #[test]
+    fn enter_and_tab_typed_by_godot_end_its_popup_shift_tab_keeps_it() {
+        assert!(host_key_outlives_popup(KeyEvent::enter()));
+        assert!(host_key_outlives_popup(KeyEvent::new(
+            Key::Tab,
+            Modifiers::NONE
+        )));
+        assert!(!host_key_outlives_popup(KeyEvent::new(
+            Key::Tab,
+            Modifiers::SHIFT
+        )));
+        assert!(!host_key_outlives_popup(KeyEvent::char('x')));
+        assert!(!host_key_outlives_popup(KeyEvent::new(
+            Key::Backspace,
+            Modifiers::NONE
+        )));
+        assert!(!host_key_outlives_popup(KeyEvent::new(
+            Key::Enter,
+            Modifiers::CTRL
+        )));
     }
 
     fn engine_with(config: &str) -> VimEngine {

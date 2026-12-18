@@ -107,6 +107,12 @@ pub(super) fn process_cycle_impl(
             );
             if let route::KeyRoute::HostTypes(class) = route {
                 ctx.host_typed = Some(class);
+                if route::host_key_outlives_popup(key) {
+                    use crate::bridge::code_edit_ext::CodeEditExt;
+                    if editor.completion_popup_open() {
+                        editor.cancel_code_completion();
+                    }
+                }
             }
             return PipelineOutcome::Passthrough;
         }
