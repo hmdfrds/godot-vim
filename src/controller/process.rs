@@ -31,6 +31,7 @@ use crate::bridge::port::TextEditorPort;
 
 use super::completion;
 use super::perf;
+use super::route;
 use super::sync::{Entry, SyncHost};
 use super::{ControllerContext, PipelineOutcome};
 use crate::bridge::codec::usize_to_i32;
@@ -42,9 +43,11 @@ pub(super) fn process_cycle_impl(
     key: KeyEvent,
     editor: &mut Gd<CodeEdit>,
     plan: crate::actions::resolve::OverlayPlan,
+    godot: route::GodotFacts,
     begin_entry_us: perf::Microseconds,
 ) -> PipelineOutcome {
     ctx.transient.operations_this_cycle = 0;
+    ctx.key_notice = None;
 
     // Messages are one-shot: displayed after the producing keystroke,
     // cleared on the next. Mirrors vim-core's clear_transient().
@@ -55,79 +58,58 @@ pub(super) fn process_cycle_impl(
         return PipelineOutcome::VimdebugStep;
     }
 
-    // A popup key while an Insert mapping prefix is pending: a key that
-    // continues the mapping is the mapping's; any other key first flushes
-    // the prefix, as its timeout would, so it acts on the popup the flushed
-    // text left (`inoremap jk <Esc>`, then `Obj` and Enter accepts for
-    // "Obj", never for "Ob" with the `j` appended after).
-    let mut popup_key = !plan.candidates.is_empty() || plan.facts.host_key != HostKey::None;
-    if popup_key && session.engine().has_pending_mapping() {
-        if completion::continues_pending_mapping(session.engine(), key) {
-            popup_key = false;
-        } else {
-            resolve_mapping_timeout_impl(session, ctx, editor);
-            let mode = session.engine().mode();
-            popup_key = mode.is_insert() || mode.is_replace();
-        }
-    }
+    let route_facts = |session: &Entry<'_, GodotHost>, ctx: &ControllerContext| {
+        route::RouteFacts::read(
+            session.engine(),
+            key,
+            &ctx.passthrough_keys,
+            godot,
+            ctx.vim_keys_priority,
+        )
+    };
+    let mut facts = route_facts(session, ctx);
+    facts.popup = plan.facts.popup();
+    facts.query = plan.facts.host_key == HostKey::Query;
+    facts.popup_key = !plan.candidates.is_empty()
+        || !matches!(plan.facts.host_key, HostKey::None | HostKey::Query);
+    let mut decision = route::route_key(&facts);
 
-    // The overlay fold, at the source line try_handle_completion occupied.
-    // The return point does not move, which preserves four obligations:
-    // finish_undo_entry runs on the same two branches;
-    // CompletionConsumed.may_have_moved_cursor() stays true (Fix 4C); the
-    // early return still precedes import_godot_carets_into_engine and
-    // finish_engine_pass, so the multi-cursor gap neither widens nor moves;
-    // and the block still precedes should_passthrough_key, so a user
-    // mapping of a popup key waits until the popup is closed.
-    if popup_key && !plan.candidates.is_empty() {
-        let disposition = completion::dispatch_overlay(session, editor, &plan);
-        // `None` falls through to `should_passthrough_key` below, exactly as
-        // `try_handle_completion`'s `None` did. The mapping itself lives in
-        // `pipeline_outcome` because this function is Gd-bound: inline, the
-        // only test possible was a copy of the match, which a mutation of
-        // this line would not have failed.
-        let outcome = super::pipeline_outcome::outcome_for(disposition);
-        if let Some(outcome) = outcome {
-            log::debug!(
-                "process_cycle: overlay claimed key={key} -> {}",
-                outcome.log_label()
-            );
-            // Note: invalidate_cache() for consumed completions is called
-            // inside confirm_and_reconcile_completion (Fix 4B).
-            // Vim's keys stop the delay Godot's keys leave running: a popup
-            // closed with Ctrl+E or accepted with Ctrl+Y stays closed.
-            ctx.transient
-                .pending_ui_actions
-                .push(crate::bridge::godot_host::PendingUiAction::DisarmCompletion);
-            finish_undo_entry(session);
+    if decision == route::Decision::Popup {
+        if let Some(outcome) = popup_stage(session, ctx, key, editor, &plan) {
             return outcome;
         }
+        // The stage may have flushed a pending prefix: decide on what it left.
+        facts = route_facts(session, ctx);
+        facts.popup = plan.facts.popup();
+        facts.popup_spent = true;
+        decision = route::route_key(&facts);
     }
-
-    // Godot's own popup keys, for a key no row claimed.
-    let host_key = if popup_key {
-        plan.facts.host_key
-    } else {
-        HostKey::None
+    ctx.key_notice = route::key_notice(&facts).map(|notice| (facts.key, facts.mode, notice));
+    let route = match decision {
+        route::Decision::Route(route) => route,
+        route::Decision::Popup => route::KeyRoute::Engine,
     };
-    let disposition = completion::dispatch_host_key(session, editor, host_key);
-    if let Some(outcome) = super::pipeline_outcome::outcome_for(disposition) {
-        log::debug!(
-            "process_cycle: godot completion key={key} -> {}",
-            outcome.log_label()
-        );
-        finish_undo_entry(session);
-        return outcome;
+    match route {
+        route::KeyRoute::Engine => {}
+        route::KeyRoute::Godot | route::KeyRoute::HostTypes(_) => {
+            log::debug!(
+                "process_cycle: {route:?} key={} mode={}",
+                key,
+                session.engine().mode()
+            );
+            return PipelineOutcome::Passthrough;
+        }
+        route::KeyRoute::Swallow => {
+            log::debug!("process_cycle: swallowed key={key}");
+            let mode = session.engine().mode();
+            if !(mode.is_insert() || mode.is_replace() || mode.is_command_line()) {
+                deactivate_ime(editor);
+            }
+            return PipelineOutcome::Swallowed;
+        }
     }
-
-    if should_passthrough_key(session.engine(), &ctx.passthrough_keys, key) {
-        log::debug!(
-            "process_cycle: passthrough key={} mode={}",
-            key,
-            session.engine().mode()
-        );
-        return PipelineOutcome::Passthrough;
-    }
+    let key = route::engine_key(&facts);
+    let kept = route::engine_keeps(&facts);
 
     // Capture pre-processing state for debug summary and IME lifecycle.
     let mode_before = session.engine().mode();
@@ -171,30 +153,13 @@ pub(super) fn process_cycle_impl(
     // ── CORE: session.process_key(key) ──────────────────────────────
     let result = session.process_key(key);
     let consumed = result.consumed;
+    cancel_popup_behind_a_hold(session, editor);
 
     ctx.transient.operations_this_cycle = ctx.transient.operations_this_cycle.saturating_add(1);
 
     finish_engine_pass(session, key.as_char());
 
-    // ── Post-processing: deferred actions ───────────────────────────
-    for action in &result.deferred_actions {
-        match action {
-            // vim-core answered `CloseWindow` itself; the Close joins the
-            // file-op queue behind any save of the same pass.
-            DeferredAction::WindowNav(WindowNavAction::Close) => {
-                session.host_mut().queue_close_window();
-            }
-            DeferredAction::WindowNav(nav) => {
-                if let Some(nav_action) = convert_window_nav_action(*nav) {
-                    let control: Gd<godot::classes::Control> = editor.clone().upcast();
-                    crate::navigation::handle_window_nav_action(&control, nav_action);
-                }
-            }
-            _ => {
-                log::warn!("process_cycle: unhandled deferred action {:?}", action);
-            }
-        }
-    }
+    run_deferred_actions(session, &result.deferred_actions, editor);
 
     // ── Post-processing: drain pending UI actions from host ─────────
     let pending_actions = session.host_mut().take_pending_ui_actions();
@@ -260,7 +225,7 @@ pub(super) fn process_cycle_impl(
         log::debug!(target: "key", "{}", summary);
     }
 
-    if consumed {
+    if consumed || kept {
         PipelineOutcome::EngineConsumed(result)
     } else {
         PipelineOutcome::EngineIgnored(result)
@@ -393,14 +358,46 @@ pub(super) fn resolve_mapping_timeout_impl(
     finish_undo_entry(session);
 }
 
+/// The window commands of a pass, after `finish_engine_pass` drew its
+/// carets and selection (a Visual `<C-w>` ends Visual first).
+fn run_deferred_actions(
+    session: &mut vim_core::execution::VimSession<GodotHost>,
+    actions: &[DeferredAction],
+    editor: &mut Gd<CodeEdit>,
+) {
+    for action in actions {
+        match action {
+            // vim-core answered `CloseWindow` itself; the Close joins the
+            // file-op queue behind any save of the same pass.
+            DeferredAction::WindowNav(WindowNavAction::Close) => {
+                session.host_mut().queue_close_window();
+            }
+            DeferredAction::WindowNav(nav) => {
+                if let Some(nav_action) = convert_window_nav_action(*nav) {
+                    let control: Gd<godot::classes::Control> = editor.clone().upcast();
+                    crate::navigation::handle_window_nav_action(&control, nav_action);
+                }
+            }
+            _ => {
+                log::warn!("process_cycle: unhandled deferred action {:?}", action);
+            }
+        }
+    }
+}
+
 /// The rest of an entry that answered a deferred request: the keys its
-/// completion drained ran like a timeout's.
+/// completion or cancel released ran like a timeout's, window commands
+/// included.
 pub(super) fn finish_request_pass(
     session: &mut Entry<'_, GodotHost>,
     ctx: &mut ControllerContext,
     editor: &mut Gd<CodeEdit>,
+    ran: Option<vim_core::execution::host_api::ProcessResult>,
 ) {
     finish_engine_pass(session, None);
+    if let Some(ran) = ran {
+        run_deferred_actions(session, &ran.deferred_actions, editor);
+    }
     let pending_actions = session.host_mut().take_pending_ui_actions();
     for action in pending_actions {
         handle_host_pending_ui_action(session, ctx, action, editor);
@@ -420,30 +417,81 @@ pub(crate) fn drain_timeout<H: SyncHost>(session: &mut Entry<'_, H>) -> u32 {
     drained
 }
 
-// ── Key passthrough ──────────────────────────────────────────────
-//
-// Chain-of-responsibility: MappingPriority -> UserOverride -> HostPolicy -> EngineQuery.
-// See `controller/passthrough.rs` for filter definitions and chain runner.
-
-fn should_passthrough_key(
-    engine: &vim_core::execution::VimEngine,
-    passthrough_keys: &std::collections::HashSet<KeyEvent>,
+/// The popup stage: the overlay's rows, then Godot's own popup actions.
+/// `None` when neither took the key.
+fn popup_stage(
+    session: &mut Entry<'_, GodotHost>,
+    ctx: &mut ControllerContext,
     key: KeyEvent,
-) -> bool {
-    use super::passthrough::{run_passthrough_chain, FilterContext};
+    editor: &mut Gd<CodeEdit>,
+    plan: &crate::actions::resolve::OverlayPlan,
+) -> Option<PipelineOutcome> {
+    // A popup key while an Insert mapping prefix is pending: a key that
+    // continues the mapping is the mapping's; any other key first flushes
+    // the prefix, as its timeout would, so it acts on the popup the flushed
+    // text left (`inoremap jk <Esc>`, then `Obj` and Enter accepts for
+    // "Obj", never for "Ob" with the `j` appended after).
+    let mut popup_key = true;
+    if session.engine().has_pending_mapping() {
+        if completion::continues_pending_mapping(session.engine(), key) {
+            popup_key = false;
+        } else {
+            resolve_mapping_timeout_impl(session, ctx, editor);
+            let mode = session.engine().mode();
+            popup_key = mode.is_insert() || mode.is_replace();
+        }
+    }
 
-    // Normalize non-Latin keys for mapping and passthrough lookup so that e.g.
-    // Alt+Cyrillic-o matches a user's <A-j> mapping or passthrough entry.
-    let normalized_key = normalize_key_for_mapping(key);
+    // The overlay fold. The early return still precedes
+    // import_godot_carets_into_engine and finish_engine_pass, so the
+    // multi-cursor gap neither widens nor moves, and a user mapping of a
+    // popup key waits until the popup is closed.
+    if popup_key && !plan.candidates.is_empty() {
+        let disposition = completion::dispatch_overlay(session, editor, plan);
+        let outcome = super::pipeline_outcome::outcome_for(disposition);
+        if let Some(outcome) = outcome {
+            log::debug!(
+                "process_cycle: overlay claimed key={key} -> {}",
+                outcome.log_label()
+            );
+            // Vim's keys stop the delay Godot's keys leave running: a popup
+            // closed with Ctrl+E or accepted with Ctrl+Y stays closed.
+            ctx.transient
+                .pending_ui_actions
+                .push(crate::bridge::godot_host::PendingUiAction::DisarmCompletion);
+            finish_undo_entry(session);
+            return Some(outcome);
+        }
+    }
 
-    let ctx = FilterContext {
-        key,
-        normalized_key,
-        engine,
-        user_overrides: passthrough_keys,
+    // Godot's own popup keys, for a key no row claimed.
+    let host_key = if popup_key {
+        plan.facts.host_key
+    } else {
+        HostKey::None
     };
+    let disposition = completion::dispatch_host_key(session, editor, host_key);
+    let outcome = super::pipeline_outcome::outcome_for(disposition)?;
+    log::debug!(
+        "process_cycle: godot completion key={key} -> {}",
+        outcome.log_label()
+    );
+    finish_undo_entry(session);
+    Some(outcome)
+}
 
-    run_passthrough_chain(&ctx)
+/// A key that leaves the engine holding the next ones (the register of
+/// `<C-r>`, a pending operator) ends completion first, as any key that is
+/// not a completion key does in Vim (insexpand.c `ins_compl_prep()`). A pending
+/// mapping prefix keeps the popup for the key that resolves it.
+fn cancel_popup_behind_a_hold(session: &Entry<'_, GodotHost>, editor: &mut Gd<CodeEdit>) {
+    use crate::bridge::code_edit_ext::CodeEditExt;
+    let hold = session.engine().key_hold();
+    if hold.is_some_and(|h| h != vim_core::keymap::KeyHold::PendingMapping)
+        && editor.completion_popup_open()
+    {
+        editor.cancel_code_completion();
+    }
 }
 
 fn process_step_key(
@@ -601,7 +649,7 @@ pub(super) fn convert_window_nav_action(
 /// If the event carries a `latin_key` (e.g. the physical `j` key on a Cyrillic layout), a new
 /// [`KeyEvent`] is returned with that Latin key and the original modifiers intact.  If there is
 /// no Latin override the event is returned unchanged.
-fn normalize_key_for_mapping(key: KeyEvent) -> KeyEvent {
+pub(super) fn normalize_key_for_mapping(key: KeyEvent) -> KeyEvent {
     if let Some(latin) = key.latin_key() {
         KeyEvent::new(latin, key.modifiers())
     } else {

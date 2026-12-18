@@ -45,7 +45,6 @@ pub(crate) static UNKNOWN: SurfaceSpec = SurfaceSpec {
     overlay: None,
     on_key: None,
     refuses_positional: false,
-    yields_to_engine: false,
 };
 
 pub(crate) const PROVIDER: Provider = Provider {
@@ -65,7 +64,6 @@ mod tests {
     use super::*;
     use crate::actions::surface::fixtures::*;
     use crate::actions::surface::FocusChain;
-    use vim_core::primitives::Mode;
 
     #[test]
     fn the_probe_is_total() {
@@ -86,7 +84,6 @@ mod tests {
             FocusChain {
                 nodes: vec![code_edit(3)],
                 attached_editor: Some(id(3)),
-                editor_mode: Some(Mode::Insert),
                 ..Default::default()
             },
             FocusChain {

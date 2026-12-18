@@ -117,6 +117,42 @@ pub(crate) fn refuse(
     Some(changed)
 }
 
+/// The Insert options Godot's typing decides. vim-core skips a `:set` of
+/// one with a warning; `expandtab`, `shiftwidth` and `tabstop` are not
+/// among them, because the engine needs Godot's values and [`refuse`]
+/// names Godot's control.
+pub(crate) const HOST_OWNED: [&str; 5] = [
+    "softtabstop",
+    "smarttab",
+    "autoindent",
+    "smartindent",
+    "cindent",
+];
+
+/// The `'whichwrap'` flags Godot decides: Left and Right at a line's ends in
+/// Insert mode.
+pub(crate) const HOST_OWNED_WHICHWRAP: [char; 2] = ['[', ']'];
+
+/// [`HOST_OWNED`] and [`HOST_OWNED_WHICHWRAP`] as vim-core takes them.
+pub(crate) fn host_owned() -> vim_core::execution::HostOwnedOptions {
+    let mut owned = vim_core::execution::HostOwnedOptions::new();
+    for name in HOST_OWNED {
+        if let Err(error) = owned.own(name) {
+            log::error!("host-owned option {name}: {error}");
+        }
+    }
+    for flag in HOST_OWNED_WHICHWRAP {
+        if let Err(error) = owned.own_whichwrap_flag(flag) {
+            log::error!("host-owned whichwrap flag {flag}: {error}");
+        }
+    }
+    owned
+}
+
+/// The start of vim-core's warning for a skipped owned option
+/// (`executor_ex.rs`, `apply_set_assignments`).
+pub(crate) const OWNED_WARNING_PREFIX: &str = "Owned by the editor, not set: ";
+
 /// Where Godot's indent is set, as its menus name it.
 pub(crate) const GODOT_INDENT_CONTROL: &str =
     "Editor Settings > Text Editor > Behavior > Indent, or Edit > Indentation";
@@ -135,4 +171,44 @@ pub(crate) fn refusal_message(names: &[&str], edited: bool) -> String {
         text.push_str("; the text was changed before it was restored, u undoes that");
     }
     text
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// `smarttab` is one of Vim's options vim-core may lack; it is owned by
+    /// name all the same.
+    #[test]
+    fn every_host_owned_option_is_taken() {
+        let owned = host_owned();
+        for name in HOST_OWNED {
+            assert!(owned.owns(name), "{name}");
+        }
+        for short in ["sts", "sta", "ai", "si", "cin"] {
+            assert!(owned.owns(short), "{short}");
+        }
+        for flag in HOST_OWNED_WHICHWRAP {
+            assert!(owned.owns_whichwrap_flag(flag), "{flag}");
+        }
+        assert!(!owned.owns_whichwrap_flag('h'));
+        for name in ["et", "sw", "ts"] {
+            assert!(!owned.owns(name), "{name} follows Godot instead");
+        }
+    }
+
+    /// A typed `:set` of an owned option is skipped with vim-core's warning,
+    /// and the rest of the line applies.
+    #[test]
+    fn a_typed_set_of_an_owned_option_is_skipped() {
+        let mut h = crate::testing::Harness::new("one\n");
+        h.feed(":set sts=4 tw=30<CR>");
+        assert_eq!(h.engine().options().softtabstop(), 0);
+        assert_eq!(h.engine().options().textwidth(), 30);
+        let crate::types::StatusMessage::Info(bar) = h.status() else {
+            panic!("{:?}", h.status());
+        };
+        assert!(bar.starts_with(OWNED_WARNING_PREFIX), "{bar}");
+        assert!(bar.contains("softtabstop"), "{bar}");
+    }
 }

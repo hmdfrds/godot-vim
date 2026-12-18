@@ -1,0 +1,2 @@
+sethandler <C-s> i:vim
+sethandler <C-s> n:vim

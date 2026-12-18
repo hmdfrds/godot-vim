@@ -48,7 +48,6 @@ pub(crate) static DOCK: SurfaceSpec = SurfaceSpec {
     overlay: None,
     on_key: None,
     refuses_positional: false,
-    yields_to_engine: false,
 };
 
 /// Dock item navigation, plus `/` for the filter box.

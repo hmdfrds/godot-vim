@@ -27,3 +27,12 @@
 # Ctrl+S saves the open scene, whose thumbnail the dummy renderer of a
 # headless editor cannot draw.
 4 save-earlier-1f ^ERROR: Parameter "t" is null\.
+
+# godot-vim's once-per-project notice that panel keys in the script editor
+# are now Vim mappings, printed by the case that starts from 1.11 settings.
+4 gb-notice-upgrade ^WARNING: GodotVim: in the script editor, panel keys now go through Vim
+
+# godot-vim's once-per-minor list of the keys an upgrader's shortcuts now
+# give to Godot, printed by the cases that start from 1.11 settings.
+4 mig-upgrade-list ^WARNING: GodotVim 2\.0: these Vim keys now go to Godot
+4 mig-list-second-minor ^WARNING: GodotVim 2\.0: these Vim keys now go to Godot

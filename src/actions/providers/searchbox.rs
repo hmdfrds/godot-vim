@@ -32,7 +32,6 @@ pub(crate) static SEARCHBOX: SurfaceSpec = SurfaceSpec {
     overlay: None,
     on_key: None,
     refuses_positional: false,
-    yields_to_engine: false,
 };
 
 /// Leaving the filter box, keeping the filter.

@@ -93,6 +93,8 @@ runner reads `id`, `oracle` and `fixture` with grep.
 | `delivery` | `"push"` | `"input"` sends keys through `Input.parse_input_event`, which also sets key state; the key takes effect a frame later. Mouse steps always go through `Input` |
 | `modifier_events` | false | Shift, Ctrl, Alt and Meta go out as keys of their own around the chord, as X11 sends them |
 | `chord_unicode` | false | Ctrl and Alt chords carry their character, as X11 sends them without an input method |
+| `log_once` | | a regex (no `"` or `\`) that exactly one line of the case's log must match, or the `:log` channel fails; for a once-only notice |
+| `log_none` | | a regex (no `"` or `\`) that no line of the case's log may match, or the `:log` channel fails; for a notice that must not show |
 | `unchanged` | false | the keys are meant to change nothing (see the vacuity guard) |
 | `disk` | false | snapshots also hold the case file's text on disk |
 | `min_godot` | | below this version the case prints `SKIP` |
@@ -257,6 +259,7 @@ case.
 | `user/` | files in `user://`, such as the trusted `user://.godot-vimrc` |
 | `home/` | files in HOME |
 | `project.godot` | appended to the project's `project.godot`, such as an `[editor_overrides]` section |
+| `config/godot/` | files in Godot's config dir, such as the notice ledger `godot_vim_notices.cfg` |
 | `config/settings.txt` | `key = value` lines in Godot's text format, merged into the settings file; every key must be a registered setting. The way to set godot-vim's settings at startup |
 | `config/editor_settings.tres` | a whole settings file, only for `upgrade-*` cases; made once by an old release (`upgrade-textwidth`: godot-vim 1.8.0 on Godot 4.5-stable) |
 

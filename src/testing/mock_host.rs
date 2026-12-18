@@ -336,6 +336,12 @@ impl VimHost for MockHost {
                 }
             }
         }
+        // `host::dispatch` hands a registry action to the plugin and succeeds.
+        if let HostRequest::RunAction { name, .. } = request {
+            if crate::actions::action::is_registry_name(name) {
+                return RequestDisposition::Completed(crate::host::host_success(request.id()));
+            }
+        }
         // A no-op in `host::dispatch` too: the command line is read from the engine.
         if matches!(request, HostRequest::SyncCommandLine { .. }) {
             return RequestDisposition::Completed(crate::host::host_success(request.id()));
@@ -512,6 +518,7 @@ impl Harness {
     /// The same on `engine`, such as one a controller loaded configs into.
     pub(crate) fn with_engine(mut engine: VimEngine, text: &str) -> Self {
         engine.set_shadow_execution(true);
+        engine.set_host_owned_options(crate::controller::indent::host_owned());
         let opts = engine.options_mut();
         opts.set_undolevels(Some(crate::state::undo_store::DEFAULT_UNDOLEVELS));
         // `sync_indent_from_editor` with Godot's defaults.
@@ -526,6 +533,11 @@ impl Harness {
             orphaned_undo_groups: 0,
             press_at: (0, 0),
         }
+    }
+
+    /// The engine, with what the keys left in it.
+    pub(crate) fn into_engine(self) -> VimEngine {
+        self.session.into_parts().0
     }
 
     /// `:w`, `:q` and `:wq` answered `Deferred`, for the file-op queue.
@@ -558,16 +570,10 @@ impl Harness {
         self.finish_entry();
     }
 
-    /// Keys typed while the engine waits, left in typeahead as the next
-    /// `process_key` or completion finds them.
-    pub(crate) fn type_ahead(&mut self, keys: &str) {
-        self.session.engine_mut().feed_keys(keys, true);
-    }
-
     /// `VimController::complete_file_request`.
     pub(crate) fn complete_file_request(&mut self, result: &HostResult) -> bool {
         let mut entry = begin_entry(&mut self.session, Reason::Request);
-        let answered = sync::complete_once(&mut entry, result);
+        let answered = sync::complete_once(&mut entry, result).is_some();
         if let Some(message) = sync::success_message(result).filter(|_| answered) {
             entry
                 .host_mut()
@@ -582,10 +588,17 @@ impl Harness {
 
     /// `VimController::remove_file_request`.
     pub(crate) fn remove_file_request(&mut self, id: vim_core::execution::HostRequestId) -> bool {
-        self.session
-            .engine_mut()
-            .remove_pending_host_request(id)
-            .is_some()
+        sync::forget_file_request(self.session.engine_mut(), id)
+    }
+
+    /// The engine's side of `VimController::detach_session`.
+    pub(crate) fn leave_buffer(&mut self) {
+        sync::leave_held_keys(self.session.engine_mut());
+    }
+
+    /// `VimController::force_cleanup_without_editor`'s engine reset.
+    pub(crate) fn emergency_reset(&mut self) {
+        self.session.engine_mut().emergency_reset();
     }
 
     pub(crate) fn has_pending_request(&self, id: vim_core::execution::HostRequestId) -> bool {
@@ -647,6 +660,35 @@ impl Harness {
             run_key(&mut entry, key);
             drop(entry);
             self.finish_entry();
+        }
+    }
+
+    /// [`Self::feed`], each key armed with the panel layer's editor keys
+    /// as `VimController::process_cycle` does.
+    pub(crate) fn feed_with_editor_keys(
+        &mut self,
+        keys: &str,
+        mappings: &mut crate::controller::EditorKeyMappings,
+    ) {
+        for key in parse_keys_from_string(keys) {
+            let quiet = mappings.arm(self.session.engine_mut(), key);
+            let session = &mut self.session;
+            session.host_mut().state.globals_mut().clear_message();
+            session
+                .host_mut()
+                .state
+                .globals_mut()
+                .set_quiet_action(quiet);
+            let mut entry = begin_entry(session, Reason::Key);
+            run_key(&mut entry, key);
+            drop(entry);
+            self.finish_entry();
+            mappings.disarm(self.session.engine_mut());
+            self.session
+                .host_mut()
+                .state
+                .globals_mut()
+                .set_quiet_action(None);
         }
     }
 
@@ -1048,6 +1090,10 @@ impl Harness {
 
     pub(crate) fn engine(&self) -> &VimEngine {
         self.session.engine()
+    }
+
+    pub(crate) fn engine_mut(&mut self) -> &mut VimEngine {
+        self.session.engine_mut()
     }
 
     /// What the status bar shows.

@@ -25,7 +25,7 @@
 //! editor we drive" is exactly "a foreign CodeEdit, or a plain TextEdit". The
 //! attachment test is instance identity, which is what makes it a *foreign*
 //! CodeEdit rather than a class question — and the attached one is claimed by
-//! `editor.nav`/`editor.insert` several probes earlier regardless.
+//! `editor` several probes earlier regardless.
 
 use crate::actions::caps::Caps;
 use crate::actions::surface::{Anchor, Seal, SurfaceSpec};
@@ -53,7 +53,6 @@ pub(crate) static FOREIGN: SurfaceSpec = SurfaceSpec {
     overlay: None,
     on_key: None,
     refuses_positional: false,
-    yields_to_engine: false,
 };
 
 pub(crate) const PROVIDER: Provider = Provider {
@@ -73,14 +72,12 @@ mod tests {
     use super::*;
     use crate::actions::surface::fixtures::*;
     use crate::actions::surface::FocusChain;
-    use vim_core::primitives::Mode;
 
     #[test]
     fn a_code_edit_that_is_not_ours_is_foreign() {
         let theirs = FocusChain {
             nodes: vec![code_edit(9), plain("AddonPanel", 10)],
             attached_editor: Some(id(7)),
-            editor_mode: Some(Mode::Normal),
             ..Default::default()
         };
         assert_eq!((FOREIGN.probe)(&theirs), Some(Anchor::Node(0)));
@@ -93,7 +90,6 @@ mod tests {
         let ours = FocusChain {
             nodes: vec![code_edit(7)],
             attached_editor: Some(id(7)),
-            editor_mode: Some(Mode::Insert),
             ..Default::default()
         };
         assert_eq!((FOREIGN.probe)(&ours), None);

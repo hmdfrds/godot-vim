@@ -298,6 +298,101 @@ mod tests {
         );
     }
 
+    /// A key is routed on the state its entry pulled: the entry opens
+    /// before the overlay plan is built and before `route_key()` runs, the
+    /// plan is built only from what the entry pulled, and `route_key()` is
+    /// called only inside an open entry.
+    #[test]
+    fn the_overlay_plan_and_the_route_come_after_the_pull() {
+        let production = |src: &'static str| {
+            src.split_once("\n#[cfg(test)]\nmod ")
+                .map_or(src, |(head, _)| head)
+        };
+        let body = |src: &'static str, name: &str| -> &'static str {
+            let start = src
+                .find(&format!("fn {name}("))
+                .unwrap_or_else(|| panic!("fn {name} missing"));
+            let line_start = src[..start].rfind('\n').map_or(0, |i| i + 1);
+            let end = if src[line_start..start].starts_with(' ') {
+                "\n    }\n"
+            } else {
+                "\n}\n"
+            };
+            let rest = &src[start..];
+            &rest[..rest.find(end).expect("end of fn")]
+        };
+        let order = |src: &str, needles: &[&str]| {
+            let at: Vec<usize> = needles
+                .iter()
+                .map(|n| src.find(n).unwrap_or_else(|| panic!("`{n}` missing")))
+                .collect();
+            assert!(
+                at.windows(2).all(|w| w[0] < w[1]),
+                "out of order: {needles:?} at {at:?}"
+            );
+        };
+
+        let controller = production(include_str!("controller/mod.rs"));
+        order(
+            body(controller, "process_cycle"),
+            &[
+                "sync::begin_entry(",
+                "plan(route::Pulled::read(",
+                "editor_keys.arm(",
+                "process::process_cycle_impl(",
+            ],
+        );
+        let process = production(include_str!("controller/process.rs"));
+        let cycle = body(process, "process_cycle_impl");
+        assert!(cycle[..cycle.find('{').expect("body")].contains("Entry<"));
+        order(cycle, &["route::route_key(", "session.process_key("]);
+
+        for (path, src) in rust_sources() {
+            let src = src
+                .split_once("\n#[cfg(test)]\nmod ")
+                .map_or(src.as_str(), |(head, _)| head);
+            let lines: Vec<&str> = src.lines().collect();
+            let mut signature = String::new();
+            for (i, line) in lines.iter().enumerate() {
+                let t = line.trim_start();
+                if t.starts_with("//") {
+                    continue;
+                }
+                if t.starts_with("fn ") || t.contains(" fn ") {
+                    signature = lines[i..]
+                        .iter()
+                        .take_while(|l| !l.contains('{'))
+                        .chain(lines[i..].iter().find(|l| l.contains('{')))
+                        .copied()
+                        .collect();
+                }
+                if t.contains("route::route_key(") {
+                    assert!(
+                        signature.contains("Entry<"),
+                        "{}:{}: route_key outside an entry",
+                        path.display(),
+                        i + 1
+                    );
+                }
+            }
+        }
+
+        let input = production(include_str!("plugin/input.rs"));
+        let plan = body(input, "overlay_plan");
+        assert!(plan.contains("pulled: crate::controller::route::Pulled"));
+        for needle in [
+            "OverlayFacts {",
+            "OverlayPlan {",
+            "get_code_completion_selected_index",
+        ] {
+            assert_eq!(
+                input.matches(needle).count(),
+                plan.matches(needle).count(),
+                "`{needle}` outside overlay_plan: the plan must be built from the pull"
+            );
+        }
+    }
+
     /// Line spacing and the code font reach the CodeEdit as a theme change
     /// or an editor settings change, so both handlers drop the cached rows
     /// and columns. Godot's signals cannot run under `cargo test`.

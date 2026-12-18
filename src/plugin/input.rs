@@ -24,7 +24,6 @@ use crate::actions::surface::{FocusChain, Seal, SurfacePath};
 use crate::bridge;
 use crate::controller::sync::SelectionMode;
 use crate::controller::view::{classify, PointerEvent, RawPointer, Route};
-use crate::controller::VimController;
 
 use super::outcome::EngineOutcome;
 use super::processing_guard::ProcessingKeyGuard;
@@ -117,24 +116,21 @@ fn commit(viewport: &mut Gd<Viewport>, disposition: Disposition) {
     }
 }
 
-/// Build the cache key from the five facts a re-sample depends on.
+/// Build the cache key from the four facts a re-sample depends on.
 ///
 /// A free function so the field-by-field copy is reachable from a test: every
 /// caller sits behind a `Gd<Viewport>`, so before this existed a component
-/// that stopped being read — `mode: None` being the dangerous one — could not
-/// be caught by anything but review. See
+/// that stopped being read could not be caught by anything but review. See
 /// `every_chain_key_component_moves_the_key`.
 fn chain_key(
     focus: Option<InstanceId>,
     attached: Option<InstanceId>,
-    mode: Option<vim_core::primitives::Mode>,
     prompt: Option<InstanceId>,
     generation: u64,
 ) -> ChainKey {
     ChainKey {
         focus,
         attached,
-        mode,
         prompt,
         generation,
     }
@@ -147,13 +143,9 @@ fn chain_key(
 /// a `LineEdit`, a depth-20 sibling DFS. That is far too much to do at the OS
 /// key-repeat rate, so it is done once per *distinct* key below and reused.
 ///
-/// Every field of the key is a fact a probe reads. `editor_mode` is in there
-/// for a reason worth stating: a mode change does **not** change the focus
-/// owner, so keying on focus alone would leave a stale `Normal` behind when
-/// the user typed `i` — and `editor.insert` would stop being a barrier while
-/// Ctrl+H is backspace. Caching the expensive half and re-stamping the cheap
-/// half would work equally well; keying on all of it is simpler and cannot
-/// silently miss a field.
+/// Every field of the key is a fact a probe reads. No probe reads the
+/// engine's mode: the script editor is one Barrier in every mode, so a mode
+/// change cannot move the classification.
 #[derive(Debug)]
 pub(super) struct ChainCache {
     key: ChainKey,
@@ -164,7 +156,6 @@ pub(super) struct ChainCache {
 struct ChainKey {
     focus: Option<InstanceId>,
     attached: Option<InstanceId>,
-    mode: Option<vim_core::primitives::Mode>,
     prompt: Option<InstanceId>,
     /// Bumped whenever the binding index is rebuilt, which is what makes a
     /// config reload invalidate the cache.
@@ -197,7 +188,7 @@ impl GodotVimCore {
         if !self.enabled {
             return;
         }
-        let Ok(key_event) = event.try_cast::<InputEventKey>() else {
+        let Ok(key_event) = event.clone().try_cast::<InputEventKey>() else {
             return;
         };
         let Some(key_event) = self.android_key(key_event) else {
@@ -219,6 +210,21 @@ impl GodotVimCore {
                 | Key::NUMLOCK
                 | Key::SCROLLLOCK
         ) {
+            return;
+        }
+
+        // ── S0.5: keys the attached editor routes ────────────────────
+        // A key a floating editor already routed comes back here through
+        // `ShortcutBin` (4.5, 4.6); Godot's `_input`-stage line operations
+        // are routed before Godot runs them.
+        if self
+            .routed_event
+            .as_ref()
+            .is_some_and(|routed| routed.instance_id() == event.instance_id())
+        {
+            return;
+        }
+        if self.early_route(&event, &key_event) {
             return;
         }
 
@@ -275,18 +281,11 @@ impl GodotVimCore {
         // state and consumed nothing — for every key the user did not reserve,
         // which is every key in the shipped keyset.
         let plan = {
-            let controller = self.controller.as_ref();
-            // The polarity flip lives in `engine_claims`, written down once
-            // and unit-tested there: no controller must mean INTERCEPT.
-            let claims = |k: KeyEvent| {
-                resolve::engine_claims(controller, k, VimController::could_start_mapping)
-            };
             let input = ResolveInput {
                 probes: &probes,
                 path: &path,
                 index: &self.bindings,
                 registry: &self.actions,
-                vim_claims: &claims,
             };
             match self.pending.step(&input, is_echo) {
                 SeqStep::Echo => Plan::Swallow,
@@ -470,7 +469,6 @@ impl GodotVimCore {
                 .as_ref()
                 .filter(|e| e.is_instance_valid())
                 .map(Gd::instance_id),
-            self.controller.as_ref().map(VimController::key_mode),
             self.fs_explorer.prompt_instance(),
             self.bindings.generation,
         );
@@ -487,15 +485,13 @@ impl GodotVimCore {
                 self.pending.clear();
                 self.stop_panel_timer();
             }
-            let chain = FocusChain::sample(viewport, key.attached, key.mode, key.prompt);
+            let chain = FocusChain::sample(viewport, key.attached, key.prompt);
             self.chain_cache = Some(ChainCache { key, chain });
         } else if let Some(cached) = self.chain_cache.as_ref() {
             // A hit whose chain disagrees with its own key means the key and
-            // the sampler read different things — the exact desync that would
-            // leave `editor.insert` classified as `editor.nav`. Cheap enough
-            // to assert on every keystroke in a debug build.
+            // the sampler read different things. Cheap enough to assert on
+            // every keystroke in a debug build.
             debug_assert_eq!(cached.chain.attached_editor, key.attached);
-            debug_assert_eq!(cached.chain.editor_mode, key.mode);
         }
     }
 
@@ -503,8 +499,8 @@ impl GodotVimCore {
     ///
     /// It has exactly one caller — `rebuild_bindings` — and that is the whole
     /// story rather than an omission. Every other fact a probe reads is
-    /// already a `ChainKey` component (focus owner, attached editor, mode,
-    /// prompt instance, index generation), so the cache invalidates itself on
+    /// already a `ChainKey` component (focus owner, attached editor, prompt
+    /// instance, index generation), so the cache invalidates itself on
     /// the next keystroke and nothing has to remember to call this. Read the
     /// key, not this function, when asking what can go stale.
     ///
@@ -597,7 +593,7 @@ impl GodotVimCore {
             return;
         }
 
-        let Ok(key_event) = event.try_cast::<InputEventKey>() else {
+        let Ok(key_event) = event.clone().try_cast::<InputEventKey>() else {
             return;
         };
         let Some(key_event) = self.android_key(key_event) else {
@@ -668,88 +664,73 @@ impl GodotVimCore {
         // Done before cloning `editor` to avoid borrow conflicts with `&mut self`.
         self.cancel_pending_tooltip();
 
-        // Re-borrow after the mutable cancel call.
+        self.route_editor_key(&event, &key_event, key);
+    }
+
+    /// One key on the attached editor, from `gui_input` or from the
+    /// `_input` early route: routed once, by the controller after its pull.
+    fn route_editor_key(
+        &mut self,
+        event: &Gd<InputEvent>,
+        key_event: &Gd<InputEventKey>,
+        key: KeyEvent,
+    ) {
         let Some(editor) = &self.attached_editor else {
             return;
         };
         let mut ed = editor.clone();
+        if self
+            .routed_event
+            .as_ref()
+            .is_some_and(|routed| routed.instance_id() == event.instance_id())
+        {
+            log::trace!("route: key={key} already routed");
+            return;
+        }
+        self.routed_event = Some(event.clone());
+        self.show_upgrade_list();
 
-        // The overlay layer, at the exact site the transport-only lookup
-        // occupied: AFTER the IME guard above (a preedit must reach TextEdit
-        // untouched) and before the vim engine sees anything. Resolved here
-        // and handed down, rather than looked up inside the controller: the
-        // `BindingIndex` lives on the plugin, and the controller holding a
-        // reference to it would be a second cache of the index generation to
-        // keep honest.
-        //
-        // No chain is sampled and `ChainCache` is not read. The guards at the
-        // top of this function have already established that this event is on
-        // the attached editor and that it has focus, which is both facts the
-        // overlay's predicate asks; `FocusChain::sample` would walk twenty
-        // ancestors to answer questions nothing here asks, and for a floated
-        // editor it would answer them against the wrong viewport.
-        let plan = {
-            let index = &self.bindings;
-            let registry = &self.actions;
-            let mut facts = crate::actions::surface::OverlayFacts {
-                at_attached_editor: true,
-                mode: self.controller.as_ref().map(VimController::mode),
-                selected_index: ed.get_code_completion_selected_index(),
-                host_key: crate::actions::surface::HostKey::None,
-            };
-            if facts.insert_like() {
-                facts.host_key = host_completion_key(&key_event, facts.popup());
-            }
-            // Candidates only; the facts cross on BOTH arms, because a key no
-            // row claims can still be one of Godot's popup keys.
-            let candidates = match index.forest().overlay(&facts) {
-                None => Vec::new(),
-                Some(path) => {
-                    // The SAME key vocabulary every other surface uses:
-                    // langmap applied and a Latin collapse offered, neither of
-                    // which `parse_godot_key` does. Probe 3 is withheld by
-                    // `refuses_positional`, audited by V-O3.
-                    let probes = crate::actions::keys::probes(&key_event, self.langmap.as_ref());
-                    // Never consulted: the overlay declares
-                    // `yields_to_engine: false` (audited), so `resolve`'s S6
-                    // gate does not reach it. Written out so a future flip is
-                    // a deliberate edit.
-                    let claims = |_: KeyEvent| false;
-                    let input = ResolveInput {
-                        probes: &probes,
-                        path: &path,
-                        index,
-                        registry,
-                        vim_claims: &claims,
-                    };
-                    match resolve::resolve(&input) {
-                        Resolution::Run { candidates, .. } => candidates,
-                        // A4': EVERY stop, `Stop::Native` included, hands the
-                        // key onward. `native` here is exactly as powerful as
-                        // no rule at all, which is what keeps three lines in a
-                        // committed project vimrc from suppressing the engine
-                        // on <Esc>, <C-c> and <C-[>: `hit_from` returns
-                        // `Hit::Native` ABOVE the capability test, so a
-                        // `native` rule carries no `requires` and cannot be
-                        // gated.
-                        Resolution::None(_) => Vec::new(),
-                    }
-                }
-            };
-            OverlayPlan {
-                facts,
-                candidates,
-                is_echo: key_event.is_echo(),
-            }
+        let typed = crate::controller::bindings::Combo::of_typed(key_event);
+        let keys = self
+            .godot_keys
+            .get_or_insert_with(crate::controller::bindings::read);
+        let godot = crate::controller::route::GodotFacts {
+            user_assigned: keys.user_assigned(&typed),
+            godot_binds: keys.godot_binds(&typed),
+            text_action: crate::controller::bindings::is_text_action(key_event),
+            shortcut: keys.shortcut_binds(&typed),
         };
 
+        // The overlay layer: built inside the controller's entry, from the
+        // state it pulled, before the route. The `BindingIndex` lives on
+        // the plugin, and the controller holding a reference to it would be
+        // a second cache of the index generation to keep honest.
+        //
+        // No chain is sampled and `ChainCache` is not read: the guards of
+        // the caller established that this event is on the attached editor
+        // and that it has focus, which is both facts the overlay's
+        // predicate asks; for a floated editor `FocusChain::sample` would
+        // answer them against the wrong viewport.
+        let index = &self.bindings;
+        let registry = &self.actions;
+        let langmap = self.langmap.as_ref();
+        let plan = |pulled: crate::controller::route::Pulled| {
+            overlay_plan(index, registry, langmap, key_event, pulled)
+        };
         let outcome = {
             let _guard = ProcessingKeyGuard::new(&mut self.processing_key);
             let Some(controller) = &mut self.controller else {
                 return;
             };
-            controller.process_cycle(key, &mut ed, plan)
+            controller.process_cycle(key, &mut ed, godot, plan)
         };
+        if let Some(notice) = self
+            .controller
+            .as_mut()
+            .and_then(crate::controller::VimController::take_key_notice)
+        {
+            self.note_key_notice(notice, &typed);
+        }
 
         let snap = {
             let Some(controller) = &mut self.controller else {
@@ -770,7 +751,7 @@ impl GodotVimCore {
             applied.pipeline.log_label()
         );
         if applied.pipeline.should_mark_handled() {
-            if let Some(mut vp) = editor.get_viewport() {
+            if let Some(mut vp) = ed.get_viewport() {
                 vp.set_input_as_handled();
             }
         }
@@ -794,6 +775,38 @@ impl GodotVimCore {
                 timer.stop();
             }
         }
+    }
+
+    /// `_input` early route: Godot runs its line operations (move, delete,
+    /// duplicate and, from 4.7, join lines) in `CodeTextEditor::input`,
+    /// before any `gui_input` (code_editor.cpp:897-921 at 4.5-stable), so
+    /// a mapping of one of their keys would never run. Such a key on the
+    /// focused attached editor is routed here instead. Returns whether it
+    /// was. A floating script editor's `_input` never reaches this node
+    /// (input is per viewport): there Godot's operation wins.
+    fn early_route(&mut self, event: &Gd<InputEvent>, key_event: &Gd<InputEventKey>) -> bool {
+        let Some(editor) = self.attached_editor.clone() else {
+            return false;
+        };
+        if !editor.is_instance_valid() || !editor.has_focus() || editor.has_ime_text() {
+            return false;
+        }
+        let typed = crate::controller::bindings::Combo::of_typed(key_event);
+        let keys = self
+            .godot_keys
+            .get_or_insert_with(crate::controller::bindings::read);
+        if !keys.is_line_op(&typed) {
+            return false;
+        }
+        let Some(key) = bridge::input::parse_godot_key(key_event) else {
+            return false;
+        };
+        self.cancel_pending_tooltip();
+        let (event, key_event) = (event.clone(), key_event.clone());
+        self.run_key_pass("early_route", |this| {
+            this.route_editor_key(&event, &key_event, key);
+        });
+        true
     }
 
     /// Fired by the mapping timer after `timeoutlen` ms without further input.
@@ -1023,6 +1036,61 @@ fn set_allow_search(control: &Gd<Control>, allow: bool) -> Option<bool> {
     None
 }
 
+/// What the `editor.completion` overlay resolves this key to, from the
+/// mode and popup the entry pulled.
+fn overlay_plan(
+    index: &crate::actions::bind::BindingIndex,
+    registry: &crate::actions::action::ActionRegistry,
+    langmap: Option<&vim_core::keymap::LangmapTable>,
+    key_event: &Gd<InputEventKey>,
+    pulled: crate::controller::route::Pulled,
+) -> OverlayPlan {
+    let mut facts = crate::actions::surface::OverlayFacts {
+        at_attached_editor: true,
+        mode: Some(pulled.mode()),
+        selected_index: pulled.selected_index(),
+        host_key: crate::actions::surface::HostKey::None,
+    };
+    if facts.insert_like() {
+        facts.host_key = host_completion_key(key_event, facts.popup());
+    }
+    // Candidates only; the facts cross on BOTH arms, because a key no row
+    // claims can still be one of Godot's popup keys.
+    let candidates = match index.forest().overlay(&facts) {
+        None => Vec::new(),
+        Some(path) => {
+            // The SAME key vocabulary every other surface uses: langmap
+            // applied and a Latin collapse offered, neither of which
+            // `parse_godot_key` does. The positional probe is withheld:
+            // an overlay refuses it (`refuses_positional`, checked by
+            // `Forest::audit`).
+            let probes = crate::actions::keys::probes(key_event, langmap);
+            let input = ResolveInput {
+                probes: &probes,
+                path: &path,
+                index,
+                registry,
+            };
+            match resolve::resolve(&input) {
+                Resolution::Run { candidates, .. } => candidates,
+                // Every stop, `Stop::Native` included, hands the key
+                // onward. `native` here is exactly as powerful as no rule
+                // at all, which is what keeps three lines in a committed
+                // project vimrc from suppressing the engine on <Esc>,
+                // <C-c> and <C-[>: `hit_from` returns `Hit::Native` ABOVE
+                // the capability test, so a `native` rule carries no
+                // `requires` and cannot be gated.
+                Resolution::None(_) => Vec::new(),
+            }
+        }
+    };
+    OverlayPlan {
+        facts,
+        candidates,
+        is_echo: key_event.is_echo(),
+    }
+}
+
 /// Godot's verdict on this key event, read from the live InputMap with
 /// CodeEdit's exact matching. The raw event keeps KP_Enter apart from Enter,
 /// which `parse_godot_key` folds together.
@@ -1042,7 +1110,6 @@ mod tests {
     use crate::actions::bind::{Consumption, Repeat};
     use crate::actions::surface::{ChainNode, FocusChain};
     use vim_core::keymap::{Key as VimKey, Modifiers};
-    use vim_core::primitives::Mode;
 
     // ── What is NOT decidable here ───────────────────────────────────
     //
@@ -1057,7 +1124,7 @@ mod tests {
     // - that `FocusChain::sample` reads the ancestors Godot actually has, and
     //   that `refresh_focus_chain` passes the live values into `chain_key`
     //   rather than a constant — the argument expressions are still review-only,
-    //   which is exactly why they were reduced to five bare reads;
+    //   which is exactly why they were reduced to four bare reads;
     // - that `gui_get_focus_owner` answers before Godot has moved focus.
 
     fn id(n: i64) -> InstanceId {
@@ -1070,37 +1137,27 @@ mod tests {
     fn every_chain_key_component_moves_the_key() {
         // The cache is the one piece of shipped state that can silently
         // MISCLASSIFY: a component that stops being read means a stale chain
-        // is reused, and the answer is wrong rather than merely slow. `mode`
-        // is the sharp one — a mode change does not move the focus owner, so
-        // dropping it leaves `editor.insert` classified as `editor.nav` and
-        // Ctrl+H stops being backspace.
-        let base = chain_key(Some(id(1)), Some(id(2)), Some(Mode::Normal), Some(id(3)), 7);
+        // is reused, and the answer is wrong rather than merely slow.
+        let base = chain_key(Some(id(1)), Some(id(2)), Some(id(3)), 7);
         assert_eq!(
             base,
-            chain_key(Some(id(1)), Some(id(2)), Some(Mode::Normal), Some(id(3)), 7),
-            "the same five facts must produce the same key, or nothing ever hits"
+            chain_key(Some(id(1)), Some(id(2)), Some(id(3)), 7),
+            "the same four facts must produce the same key, or nothing ever hits"
         );
 
         let moved = [
-            (
-                "focus",
-                chain_key(Some(id(9)), Some(id(2)), Some(Mode::Normal), Some(id(3)), 7),
-            ),
+            ("focus", chain_key(Some(id(9)), Some(id(2)), Some(id(3)), 7)),
             (
                 "attached",
-                chain_key(Some(id(1)), Some(id(9)), Some(Mode::Normal), Some(id(3)), 7),
-            ),
-            (
-                "mode",
-                chain_key(Some(id(1)), Some(id(2)), Some(Mode::Insert), Some(id(3)), 7),
+                chain_key(Some(id(1)), Some(id(9)), Some(id(3)), 7),
             ),
             (
                 "prompt",
-                chain_key(Some(id(1)), Some(id(2)), Some(Mode::Normal), Some(id(9)), 7),
+                chain_key(Some(id(1)), Some(id(2)), Some(id(9)), 7),
             ),
             (
                 "generation",
-                chain_key(Some(id(1)), Some(id(2)), Some(Mode::Normal), Some(id(3)), 8),
+                chain_key(Some(id(1)), Some(id(2)), Some(id(3)), 8),
             ),
         ];
         for (component, key) in moved {
@@ -1110,27 +1167,14 @@ mod tests {
 
     #[test]
     fn absence_is_a_distinct_key_for_every_component() {
-        // `None` must not collapse onto some other value: no controller, no
+        // `None` must not collapse onto some other value: no focus owner, no
         // attached editor and no prompt are all real states the dispatcher
         // runs in, and each has to invalidate a key sampled while they existed.
-        let full = chain_key(Some(id(1)), Some(id(2)), Some(Mode::Normal), Some(id(3)), 7);
+        let full = chain_key(Some(id(1)), Some(id(2)), Some(id(3)), 7);
         for (component, key) in [
-            (
-                "focus",
-                chain_key(None, Some(id(2)), Some(Mode::Normal), Some(id(3)), 7),
-            ),
-            (
-                "attached",
-                chain_key(Some(id(1)), None, Some(Mode::Normal), Some(id(3)), 7),
-            ),
-            (
-                "mode",
-                chain_key(Some(id(1)), Some(id(2)), None, Some(id(3)), 7),
-            ),
-            (
-                "prompt",
-                chain_key(Some(id(1)), Some(id(2)), Some(Mode::Normal), None, 7),
-            ),
+            ("focus", chain_key(None, Some(id(2)), Some(id(3)), 7)),
+            ("attached", chain_key(Some(id(1)), None, Some(id(3)), 7)),
+            ("prompt", chain_key(Some(id(1)), Some(id(2)), None, 7)),
         ] {
             assert_ne!(full, key, "{component} losing its value must move the key");
         }
@@ -1149,7 +1193,6 @@ mod tests {
         let FocusChain {
             nodes,
             attached_editor,
-            editor_mode,
             in_filesystem_dock,
             sibling_nav_control,
             enter_submits,
@@ -1162,37 +1205,22 @@ mod tests {
                 crate::actions::surface::ClassMask::TREE,
             )],
             attached_editor: Some(id(2)),
-            editor_mode: Some(Mode::Normal),
             in_filesystem_dock: true,
             sibling_nav_control: Some(id(4)),
             enter_submits: true,
             is_plugin_prompt: false,
         };
 
-        let base = chain_key(Some(id(1)), Some(id(2)), Some(Mode::Normal), Some(id(3)), 7);
+        let base = chain_key(Some(id(1)), Some(id(2)), Some(id(3)), 7);
 
         // `nodes` ← `focus`. The whole chain is walked upward from the focus
         // owner, so a different owner is a different chain by construction.
         assert!(!nodes.is_empty());
-        assert_ne!(
-            base,
-            chain_key(Some(id(9)), Some(id(2)), Some(Mode::Normal), Some(id(3)), 7)
-        );
+        assert_ne!(base, chain_key(Some(id(9)), Some(id(2)), Some(id(3)), 7));
 
         // `attached_editor` ← `attached`. Passed straight into `sample`.
         assert_eq!(attached_editor, Some(id(2)));
-        assert_ne!(
-            base,
-            chain_key(Some(id(1)), Some(id(9)), Some(Mode::Normal), Some(id(3)), 7)
-        );
-
-        // `editor_mode` ← `mode`. The field that does NOT follow from focus:
-        // typing `i` changes the mode and moves nothing else.
-        assert_eq!(editor_mode, Some(Mode::Normal));
-        assert_ne!(
-            base,
-            chain_key(Some(id(1)), Some(id(2)), Some(Mode::Insert), Some(id(3)), 7)
-        );
+        assert_ne!(base, chain_key(Some(id(1)), Some(id(9)), Some(id(3)), 7));
 
         // `in_filesystem_dock` ← `focus`. `is_ancestor_of(focus_owner)`, so it
         // cannot change while the focus owner stands still.
@@ -1209,10 +1237,7 @@ mod tests {
         // `is_plugin_prompt` ← `focus` AND `prompt`: instance equality between
         // the two, so either moving re-samples.
         assert!(!is_plugin_prompt);
-        assert_ne!(
-            base,
-            chain_key(Some(id(1)), Some(id(2)), Some(Mode::Normal), Some(id(9)), 7)
-        );
+        assert_ne!(base, chain_key(Some(id(1)), Some(id(2)), Some(id(9)), 7));
     }
 
     #[test]
@@ -1240,7 +1265,6 @@ mod tests {
                         .union(crate::actions::surface::ClassMask::TEXT_EDIT),
                 )],
                 attached_editor: Some(id(7)),
-                editor_mode: Some(Mode::Insert),
                 ..Default::default()
             },
         ];

@@ -127,10 +127,10 @@ pub(crate) enum RuleReject {
     UnknownSurface(VimString),
     /// A typo in a target must never become a silent dead key.
     UnknownAction(VimString),
-    /// `foreign` and `editor.insert` take no rules: dispatch returns `Ignore`
+    /// `foreign` and `editor` take no rules: dispatch returns `Ignore`
     /// before any lookup there, so a rule would be unreachable by
     /// construction — and accepting one would let a project vimrc claim keys
-    /// inside a Project Settings `LineEdit` or in Insert mode.
+    /// inside a Project Settings `LineEdit` or in the script editor.
     BarrierSurface(SurfaceId),
     /// The surface is an `editor.*` surface or an ancestor of one.
     MultiKeyOnEditorPath(SurfaceId),
@@ -260,8 +260,9 @@ impl BindingIndex {
     ///
     /// True for an `editor.*` surface **or an ancestor of one in the declared
     /// forest**. `panel` is `editor.nav`'s parent, so `panelmap panel <C-w>h`
-    /// is live in the editor — which is exactly why "reject on `editor.*`" is
-    /// not sufficient and this asks the forest instead.
+    /// would become a Normal-mode mapping in the editor ([`editor_keys`]),
+    /// which is exactly why "reject on `editor.*`" is not sufficient and this
+    /// asks the forest instead.
     pub(crate) fn editor_reachable(&self, surface: SurfaceId) -> bool {
         self.forest
             .ids()
@@ -808,6 +809,78 @@ pub(crate) fn apply_preset(index: &mut BindingIndex, registry: &ActionRegistry) 
             &mut diagnostics,
         );
     }
+}
+
+/// One key the panel layer gives the script editor in Normal mode.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct EditorKey {
+    pub(crate) lhs: KeyEvent,
+    /// The registry action the key runs, as `<Action>(name)`.
+    pub(crate) action: &'static str,
+}
+
+/// What [`editor_keys`] found: the keys that become engine mappings, and
+/// those whose rule cannot run from a mapping, with why.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct EditorKeys {
+    pub(crate) keys: Vec<EditorKey>,
+    pub(crate) skipped: Vec<(KeyEvent, String)>,
+}
+
+/// The Normal-mode keys the rules on `editor.nav` and its ancestors give the
+/// script editor, each resolved on [`super::providers::editor::nav_path`] as
+/// the panel plane resolved it when it acted in the editor. A key whose walk
+/// ends in `native`, in no rule or in a gated-out action gets no mapping:
+/// the engine and Godot get it as with no panel line. Only a verb that runs
+/// without panel focus (`host_invocable`) and takes no parameters can be
+/// the right side of a mapping.
+pub(crate) fn editor_keys(index: &BindingIndex, registry: &ActionRegistry) -> EditorKeys {
+    use super::providers::editor::{nav_path, EDITOR_NAV};
+    use super::resolve::{resolve, CandidateTarget, Resolution, ResolveInput};
+
+    let path = nav_path(index.forest());
+    let mut seen: Vec<KeyEvent> = Vec::new();
+    for surface in index.forest().path_from(EDITOR_NAV.id) {
+        for rule in index.rules_on(surface) {
+            if let [key] = rule.lhs.as_slice() {
+                if !seen.contains(key) {
+                    seen.push(*key);
+                }
+            }
+        }
+    }
+    let mut out = EditorKeys::default();
+    for key in seen {
+        let probes = super::keys::Probes::from_key(key);
+        let resolution = resolve(&ResolveInput {
+            probes: &probes,
+            path: &path,
+            index,
+            registry,
+        });
+        let Resolution::Run { candidates, .. } = resolution else {
+            continue;
+        };
+        let Some(candidate) = candidates.first() else {
+            continue;
+        };
+        match &candidate.target {
+            CandidateTarget::Action(_, spec) if !spec.host_invocable => out
+                .skipped
+                .push((key, format!("{} needs panel focus", spec.id))),
+            CandidateTarget::Action(_, spec) if !candidate.params.is_empty() => out
+                .skipped
+                .push((key, format!("{} has parameters", spec.id))),
+            CandidateTarget::Action(_, spec) => out.keys.push(EditorKey {
+                lhs: key,
+                action: spec.id,
+            }),
+            CandidateTarget::Shortcut(p) => out
+                .skipped
+                .push((key, format!("<Shortcut>({p}) is not dispatched"))),
+        }
+    }
+    out
 }
 
 /// The builtins plus the preset: the keyset of `panelmap preset`.
@@ -1462,14 +1535,14 @@ mod tests {
         let mut index = empty_index();
         for line in [
             "panelmap foreign <Esc> godotvim.focus.editor",
-            "panelmap editor.insert <C-h> godotvim.focus.left",
+            "panelmap editor <C-h> godotvim.focus.left",
         ] {
             assert_eq!(
                 user_reject(&mut index, line),
                 Some(RuleReject::BarrierSurface(if line.contains("foreign") {
                     "foreign"
                 } else {
-                    "editor.insert"
+                    "editor"
                 })),
                 "{line}"
             );
@@ -1487,7 +1560,7 @@ mod tests {
             .filter(|s| s.seal == Seal::Barrier)
             .map(|s| s.id)
             .collect();
-        assert_eq!(barriers, vec!["editor.insert", "foreign"]);
+        assert_eq!(barriers, vec!["editor", "foreign"]);
         for surface in barriers {
             assert_eq!(
                 user_reject(
@@ -1501,8 +1574,8 @@ mod tests {
 
     #[test]
     fn editor_reachable_surfaces_are_single_key_only() {
-        // `panel` is `editor.nav`'s declared parent, so a rule there is live
-        // while the script editor has focus. "Reject on editor.* surfaces"
+        // `panel` is `editor.nav`'s declared parent, so a rule there becomes
+        // a Normal-mode mapping in the script editor. "Reject on editor.* surfaces"
         // alone would miss it, which is why the predicate asks the FOREST.
         let mut index = empty_index();
         assert_eq!(
@@ -1527,7 +1600,7 @@ mod tests {
         // `Forest::overlay`. It must still be caught, because V8's multi-key
         // and grammar-prefix rejections are exactly what stop a user binding
         // `<C-w>` there and breaking `<C-w>s` inside the editor.
-        for surface in ["panel", "editor.nav", "editor.insert", "editor.completion"] {
+        for surface in ["panel", "editor.nav", "editor.completion"] {
             assert!(index.editor_reachable(surface), "{surface}");
         }
         for surface in [
@@ -1861,13 +1934,11 @@ mod tests {
             .expect("popup-open facts activate the overlay");
         let reg = registry();
         let probes = crate::actions::keys::Probes::from_key(ctrl('y'));
-        let claims = |_: KeyEvent| false;
         let resolution = crate::actions::resolve::resolve(&crate::actions::resolve::ResolveInput {
             probes: &probes,
             path: &path,
             index: &index,
             registry: &reg,
-            vim_claims: &claims,
         });
         assert_eq!(
             resolution,
@@ -2142,5 +2213,79 @@ mod tests {
         );
         assert_eq!(diagnostics, Vec::new());
         assert!(index.any_rule_targets(id));
+    }
+
+    // ── The script editor's Normal-mode keys ─────────────────────────
+
+    fn editor_actions(index: &BindingIndex) -> Vec<(KeyEvent, &'static str)> {
+        editor_keys(index, &registry())
+            .keys
+            .into_iter()
+            .map(|k| (k.lhs, k.action))
+            .collect()
+    }
+
+    #[test]
+    fn zero_config_gives_the_editor_no_keys() {
+        let found = editor_keys(&builtin_index(&registry()), &registry());
+        assert_eq!(found.keys, Vec::new());
+        assert_eq!(found.skipped, Vec::new());
+    }
+
+    #[test]
+    fn the_preset_gives_the_editor_the_four_focus_chords() {
+        let index = index_with_preset(&registry());
+        assert_eq!(
+            editor_actions(&index),
+            vec![
+                (ctrl('h'), "godotvim.focus.left"),
+                (ctrl('j'), "godotvim.focus.down"),
+                (ctrl('k'), "godotvim.focus.up"),
+                (ctrl('l'), "godotvim.focus.right"),
+            ]
+        );
+    }
+
+    #[test]
+    fn panelunmap_on_panel_gives_the_key_back() {
+        let mut index = index_with_preset(&registry());
+        user_ok(&mut index, "panelunmap panel <C-h>");
+        let keys = editor_actions(&index);
+        assert!(!keys.iter().any(|(k, _)| *k == ctrl('h')), "{keys:?}");
+        assert_eq!(keys.len(), 3);
+    }
+
+    #[test]
+    fn native_on_editor_nav_gives_the_key_back_for_the_editor_only() {
+        let mut index = index_with_preset(&registry());
+        user_ok(&mut index, "panelmap editor.nav <C-k> native");
+        let keys = editor_actions(&index);
+        assert!(!keys.iter().any(|(k, _)| *k == ctrl('k')), "{keys:?}");
+        assert_eq!(keys.len(), 3);
+    }
+
+    #[test]
+    fn an_editor_nav_rule_wins_over_the_panel_rule() {
+        let mut index = index_with_preset(&registry());
+        user_ok(
+            &mut index,
+            "panelmap editor.nav <C-h> godotvim.focus.editor",
+        );
+        let keys = editor_actions(&index);
+        assert!(
+            keys.contains(&(ctrl('h'), "godotvim.focus.editor")),
+            "{keys:?}"
+        );
+    }
+
+    #[test]
+    fn a_verb_that_needs_panel_focus_is_skipped_with_a_reason() {
+        let mut index = builtin_index(&registry());
+        user_ok(&mut index, "panelmap panel <C-n> godotvim.dock.search");
+        let found = editor_keys(&index, &registry());
+        assert_eq!(found.keys, Vec::new());
+        assert_eq!(found.skipped.len(), 1, "{:?}", found.skipped);
+        assert_eq!(found.skipped[0].0, ctrl('n'));
+        assert!(found.skipped[0].1.contains("godotvim.dock.search"));
     }
 }

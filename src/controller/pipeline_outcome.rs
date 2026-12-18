@@ -11,8 +11,7 @@ use vim_core::execution::host_api::ProcessResult;
 /// call sites: so the assertion has something real to bite on.
 ///
 /// `None` means the overlay did not claim the key, so `process_cycle_impl`
-/// falls through to `should_passthrough_key`, exactly as the transport's
-/// `None` did before the pipeline was unified.
+/// goes on to route it (`route::route_key`) as any other key.
 pub(crate) const fn outcome_for(disposition: Disposition) -> Option<PipelineOutcome> {
     match disposition {
         Disposition::Consume => Some(PipelineOutcome::CompletionConsumed),
@@ -28,6 +27,9 @@ pub(crate) enum PipelineOutcome {
     CompletionConsumed,
     CompletionDeferred,
     Passthrough,
+    /// Consumed with nothing run: a key that must reach neither Vim nor
+    /// Godot.
+    Swallowed,
     EngineConsumed(#[allow(dead_code)] ProcessResult),
     EngineIgnored(#[allow(dead_code)] ProcessResult),
 }
@@ -36,7 +38,10 @@ impl PipelineOutcome {
     pub(crate) fn should_mark_handled(&self) -> bool {
         matches!(
             self,
-            Self::VimdebugStep | Self::CompletionConsumed | Self::EngineConsumed(_)
+            Self::VimdebugStep
+                | Self::CompletionConsumed
+                | Self::Swallowed
+                | Self::EngineConsumed(_)
         )
     }
 
@@ -53,6 +58,7 @@ impl PipelineOutcome {
             Self::CompletionConsumed => "completion-consumed",
             Self::CompletionDeferred => "completion-deferred",
             Self::Passthrough => "passthrough",
+            Self::Swallowed => "swallowed",
             Self::EngineConsumed(_) => "engine-consumed",
             Self::EngineIgnored(_) => "engine-ignored",
         }
@@ -135,7 +141,7 @@ mod tests {
         ));
         assert!(
             outcome_for(Disposition::Ignore).is_none(),
-            "Ignore must fall through to should_passthrough_key, not claim the key"
+            "Ignore must go on to the route, not claim the key"
         );
         // The two obligations the mapping carries downstream: a deferred key
         // must NOT be marked handled (CodeEdit still needs the event), and a
@@ -150,6 +156,7 @@ mod tests {
         assert!(PipelineOutcome::CompletionConsumed.should_mark_handled());
         assert!(!PipelineOutcome::CompletionDeferred.should_mark_handled());
         assert!(!PipelineOutcome::Passthrough.should_mark_handled());
+        assert!(PipelineOutcome::Swallowed.should_mark_handled());
         assert!(PipelineOutcome::EngineConsumed(dummy_result()).should_mark_handled());
         assert!(!PipelineOutcome::EngineIgnored(dummy_result()).should_mark_handled());
     }
@@ -160,6 +167,7 @@ mod tests {
         assert!(PipelineOutcome::CompletionConsumed.may_have_moved_cursor());
         assert!(!PipelineOutcome::CompletionDeferred.may_have_moved_cursor());
         assert!(!PipelineOutcome::Passthrough.may_have_moved_cursor());
+        assert!(!PipelineOutcome::Swallowed.may_have_moved_cursor());
         assert!(PipelineOutcome::EngineConsumed(dummy_result()).may_have_moved_cursor());
         assert!(!PipelineOutcome::EngineIgnored(dummy_result()).may_have_moved_cursor());
     }
@@ -176,6 +184,7 @@ mod tests {
             "completion-deferred"
         );
         assert_eq!(PipelineOutcome::Passthrough.log_label(), "passthrough");
+        assert_eq!(PipelineOutcome::Swallowed.log_label(), "swallowed");
         assert_eq!(
             PipelineOutcome::EngineConsumed(dummy_result()).log_label(),
             "engine-consumed"

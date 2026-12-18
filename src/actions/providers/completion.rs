@@ -101,7 +101,6 @@ pub(crate) static EDITOR_COMPLETION: SurfaceSpec = SurfaceSpec {
     // Inert only while the surface never anchored; live from the first
     // overlay walk, so it is corrected here and audited by V-O3.
     refuses_positional: true,
-    yields_to_engine: false,
 };
 
 /// The popup, or a declination.
@@ -764,7 +763,6 @@ mod tests {
         assert_eq!(path.anchor, Anchor::Rootless);
         assert_eq!(path.caps, Caps::POPUP);
         assert_eq!(path.seal, Seal::Open);
-        assert!(!path.anchor_yields_to_engine);
         assert!(path.anchor_refuses_positional);
     }
 
@@ -808,13 +806,11 @@ mod tests {
         let key = crate::actions::keys::parse_lhs(notation).expect("parses")[0];
         let probes = crate::actions::keys::Probes::from_key(key);
         let reg = crate::actions::specs::registry();
-        let claims = |_: vim_core::keymap::KeyEvent| false;
         resolve(&ResolveInput {
             probes: &probes,
             path: &path,
             index,
             registry: &reg,
-            vim_claims: &claims,
         })
     }
 

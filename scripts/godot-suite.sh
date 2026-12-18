@@ -336,6 +336,10 @@ run_case() {
     [ ! -d "$fd/user" ] || { mkdir -p "$cd/$USERDIR"; cp -a "$fd/user/." "$cd/$USERDIR/"; }
     [ ! -d "$fd/home" ] || cp -a "$fd/home/." "$cd/home/"
     [ ! -f "$fd/project.godot" ] || cat "$fd/project.godot" >> "$cd/project/project.godot"
+    # Other files of Godot's config dir, such as the notice ledger.
+    if [ -d "$fd/config/godot" ]; then
+      cp -a "$fd/config/godot/." "$cd/config/godot/"
+    fi
     if [ -f "$fd/config/editor_settings.tres" ]; then
       cp "$fd/config/editor_settings.tres" "$cd/config/godot/editor_settings-$MINOR.tres"
     fi
@@ -404,6 +408,18 @@ problems_of() {
     local van
     van=$(vanilla_lines_for "$id")
     [ -z "$van" ] || p=$(grep -vxF -f <(printf '%s\n' "$van") <<< "$p" || true)
+  fi
+  local once n
+  once=$(case_line "$id" | sed -n 's/.*"log_once": *"\([^"\\]*\)".*/\1/p')
+  if [ -n "$once" ] && [ "$MODE" = run ]; then
+    n=$(grep -cE -- "$once" "$log" || true)
+    [ "$n" = 1 ] || p=$(printf '%s%slog_once: %s matched %s lines' "$p" "${p:+$'\n'}" "$once" "$n")
+  fi
+  local none
+  none=$(case_line "$id" | sed -n 's/.*"log_none": *"\([^"\\]*\)".*/\1/p')
+  if [ -n "$none" ] && [ "$MODE" = run ]; then
+    n=$(grep -cE -- "$none" "$log" || true)
+    [ "$n" = 0 ] || p=$(printf '%s%slog_none: %s matched %s lines' "$p" "${p:+$'\n'}" "$none" "$n")
   fi
   printf '%s' "$p"
 }

@@ -85,6 +85,9 @@ pub(crate) const CODE_COMPLETE_DELAY: &str = "text_editor/completion/code_comple
 // ─────────────────────────────────────────────────────────────────────────────
 
 pub(crate) const PASSTHROUGH_KEYS: &str = "plugins/GodotVim/input/passthrough_keys";
+/// Keys Vim acts on go to Vim even when Godot binds them too; off gives
+/// such a key to Godot.
+pub(crate) const VIM_KEYS_PRIORITY: &str = "plugins/GodotVim/input/vim_keys_priority";
 /// Android only: the Back key and gesture back act as Esc.
 pub(crate) const BACK_AS_ESCAPE: &str = "plugins/GodotVim/input/back_as_escape";
 

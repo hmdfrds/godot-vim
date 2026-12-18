@@ -112,8 +112,9 @@ pub(crate) struct Provider {
 
 /// Probe order. See the module docs — every position here is load-bearing.
 pub(crate) const PROVIDERS: &[Provider] = &[
-    // editor.nav / editor.insert — the attached CodeEdit, split by mode. First
-    // refusal on our own editor, before anything can claim it as a text input.
+    // editor (the attached CodeEdit, a Barrier) and editor.nav (rules only,
+    // never classified). First refusal on our own editor, before anything
+    // can claim it as a text input.
     editor::PROVIDER,
     // editor.completion, the autocomplete popup's keys, as an OVERLAY.
     // Position here is arbitrary and that is a property, not a hole: its
@@ -215,7 +216,6 @@ mod tests {
     use crate::actions::caps::Caps;
     use crate::actions::surface::fixtures::*;
     use crate::actions::surface::{Anchor, ChainNode, FocusChain, Seal, SurfaceId};
-    use vim_core::primitives::{Mode, Operator, VisualType};
 
     // ── The golden table ─────────────────────────────────────────────
     //
@@ -226,8 +226,7 @@ mod tests {
     // below, which is why a new surface must arrive with a fixture — a surface
     // with no fixture is a surface nobody proved disjoint.
 
-    const NAV: &[SurfaceId] = &["editor.nav", "panel"];
-    const INSERT: &[SurfaceId] = &["editor.insert"];
+    const EDITOR: &[SurfaceId] = &["editor"];
     const FOREIGN: &[SurfaceId] = &["foreign"];
     const PROMPT: &[SurfaceId] = &["prompt", "panel"];
     const SEARCH: &[SurfaceId] = &["searchbox", "panel"];
@@ -238,6 +237,10 @@ mod tests {
 
     const ATTACHED: i64 = 7;
 
+    /// Surfaces that hold rules and never probe: reached by parent links
+    /// (`panel`) or read at load (`editor.nav`).
+    const RULES_ONLY: &[SurfaceId] = &["panel", "editor.nav"];
+
     struct Case {
         what: &'static str,
         chain: FocusChain,
@@ -247,7 +250,7 @@ mod tests {
         anchor: Anchor,
     }
 
-    fn editor_chain(mode: Option<Mode>) -> FocusChain {
+    fn editor_chain() -> FocusChain {
         FocusChain {
             nodes: vec![
                 code_edit(ATTACHED),
@@ -255,7 +258,6 @@ mod tests {
                 plain("ScriptTextEditor", 102),
             ],
             attached_editor: Some(id(ATTACHED)),
-            editor_mode: mode,
             ..Default::default()
         }
     }
@@ -304,91 +306,11 @@ mod tests {
         let tree_caps = Caps::VNAV | Caps::HIERARCHY | Caps::ACTIVATE;
         let list_caps = Caps::VNAV | Caps::ACTIVATE;
         vec![
-            // ── The attached CodeEdit, one case per mode ──────────────
+            // ── The attached CodeEdit: one Barrier, whatever the mode ──
             Case {
-                what: "attached CodeEdit, no controller yet",
-                chain: editor_chain(None),
-                ids: NAV,
-                caps: Caps::TEXTENTRY,
-                seal: Seal::Open,
-                anchor: Anchor::Node(0),
-            },
-            Case {
-                what: "attached CodeEdit in Normal",
-                chain: editor_chain(Some(Mode::Normal)),
-                ids: NAV,
-                caps: Caps::TEXTENTRY,
-                seal: Seal::Open,
-                anchor: Anchor::Node(0),
-            },
-            Case {
-                what: "attached CodeEdit in Visual char",
-                chain: editor_chain(Some(Mode::Visual(VisualType::Char))),
-                ids: INSERT,
-                caps: Caps::TEXTENTRY,
-                seal: Seal::Barrier,
-                anchor: Anchor::Node(0),
-            },
-            Case {
-                what: "attached CodeEdit in Visual line",
-                chain: editor_chain(Some(Mode::Visual(VisualType::Line))),
-                ids: INSERT,
-                caps: Caps::TEXTENTRY,
-                seal: Seal::Barrier,
-                anchor: Anchor::Node(0),
-            },
-            Case {
-                what: "attached CodeEdit in Visual block",
-                chain: editor_chain(Some(Mode::Visual(VisualType::Block))),
-                ids: INSERT,
-                caps: Caps::TEXTENTRY,
-                seal: Seal::Barrier,
-                anchor: Anchor::Node(0),
-            },
-            Case {
-                what: "attached CodeEdit in Operator-pending",
-                chain: editor_chain(Some(Mode::OperatorPending(Operator::Delete))),
-                ids: INSERT,
-                caps: Caps::TEXTENTRY,
-                seal: Seal::Barrier,
-                anchor: Anchor::Node(0),
-            },
-            Case {
-                what: "attached CodeEdit in Insert — Ctrl+H is backspace",
-                chain: editor_chain(Some(Mode::Insert)),
-                ids: INSERT,
-                caps: Caps::TEXTENTRY,
-                seal: Seal::Barrier,
-                anchor: Anchor::Node(0),
-            },
-            Case {
-                what: "attached CodeEdit in Replace",
-                chain: editor_chain(Some(Mode::Replace)),
-                ids: INSERT,
-                caps: Caps::TEXTENTRY,
-                seal: Seal::Barrier,
-                anchor: Anchor::Node(0),
-            },
-            Case {
-                what: "attached CodeEdit in Virtual replace",
-                chain: editor_chain(Some(Mode::VirtualReplace)),
-                ids: INSERT,
-                caps: Caps::TEXTENTRY,
-                seal: Seal::Barrier,
-                anchor: Anchor::Node(0),
-            },
-            Case {
-                what: "attached CodeEdit on the command line",
-                chain: editor_chain(Some(Mode::CommandLine)),
-                ids: INSERT,
-                caps: Caps::TEXTENTRY,
-                seal: Seal::Barrier,
-                anchor: Anchor::Node(0),
-            },
-            Case {
-                what: "attached CodeEdit in Select — insert-like on purpose",
-                chain: editor_chain(Some(Mode::Select(VisualType::Char))),
-                ids: INSERT,
+                what: "attached CodeEdit",
+                chain: editor_chain(),
+                ids: EDITOR,
                 caps: Caps::TEXTENTRY,
                 seal: Seal::Barrier,
                 anchor: Anchor::Node(0),
@@ -399,7 +321,6 @@ mod tests {
                 chain: FocusChain {
                     nodes: vec![code_edit(9), plain("AddonPanel", 130)],
                     attached_editor: Some(id(ATTACHED)),
-                    editor_mode: Some(Mode::Normal),
                     ..Default::default()
                 },
                 ids: FOREIGN,
@@ -740,7 +661,6 @@ mod tests {
                 what: "a dock tree focused while an editor is attached elsewhere",
                 chain: FocusChain {
                     attached_editor: Some(id(ATTACHED)),
-                    editor_mode: Some(Mode::Normal),
                     ..dock_chain(tree("SceneTreeEditor", 176), "SceneTreeDock")
                 },
                 ids: DOCK,
@@ -814,10 +734,9 @@ mod tests {
                 anchor: Anchor::Rootless,
             },
             Case {
-                what: "no focus owner while an editor is attached and in Insert",
+                what: "no focus owner while an editor is attached",
                 chain: FocusChain {
                     attached_editor: Some(id(ATTACHED)),
-                    editor_mode: Some(Mode::Insert),
                     ..Default::default()
                 },
                 ids: UNKNOWN,
@@ -987,7 +906,8 @@ mod tests {
     fn the_golden_table_covers_every_declared_surface() {
         // A surface with no fixture is a surface nobody proved disjoint, so
         // this is what makes the partition audit meaningful rather than
-        // decorative. `panel` is excluded: it never classifies directly.
+        // decorative. `panel` and `editor.nav` are excluded: they never
+        // classify directly.
         let forest = forest();
         let table = golden();
         assert!(table.len() >= 40, "table has only {} rows", table.len());
@@ -1000,10 +920,9 @@ mod tests {
         // from silently joining an audit it cannot satisfy. Every surface
         // that DOES probe must still bring one, which is what makes the
         // partition audit below meaningful rather than decorative.
-        for id in forest
-            .ids()
-            .filter(|id| *id != "panel" && forest.get(id).is_none_or(|s| s.overlay.is_none()))
-        {
+        for id in forest.ids().filter(|id| {
+            !RULES_ONLY.contains(id) && forest.get(id).is_none_or(|s| s.overlay.is_none())
+        }) {
             assert!(
                 table.iter().any(|c| c.ids.first() == Some(&id)),
                 "no golden fixture resolves to '{id}'"
@@ -1047,20 +966,6 @@ mod tests {
                     case.what
                 ),
             }
-        }
-    }
-
-    #[test]
-    fn only_the_editor_surface_yields_to_the_engine() {
-        let forest = forest();
-        for case in golden() {
-            let path = forest.classify(&case.chain).expect("total");
-            assert_eq!(
-                path.anchor_yields_to_engine,
-                case.ids.first() == Some(&"editor.nav"),
-                "'{}' — arbitration is a property of the surface",
-                case.what
-            );
         }
     }
 
@@ -1146,7 +1051,7 @@ mod tests {
 
     fn legacy_of(surface: SurfaceId) -> Legacy {
         match surface {
-            "editor.nav" | "editor.insert" => Legacy::Editor,
+            "editor" | "editor.nav" => Legacy::Editor,
             // `dock.debugger` is a Tree like any other to today's classifier,
             // which is the whole point: the new surface refines where a key
             // lands without changing what the legacy code would have said.
@@ -1309,8 +1214,8 @@ mod tests {
         /// The shipped order, spelled out. Reordering `PROVIDERS` without
         /// updating this list fails here first, with the diff in the message.
         const SHIPPED: &[SurfaceId] = &[
+            "editor",
             "editor.nav",
-            "editor.insert",
             "editor.completion",
             "prompt",
             "searchbox",
@@ -1358,7 +1263,6 @@ mod tests {
                 probe: |_| None,
                 overlay: None,
                 on_key: None,
-                yields_to_engine: false,
                 refuses_positional: false,
             };
         static CYCLE_B: crate::actions::surface::SurfaceSpec =
@@ -1370,7 +1274,6 @@ mod tests {
                 probe: |_| None,
                 overlay: None,
                 on_key: None,
-                yields_to_engine: false,
                 refuses_positional: false,
             };
 
@@ -1458,8 +1361,8 @@ mod tests {
             // and the key is consumed while the user is typing a setting name.
             let broken = reordered(&[
                 "editor.completion",
+                "editor",
                 "editor.nav",
-                "editor.insert",
                 "prompt",
                 "searchbox",
                 "dock.filesystem",
@@ -1493,8 +1396,8 @@ mod tests {
             let broken = reordered(&[
                 "editor.completion",
                 "foreign",
+                "editor",
                 "editor.nav",
-                "editor.insert",
                 "prompt",
                 "searchbox",
                 "dock.filesystem",
@@ -1527,8 +1430,8 @@ mod tests {
 
             let broken = reordered(&[
                 "editor.completion",
+                "editor",
                 "editor.nav",
-                "editor.insert",
                 "searchbox",
                 "prompt",
                 "dock.filesystem",
@@ -1554,8 +1457,8 @@ mod tests {
 
             let broken = reordered(&[
                 "editor.completion",
+                "editor",
                 "editor.nav",
-                "editor.insert",
                 "prompt",
                 "searchbox",
                 "dock.debugger",
@@ -1589,8 +1492,8 @@ mod tests {
 
             let broken = reordered(&[
                 "editor.completion",
+                "editor",
                 "editor.nav",
-                "editor.insert",
                 "prompt",
                 "searchbox",
                 "dock.filesystem",
@@ -1608,8 +1511,8 @@ mod tests {
         }
 
         #[test]
-        fn editor_after_unknown_would_leak_ctrl_hjkl_into_insert_mode() {
-            let chain = editor_chain(Some(Mode::Insert));
+        fn editor_after_unknown_would_leak_ctrl_hjkl_into_the_script_editor() {
+            let chain = editor_chain();
 
             assert_eq!(
                 forest().classify(&chain).expect("total").seal,
@@ -1625,8 +1528,8 @@ mod tests {
                 "dock",
                 "foreign",
                 "unknown",
+                "editor",
                 "editor.nav",
-                "editor.insert",
                 "panel",
             ]);
             let wrong = broken.classify(&chain).expect("total");
@@ -1634,7 +1537,7 @@ mod tests {
             assert_eq!(
                 wrong.seal,
                 Seal::Open,
-                "Ctrl+H would stop being backspace mid-word"
+                "Ctrl+H would stop reaching the engine"
             );
         }
     }

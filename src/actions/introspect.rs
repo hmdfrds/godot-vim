@@ -112,7 +112,7 @@ pub(crate) fn list_report(
             // Printed anyway: "this surface exists and binds nothing" is the
             // answer to half the questions the listing is asked.
             let note = match seal {
-                Seal::Barrier => "  (barrier — takes no bindings)",
+                Seal::Barrier => "  (barrier: takes no bindings)",
                 _ => "  (no bindings)",
             };
             let _ = writeln!(out, "{surface}{note}");
@@ -154,6 +154,24 @@ pub(crate) fn list_report(
         }
     }
     let _ = writeln!(out, "--- {total} binding(s) ---");
+    let editor = super::bind::editor_keys(index, registry);
+    if !editor.keys.is_empty() || !editor.skipped.is_empty() {
+        let _ = writeln!(
+            out,
+            "--- in the script editor, typed in Normal mode (a mapping of your own that starts with the key wins) ---"
+        );
+        for key in &editor.keys {
+            let _ = writeln!(
+                out,
+                "  nnoremap {} <Action>({})",
+                key.lhs.to_vim_notation(),
+                key.action
+            );
+        }
+        for (key, why) in &editor.skipped {
+            let _ = writeln!(out, "  {}: not mapped: {why}", key.to_vim_notation());
+        }
+    }
     if !diagnostics.is_empty() {
         let _ = writeln!(
             out,
@@ -225,7 +243,6 @@ pub(crate) fn explain_report(
     overlay: Option<&SurfacePath>,
     index: &BindingIndex,
     registry: &ActionRegistry,
-    vim_claims: &dyn Fn(KeyEvent) -> bool,
 ) -> String {
     let mut out = String::new();
     let _ = writeln!(out, "--- panelmap {lhs} ---");
@@ -273,9 +290,8 @@ pub(crate) fn explain_report(
     }
     let _ = writeln!(
         out,
-        "facts: attached_editor={:?} mode={:?} in_filesystem_dock={} sibling_nav={} enter_submits={} prompt={}",
+        "facts: attached_editor={:?} in_filesystem_dock={} sibling_nav={} enter_submits={} prompt={}",
         chain.attached_editor,
-        chain.editor_mode,
         chain.in_filesystem_dock,
         chain.sibling_nav_control.is_some(),
         chain.enter_submits,
@@ -302,7 +318,27 @@ pub(crate) fn explain_report(
         probe_list.join(", ")
     );
 
-    explain_on_path(&mut out, path, &probes, index, registry, vim_claims);
+    explain_on_path(&mut out, path, &probes, index, registry);
+
+    // ── The script editor's Normal-mode mapping ──────────────────────
+    //
+    // The editor is a Barrier, so the live walk above always ends there. The
+    // panel layer still reaches it, as an engine mapping built from this
+    // walk (`bind::editor_keys`), so the report shows that walk too.
+    if path.ids.first() == Some(&super::providers::editor::EDITOR.id) {
+        let _ = writeln!(
+            out,
+            "\n--- in Normal mode, panel rules reach the script editor as engine mappings ---"
+        );
+        let nav = super::providers::editor::nav_path(index.forest());
+        explain_on_path(&mut out, &nav, &probes, index, registry);
+        let _ = writeln!(
+            out,
+            "A key that runs an action here, typed in Normal mode where a mapping applies, runs \
+             it as `nnoremap` to <Action>(name), unless a Normal-mode mapping of your own starts \
+             with it, which wins."
+        );
+    }
 
     // ── The counterfactual overlay ───────────────────────────────────
     //
@@ -325,7 +361,7 @@ pub(crate) fn explain_report(
             "overlay '{id}' ({when}) is not on the path this report sampled, and it cannot be \
              while the command line has focus. This is how the key would resolve if it were:"
         );
-        explain_on_path(&mut out, overlay_path, &probes, index, registry, vim_claims);
+        explain_on_path(&mut out, overlay_path, &probes, index, registry);
         let _ = writeln!(
             out,
             "A key no rule here claims goes to Godot's own popup actions first (Editor \
@@ -346,7 +382,6 @@ fn explain_on_path(
     probes: &Probes,
     index: &BindingIndex,
     registry: &ActionRegistry,
-    vim_claims: &dyn Fn(KeyEvent) -> bool,
 ) {
     // ── What is above me ─────────────────────────────────────────────
     let _ = writeln!(
@@ -360,8 +395,8 @@ fn explain_on_path(
     };
     let _ = writeln!(
         out,
-        "anchor: {anchor}  caps: {:?}  seal: {:?}  yields_to_engine: {}  refuses_positional: {}",
-        path.caps, path.seal, path.anchor_yields_to_engine, path.anchor_refuses_positional
+        "anchor: {anchor}  caps: {:?}  seal: {:?}  refuses_positional: {}",
+        path.caps, path.seal, path.anchor_refuses_positional
     );
 
     // ── Candidates, surface by surface ───────────────────────────────
@@ -478,7 +513,6 @@ fn explain_on_path(
         path,
         index,
         registry,
-        vim_claims,
     });
     match resolution {
         Resolution::Run {
@@ -526,8 +560,8 @@ fn explain_on_path(
 fn explain_stop(stop: Stop) -> String {
     match stop {
         Stop::Barrier => {
-            "the anchor surface is a barrier (a foreign text input, or the editor in an \
-             insert-like mode). Nothing is ever intercepted there."
+            "the anchor surface is a barrier (a foreign text input, or the script editor). \
+             Nothing is ever intercepted there."
                 .to_string()
         }
         Stop::Sealed(surface) => format!(
@@ -539,11 +573,6 @@ fn explain_stop(stop: Stop) -> String {
             "'{surface}' binds this key to `native`, which hands it back to Godot and terminates \
              the walk. `panelunmap` is the other verb: it removes the rule and lets the walk \
              continue to the parent surface."
-        ),
-        Stop::Yielded(key) => format!(
-            "the script editor has focus and the Vim engine claims {} — your own `:map` wins. \
-             Remove the mapping, or bind the panel action to a different chord.",
-            key.to_vim_notation()
         ),
         Stop::Exhausted => "no surface on the stack binds this key, or every candidate was \
              gated out by a missing capability (see above)."
@@ -572,14 +601,11 @@ mod tests {
         specs::registry()
     }
 
-    const NEVER: &dyn Fn(KeyEvent) -> bool = &|_| false;
-    const ALWAYS: &dyn Fn(KeyEvent) -> bool = &|_| true;
-
-    fn explain(lhs: &str, chain: &FocusChain, claims: &dyn Fn(KeyEvent) -> bool) -> String {
+    fn explain(lhs: &str, chain: &FocusChain) -> String {
         let reg = registry();
         let index = index_with_preset(&reg);
         let path = providers::forest().classify(chain).expect("total probe");
-        explain_report(lhs, chain, &path, None, &index, &reg, claims)
+        explain_report(lhs, chain, &path, None, &index, &reg)
     }
 
     /// The report the plugin builds for `:panelmap {keys}`: the live path
@@ -597,7 +623,7 @@ mod tests {
                 host_key: crate::actions::surface::HostKey::None,
             })
             .expect("the hypothetical facts activate the overlay");
-        explain_report(lhs, chain, &path, Some(&overlay), &index, &reg, NEVER)
+        explain_report(lhs, chain, &path, Some(&overlay), &index, &reg)
     }
 
     fn fs_chain() -> FocusChain {
@@ -633,15 +659,10 @@ mod tests {
         }
     }
 
-    fn explain_with(
-        index: &BindingIndex,
-        lhs: &str,
-        chain: &FocusChain,
-        claims: &dyn Fn(KeyEvent) -> bool,
-    ) -> String {
+    fn explain_with(index: &BindingIndex, lhs: &str, chain: &FocusChain) -> String {
         let reg = registry();
         let path = providers::forest().classify(chain).expect("total probe");
-        explain_report(lhs, chain, &path, None, index, &reg, claims)
+        explain_report(lhs, chain, &path, None, index, &reg)
     }
 
     #[test]
@@ -674,7 +695,7 @@ mod tests {
                 owner: MappingOwner::User,
                 desc: "under test".into(),
             });
-            let report = explain_with(&index, "q", &fs_chain(), NEVER);
+            let report = explain_with(&index, "q", &fs_chain());
             assert_eq!(
                 report.contains("eligible"),
                 dispatcher_can_fire(&target),
@@ -683,11 +704,10 @@ mod tests {
         }
     }
 
-    fn editor_chain(mode: Option<vim_core::primitives::Mode>) -> FocusChain {
+    fn editor_chain() -> FocusChain {
         FocusChain {
             nodes: vec![code_edit(7), plain("CodeTextEditor", 8)],
             attached_editor: Some(id(7)),
-            editor_mode: mode,
             ..Default::default()
         }
     }
@@ -712,8 +732,8 @@ mod tests {
     fn insta_like(report: &str) {
         let expected = "\
 --- panel bindings ---
+editor  (barrier: takes no bindings)
 editor.nav  (no bindings)
-editor.insert  (barrier — takes no bindings)
 editor.completion  (overlay: while the script editor is in an insert-like mode, seal: Open)
   panelmap editor.completion <C-n> godotvim.completion.next    [godotvim.completion]
   panelmap editor.completion <C-p> godotvim.completion.prev    [godotvim.completion]
@@ -742,7 +762,7 @@ dock  (parent: panel, seal: Open)
   panelmap <physical> dock / godotvim.dock.search    [preset]
   panelmap dock <CR> godotvim.item.activate    [preset]
   panelmap dock <Esc> godotvim.focus.editor    [preset]
-foreign  (barrier — takes no bindings)
+foreign  (barrier: takes no bindings)
 unknown  (no bindings)
 panel  (parent: -, seal: Open)
   panelmap <physical> <void> <norepeat> panel <C-h> godotvim.focus.left    [preset]
@@ -750,6 +770,11 @@ panel  (parent: -, seal: Open)
   panelmap <physical> <void> <norepeat> panel <C-k> godotvim.focus.up    [preset]
   panelmap <physical> <void> <norepeat> panel <C-l> godotvim.focus.right    [preset]
 --- 26 binding(s) ---
+--- in the script editor, typed in Normal mode (a mapping of your own that starts with the key wins) ---
+  nnoremap <C-h> <Action>(godotvim.focus.left)
+  nnoremap <C-j> <Action>(godotvim.focus.down)
+  nnoremap <C-k> <Action>(godotvim.focus.up)
+  nnoremap <C-l> <Action>(godotvim.focus.right)
 ";
         assert_eq!(report, expected);
     }
@@ -772,7 +797,7 @@ panel  (parent: -, seal: Open)
 
     #[test]
     fn it_explains_a_key_that_wins_on_the_deepest_surface() {
-        let report = explain("d", &fs_chain(), NEVER);
+        let report = explain("d", &fs_chain());
         assert!(
             report.contains("dock.filesystem -> dock -> panel"),
             "{report}"
@@ -786,7 +811,7 @@ panel  (parent: -, seal: Open)
 
     #[test]
     fn it_explains_a_key_that_falls_through_to_a_parent() {
-        let report = explain("j", &fs_chain(), NEVER);
+        let report = explain("j", &fs_chain());
         assert!(
             report.contains("dock.filesystem: no rule for this key"),
             "{report}"
@@ -808,32 +833,34 @@ panel  (parent: -, seal: Open)
             ],
             ..Default::default()
         };
-        let report = explain("l", &chain, NEVER);
+        let report = explain("l", &chain);
         assert!(report.contains("SKIPPED"), "{report}");
         assert!(report.contains("HIERARCHY"), "{report}");
         assert!(report.contains("NOT consumed"), "{report}");
     }
 
     #[test]
-    fn it_names_the_arbitration_seam_when_the_engine_wins() {
-        let report = explain(
-            "<C-h>",
-            &editor_chain(Some(vim_core::primitives::Mode::Normal)),
-            ALWAYS,
+    fn in_the_script_editor_it_names_the_barrier_and_the_engine_mapping() {
+        let report = explain("<C-h>", &editor_chain());
+        assert!(report.contains("barrier"), "{report}");
+        assert!(
+            report.contains("panel rules reach the script editor as engine mappings"),
+            "{report}"
         );
-        assert!(report.contains("your own `:map` wins"), "{report}");
+        assert!(
+            report.contains("runs: godotvim.focus.left on 'panel'"),
+            "{report}"
+        );
+        assert!(
+            report.contains("of your own starts with it, which wins"),
+            "{report}"
+        );
     }
 
     #[test]
-    fn it_names_the_barrier_in_an_insert_like_mode() {
-        for mode in [
-            vim_core::primitives::Mode::Insert,
-            vim_core::primitives::Mode::Replace,
-            vim_core::primitives::Mode::CommandLine,
-        ] {
-            let report = explain("<C-h>", &editor_chain(Some(mode)), NEVER);
-            assert!(report.contains("barrier"), "{mode:?}: {report}");
-        }
+    fn outside_the_script_editor_there_is_no_engine_mapping_section() {
+        let report = explain("<C-h>", &fs_chain());
+        assert!(!report.contains("engine mappings"), "{report}");
     }
 
     #[test]
@@ -843,10 +870,10 @@ panel  (parent: -, seal: Open)
             sibling_nav_control: Some(id(9)),
             ..Default::default()
         };
-        let report = explain("x", &chain, NEVER);
+        let report = explain("x", &chain);
         assert!(report.contains("sealed"), "{report}");
         // …and the same surface passes a chord straight through to `panel`.
-        let chord = explain("<C-l>", &chain, NEVER);
+        let chord = explain("<C-l>", &chain);
         assert!(
             chord.contains("runs: godotvim.focus.right on 'panel'"),
             "{chord}"
@@ -856,7 +883,7 @@ panel  (parent: -, seal: Open)
     #[test]
     fn it_reports_the_void_policy_on_the_panel_chords() {
         let chain = FocusChain::default();
-        let report = explain("<C-h>", &chain, NEVER);
+        let report = explain("<C-h>", &chain);
         assert!(report.contains("<no focus owner>"), "{report}");
         assert!(report.contains("rootless"), "{report}");
         assert!(report.contains("consumed ALWAYS (void)"), "{report}");
@@ -875,7 +902,7 @@ panel  (parent: -, seal: Open)
         // carries up to three. That was acknowledged only in a source comment
         // addressed to the maintainer; on Colemak the user was simply given a
         // confident answer to a question they did not ask.
-        let report = explain("j", &fs_chain(), NEVER);
+        let report = explain("j", &fs_chain());
         assert!(report.contains("probes: j (as typed only"), "{report}");
         assert!(report.contains("Latin collapse"), "{report}");
         assert!(report.contains("US-QWERTY position"), "{report}");
@@ -891,7 +918,7 @@ panel  (parent: -, seal: Open)
         // about, or a user reading two reports side by side cannot tell them
         // apart.
         for (lhs, rendered) in [("<C-h>", "probes: <C-h> "), ("<CR>", "probes: <CR> ")] {
-            let report = explain(lhs, &fs_chain(), NEVER);
+            let report = explain(lhs, &fs_chain());
             assert!(report.contains(rendered), "{lhs}: {report}");
         }
     }
@@ -902,7 +929,7 @@ panel  (parent: -, seal: Open)
         // Dvorak the QWERTY-D position emits `e`, so `e` in the FileSystem
         // dock is `godotvim.fs.delete` — and `:panelmap e` would otherwise say
         // "no surface on the stack binds this key".
-        let report = explain("j", &fs_chain(), NEVER);
+        let report = explain("j", &fs_chain());
         assert!(
             report.contains(
                 "dock.filesystem: reachable positionally from another physical key on \
@@ -932,11 +959,7 @@ panel  (parent: -, seal: Open)
         // would replace the old lie with a new one — a Dvorak user would be
         // told `Ctrl+d` might be panel-left, which is exactly the outcome
         // `refuses_positional` exists to prevent.
-        let report = explain(
-            "<C-h>",
-            &editor_chain(Some(vim_core::primitives::Mode::Normal)),
-            NEVER,
-        );
+        let report = explain("<C-h>", &editor_chain());
         assert!(
             report.contains("refuses_positional: true"),
             "fixture must be on the surface that refuses: {report}"
@@ -967,7 +990,7 @@ panel  (parent: -, seal: Open)
         // SHIPPED rule is both — which is exactly why dropping the `Char(_)`
         // arm survived until this test existed.
         let index = index_with("panelmap <physical> dock <Tab> godotvim.item.activate");
-        let report = explain_with(&index, "j", &fs_chain(), NEVER);
+        let report = explain_with(&index, "j", &fs_chain());
         let shadows = shadow_lines(&report);
         assert!(!shadows.is_empty(), "{report}");
         assert!(
@@ -986,7 +1009,7 @@ panel  (parent: -, seal: Open)
         // conflict that does not exist. No shipped rule on this path is a
         // single Char without `<physical>`, so the flag check was unpinned.
         let index = index_with("panelmap dock q godotvim.item.activate");
-        let report = explain_with(&index, "j", &fs_chain(), NEVER);
+        let report = explain_with(&index, "j", &fs_chain());
         let shadows = shadow_lines(&report);
         assert!(!shadows.is_empty(), "{report}");
         assert!(
@@ -1009,7 +1032,7 @@ panel  (parent: -, seal: Open)
     fn it_refuses_an_unparseable_key_instead_of_guessing() {
         // Nine keys: over `MAX_KEY_SEQUENCE_LEN`, so `parse_lhs` rejects it
         // rather than silently truncating into a binding nobody wrote.
-        let report = explain("abcdefghi", &fs_chain(), NEVER);
+        let report = explain("abcdefghi", &fs_chain());
         assert!(report.contains("cannot parse"), "{report}");
         assert!(
             !report.contains("surface stack"),
@@ -1023,13 +1046,13 @@ panel  (parent: -, seal: Open)
         // keys. Explaining a sequence needs the pending buffer, which the
         // shell plane does not have yet, so the report says which key it
         // answered for instead of inventing a walk.
-        let report = explain("<C-", &fs_chain(), NEVER);
+        let report = explain("<C-", &fs_chain());
         assert!(report.contains("first key only"), "{report}");
     }
 
     #[test]
     fn it_reports_an_unbound_key_as_unbound() {
-        let report = explain("q", &fs_chain(), NEVER);
+        let report = explain("q", &fs_chain());
         assert!(
             report.contains("no surface on the stack binds this key"),
             "{report}"
@@ -1038,7 +1061,7 @@ panel  (parent: -, seal: Open)
 
     #[test]
     fn caps_are_printed_so_a_gate_is_diagnosable() {
-        let report = explain("d", &fs_chain(), NEVER);
+        let report = explain("d", &fs_chain());
         // The path's caps must be printed in full: a gate the user cannot see
         // is indistinguishable from an unbound key.
         for bit in ["VNAV", "HIERARCHY", "ACTIVATE", "FILEOPS"] {
@@ -1056,7 +1079,7 @@ panel  (parent: -, seal: Open)
     #[test]
     fn a_named_key_round_trips_through_the_explainer() {
         let chain = fs_chain();
-        let report = explain("<CR>", &chain, NEVER);
+        let report = explain("<CR>", &chain);
         assert!(report.contains("runs: godotvim.item.activate"), "{report}");
     }
 
@@ -1122,7 +1145,7 @@ panel  (parent: -, seal: Open)
                 host_key: crate::actions::surface::HostKey::None,
             })
             .expect("active");
-        let report = explain_report("<C-j>", &chain, &path, Some(&overlay), &index, &reg, NEVER);
+        let report = explain_report("<C-j>", &chain, &path, Some(&overlay), &index, &reg);
         assert!(report.contains("the vim engine is skipped"), "{report}");
         assert!(report.contains("(handoff)"), "{report}");
     }
@@ -1254,14 +1277,14 @@ panel  (parent: -, seal: Open)
         let index = index_with("panelmap dock.filesystem dd godotvim.fs.delete");
         let chain = fs_chain();
         let path = providers::forest().classify(&chain).expect("total probe");
-        let report = explain_report("d", &chain, &path, None, &index, &reg, NEVER);
+        let report = explain_report("d", &chain, &path, None, &index, &reg);
         assert!(report.contains("dock.filesystem: RESERVED"), "{report}");
         assert!(report.contains("waits timeoutlen for: dd"), "{report}");
     }
 
     #[test]
     fn the_explainer_says_nothing_about_reservations_for_an_unreserved_key() {
-        let report = explain("j", &fs_chain(), NEVER);
+        let report = explain("j", &fs_chain());
         assert!(!report.contains("RESERVED"), "{report}");
     }
 
@@ -1272,7 +1295,14 @@ panel  (parent: -, seal: Open)
         // regression guard for reading the RHS instead of the arena.
         let reg = registry();
         let report = list_report(&index_with_preset(&reg), &reg, &[]);
-        assert!(!report.contains("<Action>("), "{report}");
+        // The script editor's mappings print `<Action>(name)` on purpose.
+        for line in report.lines().filter(|l| l.contains("panelmap ")) {
+            assert!(!line.contains("<Action>("), "{line}");
+        }
+        assert!(
+            !(0..10).any(|d| report.contains(&format!("<Action>({d}"))),
+            "{report}"
+        );
     }
 
     #[test]

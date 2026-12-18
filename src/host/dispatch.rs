@@ -457,7 +457,7 @@ pub(crate) fn execute(
             // GodotVimCore`, and this runs inside a `&mut controller` borrow.
             // The hop costs zero frames and runs after apply_ui_update and
             // set_input_as_handled; the plugin draws the UI again after it.
-            if name.contains('.') && !name.contains('/') {
+            if crate::actions::action::is_registry_name(name) {
                 pending_ui_actions.push(
                     crate::bridge::godot_host::PendingUiAction::RunRegistryAction {
                         name: name.clone(),

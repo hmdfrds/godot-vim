@@ -108,7 +108,6 @@ pub(crate) static DOCK_DEBUGGER: SurfaceSpec = SurfaceSpec {
     overlay: None,
     on_key: None,
     refuses_positional: false,
-    yields_to_engine: false,
 };
 
 /// The debugger tree, as questions and commands.
@@ -576,7 +575,6 @@ mod tests {
         // The whole of "inherits j/k/h/l, /, <CR> and <Esc>", as one link.
         assert_eq!(DOCK_DEBUGGER.parent, Some("dock"));
         assert_eq!(DOCK_DEBUGGER.seal, Seal::Open);
-        assert!(!DOCK_DEBUGGER.yields_to_engine);
         assert!(!DOCK_DEBUGGER.refuses_positional);
     }
 

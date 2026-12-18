@@ -2977,7 +2977,7 @@ S	nnoremap x :so f<Cmd>m<CR><C-u>
 S	nnoremap x :nnoremap y Z<Cmd>m<CR><C-u>
 S	nnoremap x :let mapleader=","<Cmd>m<CR><C-u>
 S	nnoremap x :set langmap=q:<Cmd>e!<CR><Esc>
-S	nnoremap x :sethandler <C-a> n:ide<Cmd>m<CR><C-u>
+S	nnoremap x :sethandler <lt>C-a> n:ide<Cmd>m<CR><C-u>
 S	vnoremap x :so f<Cmd>m<CR><C-u>
 K	nnoremap x :noh<Cmd>noh<CR><C-u>
 K	nnoremap x :<Cmd>noh<CR>
@@ -3102,7 +3102,7 @@ S	nnoremap x :mapclear<CR>
 S	nnoremap x :iabbrev teh the<CR>
 S	nnoremap x :unabbreviate teh<CR>
 S	nnoremap x :abclear<CR>
-S	nnoremap x :sethandler n:ide<CR>
+S	nnoremap x :sethandler <lt>C-a> n:ide<CR>
 S	nnoremap x :let mapleader = ','<CR>
 S	nnoremap x :set langmap=q:<CR>
 S	nnoremap x :setlocal shell=/bin/evil<CR>

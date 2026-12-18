@@ -1,0 +1,1 @@
+plugins/GodotVim/input/passthrough_keys = "<C-S-x>,<C-a>"

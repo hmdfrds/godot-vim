@@ -490,6 +490,55 @@ fn the_flag_gates_keys_pokes_the_timeout_attach_and_detach_only_during_the_actio
     assert!(!in_flight(), "cleared on unwind");
 }
 
+/// A key pressed while Godot's own Save runs, by either key handler, is
+/// consumed and never reaches the engine.
+#[test]
+fn a_key_pass_while_an_action_runs_is_consumed_without_the_engine() {
+    let act = || Act {
+        action: (),
+        menu: FileOp::Save,
+        before: Before::default(),
+    };
+    let mut h = Harness::new("abc\n");
+    let mut consumed = false;
+    run(act(), |()| {
+        let ended = key_pass(
+            &mut (&mut h, &mut consumed),
+            "test",
+            |(_, consumed)| **consumed = true,
+            |(h, _)| h.feed("x"),
+            |_| unreachable!("nothing panicked"),
+        );
+        assert_eq!(ended, KeyPass::Gated);
+        true
+    });
+    assert!(consumed);
+    assert_eq!(h.text(), "abc\n", "the engine was not entered");
+    let ended = key_pass(&mut h, "test", |_| unreachable!(), |h| h.feed("x"), |_| {});
+    assert_eq!(ended, KeyPass::Ran);
+    assert_eq!(h.text(), "bc\n");
+}
+
+/// A pass that panics halfway is recovered, and the next key works.
+#[test]
+fn a_panicking_key_pass_is_recovered_and_the_next_key_works() {
+    let mut h = Harness::new("abc\n");
+    let ended = key_pass(
+        &mut h,
+        "test",
+        |_| unreachable!(),
+        |h| {
+            h.feed("d");
+            panic!("a pass that panics with an operator pending");
+        },
+        |h| h.engine_mut().emergency_reset(),
+    );
+    assert_eq!(ended, KeyPass::Recovered);
+    assert_eq!(h.engine().mode(), vim_core::primitives::Mode::Normal);
+    key_pass(&mut h, "test", |_| unreachable!(), |h| h.feed("x"), |_| {});
+    assert_eq!(h.text(), "bc\n", "x deletes a character, not a d motion");
+}
+
 #[test]
 fn evidence_is_recorded_while_the_flag_is_set() {
     let mut h = Harness::deferring_files("x\n");
@@ -745,13 +794,13 @@ fn a_refused_route_acts_on_nothing() {
     }
 }
 
-/// Edits after `:w` in the same mapping land in the save, and the message
-/// says so.
+/// Edits after `:w` in the same command line land in the save, and the
+/// message says so: vim-core runs the whole line before the host sees the
+/// write.
 #[test]
 fn edits_after_w_in_the_same_command_are_named() {
     let mut h = Harness::deferring_files("one\n");
-    h.feed("ix<Esc>:w<CR>");
-    h.feed("x");
+    h.feed("ix<Esc>:w | normal x<CR>");
     let mut port = MockPort::new(&mut h);
     let op = port.enqueue().unwrap();
     turn_and_finish(&mut port, op.id, godot_saves);
@@ -788,16 +837,22 @@ fn q_is_answered_before_its_close_and_leaves_the_queue_empty() {
     );
 }
 
-/// `:w` then `:q` before the save ran: E37 waits for the Close, which then
-/// finds the buffer saved.
+/// `:w` then `:q` typed before the save ran: vim-core holds the `:q`
+/// until the save is answered, so it finds the buffer saved.
 #[test]
 fn q_behind_a_pending_save_is_not_e37() {
     let mut h = Harness::deferring_files("one\n");
     h.feed("ix<Esc>:w<CR>:q<CR>");
     let mut port = MockPort::new(&mut h);
     let save = port.enqueue().unwrap();
-    assert_eq!(with_queue(|q| q.queued_len()), 1, "the :q is queued");
-    let close = turn_and_finish(&mut port, save.id, godot_saves).unwrap();
+    assert_eq!(
+        with_queue(|q| q.queued_len()),
+        0,
+        "the :q waits in vim-core"
+    );
+    assert_eq!(port.h.pending_requests(), 1);
+    assert!(turn_and_finish(&mut port, save.id, godot_saves).is_none());
+    let close = port.enqueue().expect("the held :q ran after the save");
     assert_eq!(close.step, FileStep::Close);
     turn_and_finish(&mut port, close.id, |port| {
         port.tree_exited();
@@ -807,8 +862,9 @@ fn q_behind_a_pending_save_is_not_e37() {
     assert_eq!(with_queue(|q| q.state()), HeadState::Idle);
 }
 
-/// The same keys in two passes (two batches) with the save refused: the
-/// Close decides E37 when it runs, once, and closes nothing.
+/// `:q` typed while a save is queued, the save refused: the `:q` runs
+/// when the refusal is answered, while the save still finishes, so its
+/// Close is queued and decides E37 when it runs, once, closing nothing.
 #[test]
 fn q_behind_a_failed_save_of_another_pass_gives_one_e37_and_closes_nothing() {
     let mut h = Harness::deferring_files("one\n");
@@ -816,8 +872,9 @@ fn q_behind_a_failed_save_of_another_pass_gives_one_e37_and_closes_nothing() {
     let mut port = MockPort::new(&mut h);
     let save = port.enqueue().unwrap();
     port.h.feed(":q<CR>");
-    assert!(port.enqueue().is_none(), "queued behind the save");
-    let close = turn_and_finish(&mut port, save.id, |_| false).unwrap();
+    assert!(port.enqueue().is_none(), "held behind the save");
+    assert!(turn_and_finish(&mut port, save.id, |_| false).is_none());
+    let close = port.enqueue().expect("the held :q made a Close");
     let completions = port.completions;
     turn(&mut port, close.id, |_| panic!("E37 closes nothing"));
     assert_eq!(port.completions, completions + 1);
@@ -869,7 +926,7 @@ fn a_failed_save_drops_the_rest_of_its_line() {
 fn a_batch_cancel_runs_typed_keys_after_the_failing_op() {
     let mut h = Harness::deferring_files("one two\n");
     h.feed(":w | q<CR>");
-    h.type_ahead("x");
+    h.feed("x");
     let mut port = MockPort::new(&mut h);
     let save = port.enqueue().unwrap();
     let rest = with_queue(|q| q.queued())[0].request.unwrap();
@@ -1011,16 +1068,21 @@ fn a_close_godot_did_not_run_is_reported() {
     assert_eq!(port.reports, ["not closed: Godot's Close did not run"]);
 }
 
-/// Keys typed between `:q` and its frame left Visual mode on: the detach
-/// the Close causes still runs the Esc pipeline.
+/// A key typed between `:q` and its frame runs when the Close is answered,
+/// before Godot closes the tab: the detach the Close causes still runs the
+/// Esc pipeline.
 #[test]
 fn a_detach_during_a_close_runs_the_esc_pipeline() {
     let mut h = Harness::deferring_files("one two\n");
     h.feed(":q<CR>v");
-    assert!(h.mode().is_visual());
+    assert!(h.mode().is_normal(), "the v waits for the :q");
     let mut port = MockPort::new(&mut h);
     let op = port.enqueue().unwrap();
     turn(&mut port, op.id, |port| {
+        assert!(
+            port.h.mode().is_visual(),
+            "the v ran when the :q was answered"
+        );
         port.tree_exited();
         true
     });
@@ -1028,19 +1090,24 @@ fn a_detach_during_a_close_runs_the_esc_pipeline() {
     reset();
 }
 
-/// Ops queued behind a Close of the same editor go with its detach.
+/// Ops queued behind a Close of the same editor go with its detach. A
+/// `:w` typed after the `:q` runs when the Close is answered, and its save
+/// is queued before Godot closes the tab (`prepare_file_op`).
 #[test]
 fn ops_behind_a_close_go_with_its_detach() {
     let mut h = Harness::deferring_files("one\n");
     h.feed(":q<CR>:w<CR>");
     let mut port = MockPort::new(&mut h);
     let close = port.enqueue().unwrap();
-    let behind = with_queue(|q| q.queued())[0].request.unwrap();
-    assert!(port.h.has_pending_request(behind));
+    assert_eq!(port.h.pending_requests(), 1, "the :w waits for the :q");
+    let mut behind = None;
     turn(&mut port, close.id, |port| {
+        assert!(port.enqueue().is_none());
+        behind = with_queue(|q| q.queued()).first().and_then(|op| op.request);
         port.tree_exited();
         true
     });
+    let behind = behind.expect("the held :w was queued behind the Close");
     assert!(!port.h.has_pending_request(behind), "cancelled silently");
     assert!(finish(&mut port, close.id).is_none());
 }
@@ -1050,7 +1117,7 @@ fn ops_behind_a_close_go_with_its_detach() {
 #[test]
 fn panic_recovery_while_finishing() {
     let mut h = Harness::deferring_files("one\n");
-    h.feed("ix<Esc>:w<CR>:w<CR>");
+    h.feed("ix<Esc>:w | w<CR>");
     let mut port = MockPort::new(&mut h);
     let op = port.enqueue().unwrap();
     turn(&mut port, op.id, godot_saves);
@@ -1067,15 +1134,15 @@ fn panic_recovery_while_finishing() {
 }
 
 /// A panic inside the Godot action still ends the op: the flag clears, the
-/// request gets its error, and the op queued behind it runs.
+/// request gets its error, and a `:w` typed behind it runs and is queued.
 #[test]
 fn a_panic_in_the_action_ends_the_op_and_the_next_runs() {
     let mut h = Harness::deferring_files("one\n");
     h.feed("ix<Esc>:w<CR>");
     let mut port = MockPort::new(&mut h);
     let save = port.enqueue().unwrap();
-    port.h.feed(":q<CR>");
-    assert!(port.enqueue().is_none(), "queued behind the save");
+    port.h.feed(":w<CR>");
+    assert!(port.enqueue().is_none(), "held behind the save");
     let Fire::Run(op) = with_queue(|q| fire(q, save.id, false)) else {
         panic!("not armed");
     };
@@ -1085,23 +1152,24 @@ fn a_panic_in_the_action_ends_the_op_and_the_next_runs() {
     let outcome = run_guarded(act, |()| -> bool { panic!("in the action") });
     assert!(!in_flight());
     assert!(with_queue(|q| q.ended(save.id, outcome)));
-    let close = finish(&mut port, save.id).expect("the :q runs next");
+    assert!(finish(&mut port, save.id).is_none());
+    let next = port.enqueue().expect("the held :w runs next");
     assert_eq!(
         error_text(&port.status()),
         "not written: Godot's Save did not run"
     );
     assert!(!port.h.has_pending_request(save.request.unwrap()));
 
-    let Fire::Run(op) = with_queue(|q| fire(q, close.id, false)) else {
+    let Fire::Run(op) = with_queue(|q| fire(q, next.id, false)) else {
         panic!("not armed");
     };
     let outcome = match prepare(&mut port, &op) {
         Prepared::Act(act) => run_guarded(act, |()| -> bool { panic!("in the action") }),
         Prepared::Done(outcome) => outcome,
-        _ => panic!("no close"),
+        _ => panic!("no action"),
     };
-    assert!(with_queue(|q| q.ended(close.id, outcome)));
-    assert!(finish(&mut port, close.id).is_none());
+    assert!(with_queue(|q| q.ended(next.id, outcome)));
+    assert!(finish(&mut port, next.id).is_none());
     assert_eq!(with_queue(|q| q.state()), HeadState::Idle);
 }
 
@@ -1243,13 +1311,19 @@ fn a_failed_switch_drops_the_rest_of_its_line() {
 
 // ── :q! behind a write ──────────────────────────────────────────────────
 
-/// `:w | q!`, `:w<CR>:q!<CR>` and a mapping of it: the discard is queued
-/// behind the write, so Godot's Save writes the buffer first and only then
-/// does the discard put the written file back and close, as Vim runs a `|`
-/// line and a mapping in order (`ex_docmd.c` `do_one_cmd`).
+/// `:w | q!`, `:w<CR>:q!<CR>` and a mapping of it: the discard runs behind
+/// the write, so Godot's Save writes the buffer first and only then does
+/// the discard put the written file back and close, as Vim runs a `|` line
+/// and a mapping in order (`ex_docmd.c` `do_one_cmd`). The `|` line queues
+/// both at once; otherwise vim-core holds the `:q!` until the write is
+/// answered, and it is queued then, behind the finishing save.
 #[test]
 fn a_discard_runs_behind_the_write_before_it() {
-    for keys in [":w | q!<CR>", ":w<CR>:q!<CR>", "gW"] {
+    for (keys, one_line) in [
+        (":w | q!<CR>", true),
+        (":w<CR>:q!<CR>", false),
+        ("gW", false),
+    ] {
         let mut h = Harness::deferring_files("one\n");
         h.source_between_entries("nnoremap gW :w<CR>:q!<CR>");
         h.feed("ix<Esc>");
@@ -1258,10 +1332,14 @@ fn a_discard_runs_behind_the_write_before_it() {
         let save = port.enqueue().unwrap_or_else(|| panic!("{keys}"));
         assert_eq!(save.step, FileStep::Save, "{keys}");
         let queued = with_queue(|q| q.queued());
-        assert_eq!(queued.len(), 1, "{keys}");
-        assert_eq!(queued[0].step, FileStep::Discard, "{keys}");
-        let discard = turn_and_finish(&mut port, save.id, godot_saves).unwrap();
-        assert_eq!(discard.id, queued[0].id, "{keys}");
+        assert_eq!(queued.len(), usize::from(one_line), "{keys}");
+        let discard = turn_and_finish(&mut port, save.id, godot_saves)
+            .or_else(|| port.enqueue())
+            .unwrap_or_else(|| panic!("{keys}: no discard"));
+        assert_eq!(discard.step, FileStep::Discard, "{keys}");
+        if one_line {
+            assert_eq!(discard.id, queued[0].id, "{keys}");
+        }
         assert_eq!(
             port.file,
             OwnFile::Disk(Some("xone\n".to_owned())),
@@ -1383,7 +1461,6 @@ fn plugin_handlers_check_the_flag_they_should() {
         &rest[..end]
     };
     let gated_handlers = [
-        ("handle_gui_input", "Handler::Key"),
         ("on_text_changed", "Handler::TextPoke"),
         ("on_text_set", "Handler::TextPoke"),
         ("on_caret_changed", "Handler::CaretPoke"),
@@ -1425,12 +1502,14 @@ fn plugin_handlers_check_the_flag_they_should() {
         "on_project_settings_changed",
         "on_editor_settings_notified",
         "on_editor_theme_changed",
+        "flush_key_notices",
     ];
     let mut funcs = func_names(src);
     funcs.sort();
     let mut listed: Vec<String> = gated_handlers
         .iter()
         .map(|(name, _)| *name)
+        .chain(["handle_gui_input"])
         .chain(ungated)
         .map(str::to_owned)
         .collect();
@@ -1448,6 +1527,18 @@ fn plugin_handlers_check_the_flag_they_should() {
     for name in ungated {
         assert!(!body(name).contains("gated("), "{name} must not be gated");
     }
+    // Key passes go through `key_pass`, which checks `gated(Handler::Key)`.
+    assert!(body("handle_gui_input").contains("self.run_key_pass("));
+    assert!(body("run_key_pass").contains("Self::recover_controller_from_panic"));
+    let input = include_str!("../input.rs");
+    let early = &input[input.find("fn early_route(").expect("early_route")..];
+    let early = &early[..early.find("\n    }\n").expect("end of early_route")];
+    assert!(early.contains("self.run_key_pass("), "{early}");
+    assert!(!early.contains("panic_guard("));
+    let own = include_str!("../file_ops.rs");
+    let pass = &own[own.find("fn key_pass<").expect("key_pass")..];
+    let pass = &pass[..pass.find("\n}\n").expect("end of key_pass")];
+    assert!(pass.contains("gated(Handler::Key)"));
     let sync = include_str!("../../controller/sync.rs");
     assert!(
         !sync.contains("in_flight"),
@@ -1603,4 +1694,126 @@ fn written_since_names_each_moved_tab_once() {
         tab(5, "res://new.gd", 1),
     ];
     assert_eq!(written_since(&before, &after), ["res://a.gd"]);
+}
+
+// ── Keys held behind a file request ─────────────────────────────────────
+
+fn holds_for_a_file(h: &Harness) -> bool {
+    h.engine().key_hold() == Some(vim_core::keymap::KeyHold::FileRequest)
+}
+
+/// A key typed while a save is armed waits in vim-core and runs after the
+/// save is answered, so the save writes the text from before it.
+#[test]
+fn a_key_typed_while_an_op_is_armed_runs_after_it() {
+    let mut h = Harness::deferring_files("one\n");
+    h.feed("ix<Esc>:w<CR>");
+    let mut port = MockPort::new(&mut h);
+    let save = port.enqueue().unwrap();
+    port.h.feed("x");
+    assert_eq!(port.h.text(), "xone\n", "the x waits");
+    assert!(holds_for_a_file(port.h));
+    assert!(turn_and_finish(&mut port, save.id, godot_saves).is_none());
+    assert_eq!(port.file, OwnFile::Disk(Some("xone\n".to_owned())));
+    assert_eq!(port.h.text(), "one\n", "the x ran after the save");
+    assert!(!port.h.engine().holds_keys());
+}
+
+/// `:w | bn | w`: three requests, one batch; a typed key waits for the
+/// whole line, until the last save is answered.
+#[test]
+fn a_typed_key_waits_for_every_request_of_the_line() {
+    let mut h = Harness::deferring_files("one\n");
+    h.feed("ix<Esc>:w | bn | w<CR>");
+    h.feed("x");
+    let mut port = MockPort::new(&mut h);
+    let first = port.enqueue().unwrap();
+    let switch = turn_and_finish(&mut port, first.id, godot_saves).unwrap();
+    assert!(holds_for_a_file(port.h), "after the first save");
+    let second = turn_and_finish(&mut port, switch.id, |_| unreachable!()).unwrap();
+    assert!(holds_for_a_file(port.h), "after the switch");
+    port.h.leave_buffer();
+    assert_eq!(
+        port.h.text(),
+        "xone\n",
+        "the detach keeps keys the retarget holds"
+    );
+    turn_and_finish(&mut port, second.id, godot_saves);
+    assert_eq!(port.h.text(), "one\n", "the x ran after the last save");
+}
+
+/// Cancelling the last request that holds keys runs them, as `fail` relies
+/// on.
+#[test]
+fn cancelling_the_last_request_runs_the_held_keys() {
+    let mut h = Harness::deferring_files("one\n");
+    h.feed(":w<CR>x");
+    let mut port = MockPort::new(&mut h);
+    let save = port.enqueue().unwrap();
+    assert_eq!(port.h.text(), "one\n");
+    port.cancel(save.request.unwrap());
+    assert_eq!(port.h.text(), "ne\n");
+    assert!(!port.h.engine().holds_keys());
+}
+
+/// An op dropped without an answer (exit, disable, panic recovery, a
+/// detach) drops the keys typed behind it once no request holds them, so
+/// they cannot run later on the next key.
+#[test]
+fn a_dropped_op_drops_the_keys_typed_behind_it() {
+    let mut h = Harness::deferring_files("one\ntwo\n");
+    h.feed("ix<Esc>:w | w<CR>dd");
+    let mut port = MockPort::new(&mut h);
+    port.enqueue().unwrap();
+    let ops = with_queue(FileQueue::cancel_all);
+    assert_eq!(ops.len(), 2);
+    port.h.remove_file_request(ops[0].request.unwrap());
+    assert!(holds_for_a_file(port.h), "the second still holds");
+    port.h.remove_file_request(ops[1].request.unwrap());
+    assert!(!port.h.engine().has_pending_keys(), "the dd went with it");
+    port.h.feed("x");
+    assert_eq!(port.h.text(), "one\ntwo\n", "only the new x ran");
+}
+
+/// Leaving the buffer with keys left behind a request that was forgotten
+/// drops them.
+#[test]
+fn leaving_the_buffer_drops_keys_no_request_holds() {
+    let mut h = Harness::deferring_files("one\n");
+    h.feed(":w<CR>x");
+    let id = h.take_file_requests()[0].request.unwrap();
+    assert!(h.engine().has_pending_keys());
+    h.leave_buffer();
+    assert!(holds_for_a_file(&h), "a pending request keeps its keys");
+    h.remove_file_request(id);
+    h.leave_buffer();
+    assert!(!h.engine().has_pending_keys());
+    assert_eq!(h.text(), "one\n");
+}
+
+/// An emergency reset while a save waits (panic recovery, a set text
+/// outside Normal) drops the held keys and the barrier; the late answer
+/// finds nothing pending and the next key runs alone.
+#[test]
+fn an_emergency_reset_ends_the_hold() {
+    let mut h = Harness::deferring_files("one\n");
+    h.feed(":w<CR>x");
+    let id = h.take_file_requests()[0].request.unwrap();
+    h.emergency_reset();
+    assert!(!h.engine().holds_keys());
+    assert!(!h.complete_file_request(&HostResult::Success { id, message: None }));
+    h.feed("x");
+    assert_eq!(h.text(), "ne\n");
+}
+
+/// Visual `<C-w>`: vim-core ends Visual before the window command, so the
+/// selection is gone when the command runs (Vim `do_window()`).
+#[test]
+fn a_visual_window_command_ends_visual_first() {
+    for keys in ["vj<C-w>s", "vj<C-w>l"] {
+        let mut h = Harness::new("one\ntwo\n");
+        h.feed(keys);
+        assert!(h.mode().is_normal(), "{keys}");
+        assert_eq!(h.selection(), None, "{keys}");
+    }
 }

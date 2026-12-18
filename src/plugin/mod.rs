@@ -104,6 +104,13 @@ pub struct GodotVimCore {
     /// its surface reserves a bare prefix key. See
     /// `input::GodotVimCore::sync_search_suppression`.
     search_suppression: Option<SearchSuppression>,
+    /// What Godot binds each key to (`controller::bindings`), read at the
+    /// first key after the settings changed or an editor attached.
+    godot_keys: Option<crate::controller::bindings::Bindings>,
+    /// The last key event routed on the attached editor: a floating editor
+    /// on 4.5 and 4.6 forwards it into the main window, whose `_input`
+    /// must not route it again (`window_wrapper.cpp` `ShortcutBin`).
+    routed_event: Option<Gd<godot::classes::InputEvent>>,
     settings: Option<crate::settings::SettingsSnapshot>,
     /// Project overrides of user-only settings already warned about.
     override_notice: crate::settings::overrides::OverrideNotice,
@@ -133,6 +140,17 @@ pub struct GodotVimCore {
     binding_diagnostics: Vec<crate::actions::bind::PanelDiagnostic>,
     /// What the active config said about `panelmap preset`, for `:panelmap`.
     panel_preset: crate::actions::introspect::PresetStatus,
+    /// The script editor notice was shown in this session, or this project
+    /// owes none: checked before the ledger is read again.
+    editor_nav_notice_done: bool,
+    /// Key notices shown in this session, ahead of their ledger write.
+    key_notices: crate::settings::notices::KeyNotices,
+    /// A `flush_key_notices` call is queued.
+    key_notice_flush_queued: bool,
+    /// The upgrade list was shown in this session, or is not owed.
+    upgrade_list_done: bool,
+    /// The ledger key of an upgrade list shown, until the deferred write.
+    upgrade_list_unsaved: Option<String>,
     /// Which key, on which surface, means which verb.
     ///
     /// Rebuilt from the provider defaults (and, from the config phase, the
@@ -171,6 +189,11 @@ impl INode for GodotVimCore {
             base,
             binding_diagnostics: Vec::new(),
             panel_preset: crate::actions::introspect::PresetStatus::default(),
+            editor_nav_notice_done: false,
+            key_notices: crate::settings::notices::KeyNotices::default(),
+            key_notice_flush_queued: false,
+            upgrade_list_done: false,
+            upgrade_list_unsaved: None,
             controller: None,
             attached_editor: None,
             last_editor_id: None,
@@ -181,6 +204,8 @@ impl INode for GodotVimCore {
             completion_arm: None,
             pending: crate::actions::sequence::Pending::default(),
             search_suppression: None,
+            godot_keys: None,
+            routed_event: None,
             settings: None,
             override_notice: crate::settings::overrides::OverrideNotice::default(),
             mapping_dialog: None,
@@ -219,6 +244,9 @@ impl INode for GodotVimCore {
     /// script editor.
     fn on_notification(&mut self, what: NodeNotification) {
         if i32::from(what) == i32::from(EditorSettingsNotification::EDITOR_SETTINGS_CHANGED) {
+            // A shortcut edit takes effect when the dialog closes, which
+            // sends this on OK and on Cancel (editor_settings_dialog.cpp).
+            self.godot_keys = None;
             self.base_mut()
                 .call_deferred("on_editor_settings_notified", &[]);
         }
@@ -324,6 +352,12 @@ impl GodotVimCore {
             },
             (),
         );
+    }
+
+    /// The ledger write of the key notices, deferred out of the key handler.
+    #[func]
+    fn flush_key_notices(&mut self) {
+        panic_guard("flush_key_notices", || self.write_key_notices(), ());
     }
 
     /// Called via `call_deferred` on the disabled→enabled edge to reattach to
@@ -802,28 +836,7 @@ impl GodotVimCore {
         if self.controller.is_none() {
             return;
         }
-        if gated(Handler::Key) {
-            if let Some(mut viewport) = self
-                .attached_editor
-                .as_ref()
-                .filter(|e| e.is_instance_valid())
-                .and_then(|e| e.get_viewport())
-            {
-                viewport.set_input_as_handled();
-            }
-            return;
-        }
-        let ok = panic_guard(
-            "handle_gui_input",
-            || {
-                self.handle_gui_input_impl(event);
-                true
-            },
-            false,
-        );
-        if !ok {
-            self.recover_controller_from_panic();
-        }
+        self.run_key_pass("handle_gui_input", |this| this.handle_gui_input_impl(event));
     }
 
     /// Android only: every event of the root window, before dispatch.
@@ -1145,6 +1158,7 @@ impl GodotVimCore {
 
                 let snapshot = crate::settings::reader::read_all(&editor_settings);
                 log::debug!("settings_changed: log_level={:?}", snapshot.log_level);
+                self.godot_keys = None;
                 crate::logging::set_level(snapshot.log_level);
 
                 self.enabled = snapshot.enabled;
@@ -1431,6 +1445,31 @@ impl GodotVimCore {
                     other,
                 );
             }
+        }
+    }
+
+    /// A key pass on the attached editor, under the rules of
+    /// [`file_ops::key_pass`]: `gui_input` and the `_input` early route
+    /// both come through here.
+    fn run_key_pass(&mut self, label: &str, pass: impl FnOnce(&mut Self)) -> file_ops::KeyPass {
+        file_ops::key_pass(
+            self,
+            label,
+            Self::consume_attached_key,
+            pass,
+            Self::recover_controller_from_panic,
+        )
+    }
+
+    /// Mark the key handled on the attached editor's viewport.
+    fn consume_attached_key(&mut self) {
+        if let Some(mut viewport) = self
+            .attached_editor
+            .as_ref()
+            .filter(|e| e.is_instance_valid())
+            .and_then(|e| e.get_viewport())
+        {
+            viewport.set_input_as_handled();
         }
     }
 
@@ -1768,6 +1807,23 @@ impl GodotVimCore {
         );
     }
 
+    /// Give the script editor the panel layer's Normal-mode keys as engine
+    /// mappings, then tell an upgrader, once per project, what moved.
+    fn install_editor_keys(&mut self) {
+        let found = crate::actions::bind::editor_keys(&self.bindings, &self.actions);
+        for (key, why) in &found.skipped {
+            log::warn!(
+                "panelmap: {} is not mapped in the script editor: {why}",
+                key.to_vim_notation()
+            );
+        }
+        let Some(controller) = &mut self.controller else {
+            return;
+        };
+        let installed = controller.install_editor_keys(&found.keys);
+        self.show_editor_nav_notice(&installed);
+    }
+
     /// `:panelmap` and `:panelmap <lhs>` — the introspector.
     ///
     /// Printed with `godot_print!` rather than `log::info!` and to the Output
@@ -1809,7 +1865,6 @@ impl GodotVimCore {
                         .as_ref()
                         .filter(|e| e.is_instance_valid())
                         .map(Gd::instance_id),
-                    self.controller.as_ref().map(VimController::mode),
                     self.fs_explorer.prompt_instance(),
                 )
             })
@@ -1828,9 +1883,6 @@ impl GodotVimCore {
             host_key: crate::actions::surface::HostKey::None,
         };
         let overlay = self.bindings.forest().overlay(&hypothetical);
-        let controller = self.controller.as_ref();
-        let claims =
-            |k: vim_core::keymap::KeyEvent| controller.is_some_and(|c| c.could_start_mapping(k));
         godot_print!(
             "{}",
             crate::actions::introspect::explain_report(
@@ -1840,7 +1892,6 @@ impl GodotVimCore {
                 overlay.as_ref(),
                 &self.bindings,
                 &self.actions,
-                &claims,
             )
         );
     }

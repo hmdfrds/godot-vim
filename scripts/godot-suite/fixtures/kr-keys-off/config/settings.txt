@@ -1,0 +1,1 @@
+plugins/GodotVim/input/vim_keys_priority = false

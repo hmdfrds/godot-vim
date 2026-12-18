@@ -610,6 +610,7 @@ frame, so it never trails the text it sits on.
 | Setting | Key | Type | Default | Description |
 |---------|-----|------|---------|-------------|
 | Passthrough Keys | `plugins/GodotVim/input/passthrough_keys` | `string` | `""` | Comma-separated keys the script editor hands to Godot instead of Vim (e.g. `<C-v>,<C-a>`). Docks never check it. |
+| Vim Keys Priority | `plugins/GodotVim/input/vim_keys_priority` | `bool` | `true` | In the script editor, a key Vim acts on goes to Vim even when Godot binds it too. Off, such a key goes to Godot (Ctrl+A selects all instead of incrementing). A key you map, a shortcut you assign in Editor Settings, and Esc, Ctrl+C and Ctrl+[ are not affected. |
 | Back As Escape | `plugins/GodotVim/input/back_as_escape` | `bool` | `true` | Android only, and listed only there: in the script editor the Back key and gesture back act as Esc. Off, Back does what the Android editor does with it. |
 
 Godot builds the settings tree from the key path, so these render under
@@ -886,8 +887,8 @@ A **surface** is a named place in the editor UI. Surfaces form a tree, and a key
 | `dock.debugger` | `dock` | The Debugger panel's Stack Frames / Breakpoints trees. |
 | `searchbox` | `panel` | A dock's filter `LineEdit`: it sits beside a list, tree or log and Godot gives its Enter no job of its own. Usually the box `/` jumps to. |
 | `prompt` | `panel` | GodotVim's own FileSystem create/rename prompt. |
-| `editor.nav` | `panel` | The attached script editor in Normal mode. |
-| `editor.insert` |, (root) | The attached script editor in any *other* mode: Visual, Operator-pending, Insert, Replace, Select. **Takes no bindings.** |
+| `editor` |, (root) | The attached script editor, in every mode. **Takes no bindings.** |
+| `editor.nav` | `panel` | Never has focus. Its rules and `panel`'s become the script editor's Normal-mode mappings (see below). |
 | `editor.completion` |, (root) | An **overlay**: the script editor in an insert-like mode, joined per keystroke rather than by focus. Grants the `POPUP` capability while the completion popup is visible. |
 | `foreign` |, (root) | Somebody else's text input, a Project Settings field, an addon's editor, or a field beside a list whose Enter Godot handles: the Find and Replace bar, the docs page's Find bar, the FileSystem path field. **Takes no bindings.** |
 | `unknown` | `panel` | A focused control none of the above claimed, such as the Inspector's sliders and buttons, or no focus owner at all. The Inspector itself is not a list, so it is not a `dock`. |
@@ -901,8 +902,10 @@ panelmap <physical> dock.filesystem r godotvim.fs.rename
 
 Four surfaces stop the walk, in two different ways:
 
-- `editor.insert` and `foreign` are **barriers**. Nothing is looked up there and no ancestor is consulted, which is why `Ctrl-H` still backspaces in a Project Settings field and in Insert mode, and why `d<C-j>` in the script editor deletes two lines. Any `panelmap` on them is rejected.
+- `editor` and `foreign` are **barriers**. Nothing is looked up there and no ancestor is consulted, which is why `Ctrl-H` still backspaces in a Project Settings field and in Insert mode, and why `d<C-j>` in the script editor deletes two lines. Any `panelmap` on them is rejected.
 - `searchbox` and `prompt` are **sealed**: bare keys stop there and reach the control's own input handling, so you can type in a filter box, while keys carrying Ctrl, Alt or Meta keep walking up to `panel`, which is how `Ctrl-h/j/k/l` still escapes them.
+
+The script editor gets panel keys from Vim instead. Each time the config loads, every single key with a rule on `editor.nav` or `panel` is walked from `editor.nav`, and a key whose walk runs an action is run as `nnoremap <silent> {key} <Action>({action})`: with `panelmap preset`, `<C-h>` runs `godotvim.focus.left` in Normal mode. `:panelmap` prints these keys at the end. The mapping is made for the key you type, while Vim processes it, and only in Normal mode where a Normal-mode mapping applies: not after an operator or in the middle of a command, so `d<C-j>` and `<C-w><C-h>` stay Vim's. A count typed before the key is used up by it, as by any mapping, and the action runs once. A key that a mapping of your own, a macro or `:normal` sends is Vim's own key: `nmap Q d<C-h>` deletes a character, and a macro that recorded `<C-h>` moves left when replayed. A Normal-mode mapping of your own that starts with the key wins, whenever you define it. `:nmap` does not list these mappings, because none exists between keys. `panelunmap panel <C-h>` takes the key back everywhere, and `panelmap editor.nav <C-h> native` takes it back in the script editor only. A key whose action needs panel focus (such as `godotvim.dock.search`) or takes parameters gets no mapping and is named in the log.
 
 Only the key **as typed** takes part in that walk. The US-QWERTY positional fallback (see `<physical>` below) is offered to every surface only after the typed key has been offered to all of them, so a positional guess on a deep surface can never beat what you actually pressed on a shallow one.
 
@@ -1023,7 +1026,7 @@ panelunmap dock.filesystem d
 panelmap <physical> dock.filesystem dd godotvim.fs.delete
 ```
 
-`panel` and every `editor.*` surface reject a multi-key binding, and so does any surface that is an ancestor of an `editor.*` surface, `panel` is `editor.nav`'s parent, so `panelmap panel gd …` is live while you are typing in a script and is refused. Reserving a bare key there would break the Vim sequence that starts with it.
+`panel` and every `editor.*` surface reject a multi-key binding, and so does any surface that is an ancestor of an `editor.*` surface, `panel` is `editor.nav`'s parent, so `panelmap panel gd …` would be a mapping in the script editor and is refused. Reserving a bare key there would break the Vim sequence that starts with it.
 
 Binding a sequence implicitly reserves its first key on that surface: after the example above, a bare `d` in the FileSystem dock waits `timeoutlen` for the second key. `:panelmap` prints every reservation under the surface that owns it, so this is never invisible. Add `<nowait>` to a shorter rule to opt it out of the wait.
 
@@ -1037,7 +1040,7 @@ Every rejection is reported by `:panelmap` with the offending token named. The c
 | `panelmap Dock j godotvim.item.next` | surface ids are lowercase, `^[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)*$` |
 | `panelmap dock j godotvim.item.nxt` | no action named `godotvim.item.nxt` is registered |
 | `panelmap dock j filesystem_dock/rename` | not an action id and not `native` |
-| `panelmap editor.insert <C-h> godotvim.focus.left` | `editor.insert` is a barrier and takes no bindings |
+| `panelmap editor <C-h> godotvim.focus.left` | `editor` is a barrier and takes no bindings |
 | `panelmap panel gd godotvim.focus.left` | `panel` is reachable from the script editor, so its bindings must be a single key |
 | `panelmap panel g godotvim.focus.cycle_next` | `g` begins a Vim command sequence; binding it here would destroy the key that follows |
 | `panelmap dock <S-1> godotvim.item.next` | `<S-1>` is `!` on US and `+` on German, write the literal character instead |

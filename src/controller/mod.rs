@@ -11,17 +11,19 @@
 //! Sub-modules:
 //! - [`process`] -- keystroke pipeline (`process_cycle`, `resolve_mapping_timeout`)
 //! - [`completion`] -- CodeEdit autocomplete popup interception
-//! - [`passthrough`] -- key bypass chain-of-responsibility (F-keys, Meta, user overrides, engine query)
+//! - [`route`] -- one route per key: engine, Godot or swallowed
+//! - [`bindings`] -- what Godot binds a key to
 //! - [`perf`] -- per-keystroke latency tracking (`:perf`)
 //! - [`vimdebug`] -- effect inspector (`:vimdebug watch/step`)
 
+pub(crate) mod bindings;
 pub(crate) mod completion;
 pub(crate) mod indent;
-mod passthrough;
 pub(crate) mod perf;
 mod pipeline_outcome;
 mod process;
 pub(crate) mod reconcile;
+pub(crate) mod route;
 pub(crate) mod sync;
 pub(crate) mod view;
 pub(crate) mod vimdebug;
@@ -58,6 +60,143 @@ const LINE_NUMBER_OPTIONS: [vim_core::primitives::OptionId; 2] = [
 /// Per-keystroke budget; exceeding this logs a warning with phase breakdown.
 const PERF_BUDGET_US: perf::Microseconds = perf::Microseconds(2000);
 
+/// The panel layer's script editor keys, run as Normal-mode mappings owned
+/// by [`EDITOR_KEYS_OWNER`].
+///
+/// A key's mapping exists only while that key, typed, is processed at a
+/// place where Vim reads a Normal-mode mapping ([`Self::arm`]). After an
+/// operator Vim reads the Operator-pending table, and mid-command (`g`,
+/// `"`, `<C-w>`) none at all, but this engine reads its Normal table in
+/// both; and a key replayed by a mapping, a macro or `:normal` may meet an
+/// operator the host never sees. Arming per typed key keeps all of those
+/// Vim's own keys.
+#[derive(Debug, Default)]
+pub(crate) struct EditorKeyMappings {
+    keys: Vec<crate::actions::bind::EditorKey>,
+    armed: bool,
+}
+
+impl EditorKeyMappings {
+    /// Replace the last set with `keys`. Returns the keys no Normal-mode
+    /// mapping starts with now, which are the ones that act.
+    pub(crate) fn install(
+        &mut self,
+        engine: &mut VimEngine,
+        keys: &[crate::actions::bind::EditorKey],
+    ) -> Vec<crate::actions::bind::EditorKey> {
+        self.disarm(engine);
+        self.keys = keys.to_vec();
+        self.keys
+            .iter()
+            .filter(|key| free_in_normal(engine, key.lhs))
+            .cloned()
+            .collect()
+    }
+
+    /// Before the typed `key` is processed: register its mapping if the
+    /// engine is at a mapping point and no Normal-mode mapping starts with
+    /// it, the user's own winning as it did over a panel key. Returns the
+    /// action the mapping runs.
+    pub(crate) fn arm(&mut self, engine: &mut VimEngine, key: KeyEvent) -> Option<&'static str> {
+        self.disarm(engine);
+        let latin = key
+            .latin_key()
+            .map(|latin| KeyEvent::new(latin, key.modifiers()));
+        let found = self
+            .keys
+            .iter()
+            .find(|k| k.lhs == key || Some(k.lhs) == latin)?
+            .clone();
+        if !at_mapping_point(engine) || !free_in_normal(engine, found.lhs) {
+            return None;
+        }
+        use vim_core::execution::HostMapping;
+        use vim_core::keymap::MappingMode;
+        let mapping = HostMapping {
+            modes: std::iter::once(MappingMode::Normal).collect(),
+            lhs: VimString::from(found.lhs.to_vim_notation().as_ref()),
+            rhs: VimString::from(format!("<Action>({})", found.action).as_str()),
+            recursive: false,
+            silent: true,
+            description: None,
+        };
+        engine.register_host_mappings(EDITOR_KEYS_OWNER, &[mapping]);
+        self.armed = true;
+        Some(found.action)
+    }
+
+    /// After the key: drop the mapping again.
+    pub(crate) fn disarm(&mut self, engine: &mut VimEngine) {
+        if std::mem::take(&mut self.armed) {
+            engine.unregister_host_mappings(EDITOR_KEYS_OWNER);
+        }
+    }
+}
+
+/// Drops the panel layer's mapping if the key's pass panics, so no
+/// later entry (a mapping timeout, a file request) meets it armed.
+pub(crate) struct DisarmOnUnwind<'e, T> {
+    inner: &'e mut T,
+    engine: fn(&mut T) -> &mut VimEngine,
+}
+
+impl<'e, T> DisarmOnUnwind<'e, T> {
+    pub(crate) fn new(inner: &'e mut T, engine: fn(&mut T) -> &mut VimEngine) -> Self {
+        Self { inner, engine }
+    }
+}
+
+impl<T> std::ops::Deref for DisarmOnUnwind<'_, T> {
+    type Target = T;
+    fn deref(&self) -> &T {
+        self.inner
+    }
+}
+
+impl<T> std::ops::DerefMut for DisarmOnUnwind<'_, T> {
+    fn deref_mut(&mut self) -> &mut T {
+        self.inner
+    }
+}
+
+impl<T> Drop for DisarmOnUnwind<'_, T> {
+    fn drop(&mut self) {
+        if std::thread::panicking() {
+            (self.engine)(self.inner).unregister_host_mappings(EDITOR_KEYS_OWNER);
+        }
+    }
+}
+
+fn free_in_normal(engine: &VimEngine, key: KeyEvent) -> bool {
+    use vim_core::keymap::{MappingMode, TrieLookup};
+    matches!(
+        engine.keymap().lookup(MappingMode::Normal, &[key]),
+        TrieLookup::NoMatch
+    )
+}
+
+/// Whether the engine is in Normal mode and the next key starts a command,
+/// behind at most a register and a count: where Vim reads a Normal-mode
+/// mapping (`getchar.c` `get_real_state()`, `normal.c` `++no_mapping`).
+fn at_mapping_point(engine: &VimEngine) -> bool {
+    if engine.mode() != vim_core::primitives::Mode::Normal || engine.pending_operator().is_some() {
+        return false;
+    }
+    let shown = engine.pending_command_display();
+    let mut rest = shown.as_str();
+    if let Some(after) = rest.strip_prefix('"') {
+        let mut chars = after.chars();
+        if chars.next().is_none() {
+            return false;
+        }
+        rest = chars.as_str();
+    }
+    rest.chars().all(|c| c.is_ascii_digit())
+}
+
+/// The owner of the mappings [`EditorKeyMappings`] registers.
+pub(crate) const EDITOR_KEYS_OWNER: &str = "panelmap";
+
 /// Editor-idiom multi-cursor bindings, loaded before every vimrc.
 const SEEDED_DEFAULTS: &str = "nmap <C-S-Down> :addcursor below<CR>\n\
      vmap <C-S-Down> :addcursor below<CR>\n\
@@ -92,6 +231,8 @@ pub(crate) struct LoadReport {
     /// Lines that ran but did not take effect, such as an indent option
     /// Godot sets.
     pub(crate) warnings: u32,
+    /// Lines that took effect in part, named but not counted in the status.
+    pub(crate) notes: u32,
 }
 
 impl LoadReport {
@@ -122,17 +263,26 @@ impl LoadReport {
         }
     }
 
+    /// A line that took effect in part, already `{file}:{line}: {message}`.
+    pub(crate) fn note(&mut self, line: String) {
+        self.notes += 1;
+        if self.lines.len() < MAX_REPORT_LINES {
+            self.lines.push(line);
+        }
+    }
+
     fn add(&mut self, other: Self) {
         let room = MAX_REPORT_LINES - self.lines.len();
         self.lines.extend(other.lines.into_iter().take(room));
         self.errors += other.errors;
         self.refused += other.refused;
         self.warnings += other.warnings;
+        self.notes += other.notes;
     }
 
     /// The lines to print, then how many more there were.
     pub(crate) fn output(&self) -> impl Iterator<Item = String> + '_ {
-        let shown = (self.errors + self.refused + self.warnings) as usize;
+        let shown = (self.errors + self.refused + self.warnings + self.notes) as usize;
         let more = shown.saturating_sub(self.lines.len());
         let summary = (more > 0).then(|| {
             format!(
@@ -228,6 +378,12 @@ pub(crate) struct ControllerContext {
     pub(crate) line_number_default: (bool, bool),
     /// File requests of a detached host, until the plugin takes them.
     pub(crate) file_requests: Vec<crate::host::file::FileRequest>,
+    /// The panel layer's keys in the script editor.
+    pub(crate) editor_keys: EditorKeyMappings,
+    /// `plugins/GodotVim/input/vim_keys_priority`.
+    pub(crate) vim_keys_priority: bool,
+    /// The notice the last routed key earned, for the plugin to take.
+    pub(crate) key_notice: Option<(KeyEvent, vim_core::primitives::Mode, route::KeyNotice)>,
 }
 
 /// Per-editor orchestrator that bridges Godot's event-driven input to
@@ -252,6 +408,7 @@ impl VimController {
     pub(crate) fn new() -> Self {
         let mut engine = VimEngine::new();
         engine.set_shadow_execution(true);
+        engine.set_host_owned_options(indent::host_owned());
         // The undo store's size, unless a vimrc sets another.
         engine
             .options_mut()
@@ -279,6 +436,9 @@ impl VimController {
                 filetype: crate::ftplugin::Switches::default(),
                 line_number_default: (false, false),
                 file_requests: Vec::new(),
+                editor_keys: EditorKeyMappings::default(),
+                vim_keys_priority: crate::settings::defaults::VIM_KEYS_PRIORITY,
+                key_notice: None,
             },
         }
     }
@@ -382,7 +542,8 @@ impl VimController {
         );
         let host = match old_phase {
             ControllerPhase::Attached { session } => {
-                let (engine, mut host) = session.into_parts();
+                let (mut engine, mut host) = session.into_parts();
+                sync::leave_held_keys(&mut engine);
                 self.ctx.file_requests.extend(host.take_file_requests());
                 host.park_agreed_text();
                 let state = host.take_state();
@@ -418,6 +579,34 @@ impl VimController {
     #[must_use]
     pub(crate) fn is_attached(&self) -> bool {
         matches!(self.phase, ControllerPhase::Attached { .. })
+    }
+
+    /// The notice the last key earned (see [`route::key_notice`]).
+    pub(crate) fn take_key_notice(
+        &mut self,
+    ) -> Option<(KeyEvent, vim_core::primitives::Mode, route::KeyNotice)> {
+        self.ctx.key_notice.take()
+    }
+
+    /// Whether the user's Godot shortcuts alone take `key` from the engine
+    /// in Normal mode at rest; `None` while the engine is elsewhere.
+    pub(crate) fn moved_by_shortcut(
+        &self,
+        key: KeyEvent,
+        godot: route::GodotFacts,
+    ) -> Option<bool> {
+        let engine = self.engine();
+        if engine.mode() != vim_core::primitives::Mode::Normal || engine.key_hold().is_some() {
+            return None;
+        }
+        let facts = route::RouteFacts::read(
+            engine,
+            key,
+            &self.ctx.passthrough_keys,
+            godot,
+            self.ctx.vim_keys_priority,
+        );
+        Some(route::moved_by_shortcut(&facts))
     }
 
     // ── Configuration setters ─────────────────────────────────────────
@@ -484,6 +673,7 @@ impl VimController {
         }
         self.ctx.last_applied = Some(snapshot.clone());
         self.set_passthrough_keys(&snapshot.passthrough_keys);
+        self.ctx.vim_keys_priority = snapshot.vim_keys_priority;
         self.set_security_policy(crate::host::SecurityPolicy {
             shell_execution: snapshot.shell_execution,
             file_access_scope: snapshot.file_access_scope,
@@ -888,14 +1078,6 @@ impl VimController {
         self.engine().mode()
     }
 
-    /// The mode the key planes see. After `d` the engine still reports
-    /// Normal (the operator waits in the parser), but `d<C-j>` must reach
-    /// the engine, not panel focus.
-    #[must_use]
-    pub(crate) fn key_mode(&self) -> vim_core::primitives::Mode {
-        key_mode(self.engine())
-    }
-
     /// Canonical Tier 1 cleanup: comprehensive internal reset when no editor
     /// is available (dead editor, panic recovery, tab switch).
     ///
@@ -1078,11 +1260,6 @@ impl VimController {
     }
 
     #[must_use]
-    pub(crate) fn could_start_mapping(&self, key: vim_core::keymap::KeyEvent) -> bool {
-        self.engine().could_start_mapping(key)
-    }
-
-    #[must_use]
     pub(crate) fn timeoutlen(&self) -> u32 {
         self.engine().timeoutlen()
     }
@@ -1115,6 +1292,18 @@ impl VimController {
         }
         self.capture_line_number_default();
         report
+    }
+
+    /// Make `keys` the panel layer's script editor keys, replacing the last
+    /// set. Returns the ones that act now (see [`EditorKeyMappings`]).
+    pub(crate) fn install_editor_keys(
+        &mut self,
+        keys: &[crate::actions::bind::EditorKey],
+    ) -> Vec<crate::actions::bind::EditorKey> {
+        let mut mappings = std::mem::take(&mut self.ctx.editor_keys);
+        let installed = mappings.install(self.engine_mut(), keys);
+        self.ctx.editor_keys = mappings;
+        installed
     }
 
     /// Write the Line Number Mode seed into the global `number` and
@@ -1185,6 +1374,18 @@ impl VimController {
                         crate::effects::search::handle_clear_highlights(state.globals_mut());
                     }
                 }
+                // `config::indent_lines` names each owned option with its
+                // file and line, once per content.
+                vim_core::effects::Effect::ShowWarning { text }
+                    if text.starts_with(indent::OWNED_WARNING_PREFIX) =>
+                {
+                    log::debug!("load_config: {text}");
+                }
+                vim_core::effects::Effect::ShowWarning { text } => {
+                    if let Some(state) = self.host_state_mut() {
+                        crate::effects::messages::handle_show_message(state.globals_mut(), &text);
+                    }
+                }
                 other => {
                     debug_assert!(
                         false,
@@ -1238,7 +1439,8 @@ impl VimController {
             return self.drop_file_request(result);
         };
         let mut entry = sync::begin_entry(session, sync::Reason::Request);
-        let answered = sync::complete_once(&mut entry, result);
+        let ran = sync::complete_once(&mut entry, result);
+        let answered = ran.is_some();
         if let Some(message) = sync::success_message(result).filter(|_| answered) {
             entry
                 .host_mut()
@@ -1246,7 +1448,7 @@ impl VimController {
                 .globals_mut()
                 .set_message(message.clone());
         }
-        process::finish_request_pass(&mut entry, &mut self.ctx, editor);
+        process::finish_request_pass(&mut entry, &mut self.ctx, editor, ran);
         answered
     }
 
@@ -1263,8 +1465,8 @@ impl VimController {
             return;
         };
         let mut entry = sync::begin_entry(session, sync::Reason::Request);
-        let _ = entry.cancel_request(id);
-        process::finish_request_pass(&mut entry, &mut self.ctx, editor);
+        let ran = entry.cancel_request(id);
+        process::finish_request_pass(&mut entry, &mut self.ctx, editor, ran);
     }
 
     /// Drop a deferred file request without an engine pass, showing its
@@ -1287,9 +1489,10 @@ impl VimController {
     }
 
     /// Forget a deferred file request, as Vim drops the rest of a cancelled
-    /// command: silently. Returns whether the engine waited for it.
+    /// command: silently. Returns whether the engine waited for it. See
+    /// [`sync::forget_file_request`] for the keys typed behind it.
     pub(crate) fn remove_file_request(&mut self, id: vim_core::execution::HostRequestId) -> bool {
-        self.engine_mut().remove_pending_host_request(id).is_some()
+        sync::forget_file_request(self.engine_mut(), id)
     }
 
     // ── Pending UI actions ───────────────────────────────────────────
@@ -1542,34 +1745,26 @@ impl VimController {
     }
 }
 
-/// [`VimController::key_mode`] for any engine.
-#[must_use]
-pub(crate) fn key_mode(engine: &VimEngine) -> vim_core::primitives::Mode {
-    match (engine.mode(), engine.pending_operator()) {
-        (vim_core::primitives::Mode::Normal, Some((op, _, _))) => {
-            vim_core::primitives::Mode::OperatorPending(op)
-        }
-        (mode, _) => mode,
-    }
-}
-
 pub(crate) use sync::sync_undo_nodes_after_external_edit;
 
 impl VimController {
     // ── Processing entry points ────────────────────────────────────────
 
-    /// Single entry point for keystroke processing from `gui_input`.
-    /// `plan` is what the `editor.completion` overlay resolved this key to,
-    /// resolved by the caller because the `BindingIndex` lives on
-    /// `GodotVimCore` and the controller deliberately holds no reference to it
-    /// — a controller that could read the binding plane could also read a
-    /// stale generation of it. `Candidate` copies the `&'static ActionSpec`
-    /// out of the registry, so no borrow crosses the seam.
+    /// Single entry point for keystroke processing from `gui_input` (and
+    /// the `_input` early route). `plan` builds what the `editor.completion`
+    /// overlay resolves this key to, from the state the entry pulled; it is
+    /// the caller's because the `BindingIndex` lives on `GodotVimCore` and
+    /// the controller deliberately holds no reference to it: a controller
+    /// that could read the binding plane could also read a stale generation
+    /// of it. `Candidate` copies the `&'static ActionSpec` out of the
+    /// registry, so no borrow crosses the seam. `godot` is what Godot binds
+    /// the event to.
     pub(crate) fn process_cycle(
         &mut self,
         key: KeyEvent,
         editor: &mut Gd<CodeEdit>,
-        plan: crate::actions::resolve::OverlayPlan,
+        godot: route::GodotFacts,
+        plan: impl FnOnce(route::Pulled) -> crate::actions::resolve::OverlayPlan,
     ) -> PipelineOutcome {
         let ControllerPhase::Attached { ref mut session } = self.phase else {
             log::warn!("process_cycle: not attached");
@@ -1579,14 +1774,34 @@ impl VimController {
         let mut entry = sync::begin_entry(session, sync::Reason::Key);
         let begin_entry_us =
             perf::Microseconds(u64::try_from(started.elapsed().as_micros()).unwrap_or(u64::MAX));
-        let outcome = process::process_cycle_impl(
-            &mut entry,
-            &mut self.ctx,
-            key,
-            editor,
-            plan,
-            begin_entry_us,
-        );
+        let plan = plan(route::Pulled::read(
+            &entry,
+            editor.get_code_completion_selected_index(),
+        ));
+        let quiet = self.ctx.editor_keys.arm(entry.engine_mut(), key);
+        entry
+            .host_mut()
+            .state_mut()
+            .globals_mut()
+            .set_quiet_action(quiet);
+        let outcome = {
+            let mut armed = DisarmOnUnwind::new(&mut entry, |entry| entry.engine_mut());
+            process::process_cycle_impl(
+                &mut armed,
+                &mut self.ctx,
+                key,
+                editor,
+                plan,
+                godot,
+                begin_entry_us,
+            )
+        };
+        self.ctx.editor_keys.disarm(entry.engine_mut());
+        entry
+            .host_mut()
+            .state_mut()
+            .globals_mut()
+            .set_quiet_action(None);
         if matches!(outcome, PipelineOutcome::Passthrough) {
             use crate::bridge::code_edit_ext::CodeEditExt;
             let mode = entry.engine().mode();
@@ -1728,6 +1943,9 @@ mod tests {
                 filetype: _,                   // config
                 line_number_default: _,        // config
                 file_requests: _,              // handed on by take_file_requests()
+                editor_keys: _,                // config
+                vim_keys_priority: _,          // config
+                key_notice: _,                 // taken after each key
             } = ctx;
         }
     }
@@ -2009,10 +2227,10 @@ mod tests {
         let mut c = VimController::new();
         reload(&mut c, "nnoremap Q x");
         source(&mut c, "set tw=40");
-        assert!(c.could_start_mapping(q));
+        assert!(c.engine().could_start_mapping(q));
         assert_eq!(c.engine().options().textwidth(), 40);
         reload(&mut c, "");
-        assert!(!c.could_start_mapping(q));
+        assert!(!c.engine().could_start_mapping(q));
         assert_eq!(c.engine().options().textwidth(), 40);
     }
 

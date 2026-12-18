@@ -22,7 +22,7 @@ mod history_tests;
 mod indent_tests;
 
 #[cfg(test)]
-mod key_mode_tests;
+mod editor_keys_tests;
 
 #[cfg(test)]
 mod sync_tests;
