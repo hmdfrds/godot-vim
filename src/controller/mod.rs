@@ -64,12 +64,12 @@ const PERF_BUDGET_US: perf::Microseconds = perf::Microseconds(2000);
 /// by [`EDITOR_KEYS_OWNER`].
 ///
 /// A key's mapping exists only while that key, typed, is processed at a
-/// place where Vim reads a Normal-mode mapping ([`Self::arm`]). After an
-/// operator Vim reads the Operator-pending table, and mid-command (`g`,
-/// `"`, `<C-w>`) none at all, but this engine reads its Normal table in
-/// both; and a key replayed by a mapping, a macro or `:normal` may meet an
-/// operator the host never sees. Arming per typed key keeps all of those
-/// Vim's own keys.
+/// place where Vim reads a Normal-mode mapping ([`Self::arm`]). A key
+/// replayed by a mapping, a macro or `:normal` may meet an operator the
+/// host never sees, so arming per typed key keeps those Vim's own keys.
+/// The engine itself reads no Normal table after an operator or
+/// mid-command (`g`, `"`, `<C-w>`), so the gate in [`Self::arm`] only
+/// spares registering a mapping that could not apply.
 #[derive(Debug, Default)]
 pub(crate) struct EditorKeyMappings {
     keys: Vec<crate::actions::bind::EditorKey>,

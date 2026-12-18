@@ -29,7 +29,7 @@
 //! built-in action override over-approximates (it counts the defaults too),
 //! and one on `ui_cancel` must not keep the user in Insert mode.
 
-use vim_core::keymap::{Handler, Key, KeyClaim, KeyEvent, KeyHold, MappingMode, Modifiers};
+use vim_core::keymap::{Handler, Key, KeyClaim, KeyEvent, KeyHold, Modifiers};
 use vim_core::primitives::Mode;
 
 /// Where a key goes.
@@ -86,7 +86,7 @@ pub(crate) struct RouteFacts {
     pub(crate) mode: Mode,
     pub(crate) hold: Option<KeyHold>,
     pub(crate) claim: KeyClaim,
-    /// `:sethandler` for this key in this mode.
+    /// The `:sethandler` handler the engine applies to this key now.
     pub(crate) explicit: Option<Handler>,
     /// In the user's Passthrough Keys.
     pub(crate) passthrough: bool,
@@ -124,8 +124,7 @@ impl RouteFacts {
             mode,
             hold: engine.key_hold(),
             claim: engine.claim_key(key),
-            explicit: MappingMode::from_mode(mode)
-                .and_then(|mm| engine.handler_map().explicit(key, mm)),
+            explicit: engine.handler_for_key(key),
             passthrough: passthrough_keys.contains(&key) || passthrough_keys.contains(&normalized),
             maps: engine.could_start_mapping(normalized),
             popup: false,
@@ -623,6 +622,35 @@ mod tests {
         for key in [KeyEvent::char('j'), KeyEvent::escape(), KeyEvent::ctrl('a')] {
             assert_eq!(route(&engine, key), ENGINE, "{key}");
         }
+    }
+
+    /// The key after `g` is read without mapping (normal.c
+    /// `normal_cmd_get_more_chars()`), so no `:sethandler` applies to it:
+    /// `g<Down>` stays Vim's `gj` with Down given to Godot in Normal.
+    #[test]
+    fn a_key_after_g_takes_no_handler() {
+        let mut engine = engine_with("sethandler <Down> n:host");
+        assert_eq!(route(&engine, KeyEvent::down()), GODOT);
+        typed(&mut engine, "g");
+        let f = facts(&engine, KeyEvent::down());
+        assert_eq!(f.explicit, None);
+        assert_eq!(route_key(&f), ENGINE);
+    }
+
+    /// `x:` is Visual only and `s:` Select only, as `:xmap` and `:smap`.
+    #[test]
+    fn visual_and_select_handlers_are_apart() {
+        let mut engine = engine_with("sethandler <C-g> x:host");
+        typed(&mut engine, "v");
+        assert_eq!(route(&engine, KeyEvent::ctrl('g')), GODOT);
+        let mut engine = engine_with("sethandler <C-g> x:host");
+        typed(&mut engine, "gh");
+        assert!(engine.mode().is_select());
+        assert_eq!(facts(&engine, KeyEvent::ctrl('g')).explicit, None);
+        assert_eq!(route(&engine, KeyEvent::ctrl('g')), ENGINE);
+        let mut engine = engine_with("sethandler <C-g> s:host");
+        typed(&mut engine, "gh");
+        assert_eq!(route(&engine, KeyEvent::ctrl('g')), GODOT);
     }
 
     /// `sethandler <C-s> i:vim`: Ctrl+S in Insert is the engine's even
