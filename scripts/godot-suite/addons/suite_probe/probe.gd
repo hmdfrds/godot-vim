@@ -10,6 +10,7 @@ const S := preload("steps.gd")
 const K := preload("corpus.gd")
 const MAIN := "res://main.gd"
 const SHADER := "res://t.gdshader"
+const TWO := "res://two.gd"
 const WAIT_MS := 30000
 const WATCHDOG_MS := 90000
 const CORPUS_WATCHDOG_MS := 1200000
@@ -444,6 +445,10 @@ func _run_keys() -> String:
 			if not e.is_empty():
 				return e
 			_steps.ce = ce
+		elif t == "<away>":
+			var e := await _away()
+			if not e.is_empty():
+				return e
 		elif S.is_step(t):
 			var r := _steps.run(t)
 			if not r["err"].is_empty():
@@ -456,6 +461,22 @@ func _run_keys() -> String:
 		else:
 			await _press(t, not now_next)
 		i += 1
+	return ""
+
+
+# Switches the script editor to res://two.gd (from a fixture), as a click on
+# its tab does; godot-vim detaches from main.gd. `<reopen>` comes back.
+func _away() -> String:
+	if _case["file"] != "gd" or not ResourceLoader.exists(TWO):
+		return "<away> needs a gd case and res://two.gd (fixture save-two)"
+	EditorInterface.edit_script(load(TWO))
+	await _frames(10)
+	var se := EditorInterface.get_script_editor().get_current_editor()
+	var other := se.get_base_editor() as CodeEdit if se else null
+	if other == null or other == ce:
+		return "<away>: the script editor did not switch"
+	other.grab_focus()
+	await _frames(5)
 	return ""
 
 
