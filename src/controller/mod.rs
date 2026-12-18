@@ -1008,21 +1008,28 @@ impl VimController {
         }
     }
 
-    /// Sync auto-brace pairs from CodeEdit so the engine handles auto-pairing
-    /// during both normal execution and shadow macro replay.
+    /// Sync Godot's pairs: vim-core pairs the single-character ones while
+    /// Godot's auto-pairing is on, and Enter between any pair moves its
+    /// closer below, as Godot's `_new_line` does whether it is on or not.
     pub(crate) fn sync_auto_pairs(&mut self, editor: &Gd<godot::classes::CodeEdit>) {
         use vim_core::primitives::{AutoPairs, Pair};
+
+        let all: Vec<(String, String)> = editor
+            .get_auto_brace_completion_pairs()
+            .iter_shared()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect();
+        if let ControllerPhase::Attached { session } = &mut self.phase {
+            session.host_mut().set_close_keys(all.clone());
+        }
 
         if !editor.is_auto_brace_completion_enabled() {
             self.engine_mut().options_mut().set_auto_pairs(None);
             return;
         }
 
-        let dict = editor.get_auto_brace_completion_pairs();
         let mut pairs = Vec::new();
-        for (k, v) in dict.iter_shared() {
-            let open_str = k.to_string();
-            let close_str = v.to_string();
+        for (open_str, close_str) in &all {
             let mut open_chars = open_str.chars();
             let mut close_chars = close_str.chars();
             if let (Some(open), None, Some(close), None) = (

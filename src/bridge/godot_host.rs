@@ -20,7 +20,7 @@ use vim_core::state::UndoTree;
 use super::clipboard::GodotClipboard;
 use super::code_edit_ext::CodeEditExt;
 use super::codec::{self, LineIndex};
-use super::context::{OwnedGodotFoldProvider, OwnedGodotIndentProvider};
+use super::context::{OwnedGodotFoldProvider, OwnedGodotHomeProvider, OwnedGodotIndentProvider};
 use super::port_impl::CodeEditPort;
 use crate::effects::completion::{Caret, Edit};
 use crate::effects::dispatch::DispatchContext;
@@ -106,6 +106,7 @@ pub(crate) struct GodotHost {
     // ── Providers (own Gd<CodeEdit> clones) ─────────────────────────────
     fold_provider: OwnedGodotFoldProvider,
     indent_provider: OwnedGodotIndentProvider,
+    home_provider: OwnedGodotHomeProvider,
 
     // ── Host request handling ───────────────────────────────────────────
     security_policy: SecurityPolicy,
@@ -251,6 +252,7 @@ impl VimHost for GodotHost {
         Providers::default()
             .with_fold(&self.fold_provider)
             .with_indent(&self.indent_provider)
+            .with_home(&self.home_provider)
     }
 
     fn apply_effects(&mut self, effects: &[Effect]) {
@@ -581,6 +583,7 @@ impl GodotHost {
         Self {
             fold_provider: OwnedGodotFoldProvider::new(editor.clone()),
             indent_provider: OwnedGodotIndentProvider::new(editor.clone()),
+            home_provider: OwnedGodotHomeProvider::new(editor.clone()),
             editor,
             text_cache: text,
             line_index,
@@ -724,6 +727,11 @@ impl GodotHost {
     }
 
     // ── Configuration setters ───────────────────────────────────────────
+
+    /// Godot's pairs, for the closer Enter moves below a split pair.
+    pub(crate) fn set_close_keys(&mut self, close_keys: Vec<(String, String)>) {
+        self.indent_provider.set_close_keys(close_keys);
+    }
 
     pub(crate) fn set_code_complete_enabled(&mut self, enabled: bool) {
         self.code_complete_enabled = enabled;
