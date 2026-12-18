@@ -31,9 +31,9 @@ use super::codec;
 /// - **Line motions** (`j`, `k`): skip folded lines (fold = one visible line).
 /// - **Jump motions** (`G`, `gg`, search, marks): unfold to reveal the target.
 ///
-/// `bridge::fold_rules` handles the first case. Godot does not unfold for
-/// the second: `set_caret_line_unfold` passes `can_be_hidden(false)`, which
-/// moves a caret inside a closed fold to the first visible line below it.
+/// `bridge::fold_rules` handles the first case. For the
+/// second the caret stays on the hidden target until the key ends, when
+/// vim-core opens the fold (`Effect::UnfoldLine`).
 pub(crate) trait CodeEditExt {
     /// Indent size in characters, clamped to at least 1.
     fn safe_indent_size(&self) -> usize;

@@ -11,7 +11,7 @@ use godot::classes::{CodeEdit, EditorInterface, InputEventShortcut};
 use godot::prelude::*;
 
 use super::code_edit_ext::CodeEditExt;
-use super::port::{FoldCapable, IdeCapable, NavigationCapable, TextEditorPort, ViewportAdjust};
+use super::port::{FoldCapable, IdeCapable, NavigationCapable, TextEditorPort};
 use crate::bridge::godot_calls;
 
 pub(crate) struct CodeEditPort<'a>(
@@ -63,11 +63,31 @@ impl TextEditorPort for CodeEditPort<'_> {
         self.0.get_caret_column()
     }
 
-    fn set_caret_line_unfold(&mut self, line: i32, viewport: ViewportAdjust) {
+    fn set_caret_line_unfold(&mut self, line: i32) {
         self.0
             .set_caret_line_ex(line)
             .can_be_hidden(false)
-            .adjust_viewport(matches!(viewport, ViewportAdjust::Adjust))
+            .adjust_viewport(true)
+            .done();
+    }
+
+    fn follow_caret_after_layout(&mut self, scrolloff: i32) {
+        // Queued after the unfold's redraw, so it runs once the range grew.
+        self.0.run_deferred_gd(move |mut editor| {
+            if !editor.is_instance_valid() {
+                return;
+            }
+            let mut actions = Vec::new();
+            let mut port = CodeEditPort(&mut editor, &mut actions);
+            crate::effects::cursor::follow_caret(&mut port, scrolloff);
+        });
+    }
+
+    fn set_caret_line_may_hide(&mut self, line: i32) {
+        self.0
+            .set_caret_line_ex(line)
+            .can_be_hidden(true)
+            .adjust_viewport(false)
             .done();
     }
 

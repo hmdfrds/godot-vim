@@ -3,7 +3,7 @@
 
 use super::macros::{apply_set_selection, DispatchCtx};
 use crate::bridge::codec::{DocumentView, LineIndex};
-use crate::bridge::port::{FoldCapable, TextEditorPort, ViewportAdjust};
+use crate::bridge::port::{FoldCapable, TextEditorPort};
 use crate::testing::MockTextEdit;
 use vim_core::primitives::SelectionShape;
 
@@ -103,9 +103,9 @@ fn caret_on_a_folded_line_lands_after_the_fold() {
     mock.add_fold_region(5, 14);
     mock.add_fold_region(30, 39);
     mock.fold_all_lines();
-    mock.set_caret_line_unfold(8, ViewportAdjust::NoAdjust);
+    mock.set_caret_line_unfold(8);
     assert_eq!(mock.get_caret_line(), 15);
-    mock.set_caret_line_unfold(35, ViewportAdjust::NoAdjust);
+    mock.set_caret_line_unfold(35);
     assert_eq!(mock.get_caret_line(), 30);
 }
 

@@ -233,7 +233,9 @@ impl Document for GodotHost {
 
 impl VimHost for GodotHost {
     fn capabilities(&self) -> HostCapabilitySet {
-        HostCapabilitySet::FULL.without(HostCapability::NativeInsert)
+        HostCapabilitySet::FULL
+            .without(HostCapability::NativeInsert)
+            .with(HostCapability::KeepHiddenTarget)
     }
 
     fn cursor_offset(&self) -> usize {

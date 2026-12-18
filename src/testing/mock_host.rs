@@ -211,7 +211,9 @@ impl Document for MockHost {
 
 impl VimHost for MockHost {
     fn capabilities(&self) -> HostCapabilitySet {
-        HostCapabilitySet::FULL.without(HostCapability::NativeInsert)
+        HostCapabilitySet::FULL
+            .without(HostCapability::NativeInsert)
+            .with(HostCapability::KeepHiddenTarget)
     }
 
     fn cursor_offset(&self) -> usize {
@@ -1017,6 +1019,16 @@ impl Harness {
     pub(crate) fn caret(&self) -> (i32, i32) {
         let editor = &self.session.host().editor;
         (editor.get_caret_line(), editor.get_caret_column())
+    }
+
+    /// The cursor vim-core reads for the next key (`VimHost::cursor_offset`),
+    /// as (line, column).
+    pub(crate) fn engine_cursor(&self) -> (i32, i32) {
+        let host = self.session.host();
+        let pos = host
+            .line_index
+            .byte_to_line_col(&host.text_cache, VimHost::cursor_offset(host));
+        (pos.line, pos.col)
     }
 
     pub(crate) fn mode(&self) -> Mode {

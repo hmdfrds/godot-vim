@@ -818,7 +818,7 @@ pub(crate) fn dispatch_pass2_effect(
         | Effect::SetFoldEnable { .. }
         | Effect::EliminateAllFolds
         | Effect::ToggleFoldEnable => {
-            dispatch_fold_effect(effect, editor);
+            dispatch_fold_effect(effect, editor, env.scrolloff);
         }
 
         // ── Window ──────────────────────────────────────────────────────
@@ -1254,13 +1254,15 @@ fn dispatch_scroll_effect(
     }
 }
 
-fn dispatch_fold_effect(effect: Effect, editor: &mut impl FoldCapable) {
+fn dispatch_fold_effect(effect: Effect, editor: &mut impl FoldCapable, scrolloff: i32) {
     match effect {
         Effect::FoldLine { line } => {
             editor.fold_line(usize_to_i32(line.get()));
         }
         Effect::UnfoldLine { line } => {
+            let caret_was_hidden = editor.is_line_hidden(editor.get_caret_line());
             editor.unfold_line(usize_to_i32(line.get()));
+            cursor::follow_unfolded_caret(editor, caret_was_hidden, scrolloff);
         }
         Effect::ToggleFold { line } | Effect::ToggleFoldRecursive { line } => {
             // CodeEdit has no recursive fold toggle — best-effort non-recursive.

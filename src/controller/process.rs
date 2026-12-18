@@ -407,7 +407,28 @@ pub(crate) fn drain_timeout<H: SyncHost>(session: &mut Entry<'_, H>) -> u32 {
     while session.drain_and_process_one() {
         drained = drained.saturating_add(1);
     }
+    unfold_hidden_caret(session);
     drained
+}
+
+/// The end of a key, as `VimSession::process_key` ends it: a caret left
+/// on a line a closed fold hides opens that fold. vim-core runs this step
+/// after a key and after a request, not after a drain.
+fn unfold_hidden_caret<H: SyncHost>(session: &mut Entry<'_, H>) {
+    let host = session.host();
+    let text = host.text();
+    let offset = host.cursor_offset().min(text.len());
+    let before = text.get(..offset).unwrap_or(text);
+    let line = vim_core::primitives::LineNumber::new(before.matches('\n').count());
+    let hidden = host
+        .providers()
+        .fold
+        .is_some_and(|fold| fold.is_folded(line));
+    if hidden {
+        session
+            .host_mut()
+            .apply_effects(&[vim_core::effects::Effect::UnfoldLine { line }]);
+    }
 }
 
 /// The popup stage: the overlay's rows, then Godot's own popup actions.
@@ -921,7 +942,7 @@ fn sync_multi_cursors_to_godot(session: &mut vim_core::execution::VimSession<God
         port.remove_secondary_carets();
 
         if let Some((line, col, scrolloff)) = transition_pos {
-            port.set_caret_line_unfold(line, crate::bridge::port::ViewportAdjust::Adjust);
+            port.set_caret_line_unfold(line);
             port.set_caret_column(col);
             crate::effects::cursor::enforce_scrolloff(&mut port, scrolloff);
         }
@@ -1034,7 +1055,7 @@ fn sync_multi_cursors_to_godot(session: &mut vim_core::execution::VimSession<God
 
     if !positions.is_empty() {
         let primary_line = positions[0].0 as i32;
-        port.set_caret_line_unfold(primary_line, crate::bridge::port::ViewportAdjust::Adjust);
+        port.set_caret_line_unfold(primary_line);
         port.adjust_viewport_to_caret();
         crate::effects::cursor::enforce_scrolloff(&mut port, scrolloff);
     }

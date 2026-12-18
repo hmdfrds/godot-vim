@@ -817,7 +817,7 @@ impl TextEditorPort for MockTextEdit {
 
     /// `set_caret_line` with `can_be_hidden = false`: a line inside a closed
     /// fold gives the first visible line below it, else the one above.
-    fn set_caret_line_unfold(&mut self, line: i32, viewport: crate::bridge::port::ViewportAdjust) {
+    fn set_caret_line_unfold(&mut self, line: i32) {
         let mut line = self.clamp_line(line);
         if self.is_line_hidden(line) {
             let down = self.get_next_visible_line_offset_from(line, 1) - 1;
@@ -829,9 +829,11 @@ impl TextEditorPort for MockTextEdit {
             }
         }
         self.set_caret_line(line);
-        if viewport == crate::bridge::port::ViewportAdjust::Adjust {
-            self.adjust_viewport_to_caret();
-        }
+        self.adjust_viewport_to_caret();
+    }
+
+    fn set_caret_line_may_hide(&mut self, line: i32) {
+        self.set_caret_line(line);
     }
 
     fn adjust_viewport_to_caret(&mut self) {

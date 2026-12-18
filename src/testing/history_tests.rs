@@ -4,7 +4,7 @@
 
 use super::mock_host::{Harness, GODOT_PAIRS, SHADER_PAIRS};
 use crate::bridge::codec::LineIndex;
-use crate::bridge::port::TextEditorPort;
+use crate::bridge::port::{FoldCapable, TextEditorPort};
 use crate::testing::MockTextEdit;
 use vim_core::primitives::{Mode, VisualType};
 
@@ -354,6 +354,174 @@ fn issue_105_l_keeps_scrolloff_below_a_fold() {
     assert_eq!(h.caret(), (26, 0));
 }
 
+/// `foo` on line 6, inside a closed `#region` from line 3 to 8.
+fn fold_with_match() -> Harness {
+    let text = "extends Node\nvar a := 1\n\n#region R\nvar b := 2\nvar c := 3\n\
+                var foo := 4\nvar d := 5\n#endregion\nvar e := 6\nvar f := 7";
+    let mut h = Harness::new(text);
+    h.godot_edit(|m| m.add_fold_region(3, 8));
+    h.place_caret(3, 0);
+    h.feed("zc");
+    h.place_caret(0, 0);
+    assert!(h.editor().is_line_folded(3));
+    h
+}
+
+/// A search into a closed fold opens it when the key ends, and the caret
+/// stays on the match (Vim `normal.c` `normal_search`, `foldOpenCursor`).
+#[test]
+fn search_into_a_closed_fold_opens_it_at_the_match() {
+    let mut h = fold_with_match();
+    h.feed("/foo<CR>");
+    assert_eq!(h.caret(), (6, 4));
+    assert!(!h.editor().is_line_folded(3));
+}
+
+/// The match stays the caret for the rest of the mapping, so `x` deletes
+/// at it, and the fold opens when the mapping ends. Vim would leave the fold
+/// closed: `'foldopen'` skips commands inside a mapping.
+#[test]
+fn mapped_search_into_a_closed_fold_keeps_the_match_until_the_key_ends() {
+    let mut h = fold_with_match();
+    h.source_between_entries("nnoremap Q /foo<CR>x");
+    h.feed("Q");
+    assert_eq!(h.line(6), "var oo := 4");
+    assert_eq!(h.caret(), (6, 4));
+    assert!(!h.editor().is_line_folded(3));
+}
+
+/// A mapping that `'timeoutlen'` resolves ends the key the same way: the
+/// fold opens at the match.
+#[test]
+fn mapping_resolved_by_timeout_opens_the_fold_at_the_match() {
+    let mut h = fold_with_match();
+    h.source_between_entries("nnoremap Q /foo<CR>\nnnoremap QQ x");
+    h.feed("Q");
+    h.timeout();
+    assert_eq!(h.caret(), (6, 4));
+    assert!(!h.editor().is_line_folded(3));
+    h.feed("x");
+    assert_eq!(h.line(6), "var oo := 4");
+}
+
+/// A mapped `n` gets past each match in a closed fold.
+#[test]
+fn mapped_n_reaches_each_match_in_a_closed_fold() {
+    let text = "foo\n#region R\nfoo 1\nfoo 2\nfoo 3\n#endregion\nend";
+    let mut h = Harness::new(text);
+    h.godot_edit(|m| m.add_fold_region(1, 5));
+    h.place_caret(1, 0);
+    h.feed("zc");
+    h.place_caret(6, 0);
+    h.source_between_entries("nnoremap n nzz");
+    h.feed("/foo<CR>");
+    assert_eq!(h.caret(), (0, 0));
+    assert!(h.editor().is_line_folded(1));
+    let mut seen = Vec::new();
+    for _ in 0..3 {
+        h.feed("n");
+        seen.push(h.caret());
+    }
+    assert_eq!(seen, [(2, 0), (3, 0), (4, 0)]);
+}
+
+/// A closed `#region` from line 6 to the last line, with or without a
+/// final newline.
+fn fold_at_end(final_newline: bool) -> Harness {
+    let mut text = String::from(
+        "var a := 0\nvar b := 1\nvar c := 2\nvar d := 3\nvar e := 4\nvar f := 5\n\
+         #region E\nvar g := 7\nvar h := 8\n#endregion",
+    );
+    if final_newline {
+        text.push('\n');
+    }
+    let mut h = Harness::new(&text);
+    h.godot_edit(|m| m.add_fold_region(6, 9));
+    h.place_caret(6, 0);
+    h.feed("zc");
+    h.place_caret(0, 0);
+    assert!(h.editor().is_line_folded(6));
+    h
+}
+
+/// `G` into a fold that ends on the last line opens it, so `x` and `i`
+/// edit text the user sees.
+#[test]
+fn g_into_a_fold_at_the_end_opens_it() {
+    let mut h = fold_at_end(false);
+    h.feed("G");
+    assert_eq!(h.caret(), (9, 0));
+    assert!(!h.editor().is_line_folded(6));
+    h.feed("x");
+    assert_eq!(h.line(9), "endregion");
+    let mut h = fold_at_end(false);
+    h.feed("GiQ<Esc>");
+    assert_eq!(h.line(9), "Q#endregion");
+    assert!(!h.editor().is_line_folded(6));
+}
+
+/// `j` and `+` on the header of a fold that runs to the last line stay on
+/// the header and leave the fold closed: Vim moves into the fold and shows
+/// the cursor on it. With a final newline `j` goes to the empty last line.
+#[test]
+fn j_on_the_header_of_a_fold_at_the_end_stays_on_the_header() {
+    let mut h = fold_at_end(false);
+    h.place_caret(6, 3);
+    h.feed("j");
+    assert_eq!(h.caret(), (6, 3));
+    assert!(h.editor().is_line_folded(6));
+    h.feed("+");
+    assert_eq!(h.caret(), (6, 0));
+    assert!(h.editor().is_line_folded(6));
+    let mut h = fold_at_end(true);
+    h.place_caret(6, 3);
+    h.feed("j");
+    assert_eq!(h.caret(), (10, 0));
+    assert!(h.editor().is_line_folded(6));
+}
+
+/// After `j`, `+` or `G` from the header of a fold at the end, vim-core's
+/// cursor is Godot's caret on the header, as Vim's `foldAdjustCursor` puts
+/// its cursor on the fold's first line: `x` and `i` edit the header and `dd`
+/// deletes the header line alone, since the header is outside the lines
+/// Godot hides (`FoldProvider::enclosing_fold`). `u` restores each.
+#[test]
+fn edits_after_a_move_to_the_header_of_a_fold_at_the_end_act_on_the_header() {
+    let text = fold_at_end(false).editor().get_text();
+    for (motion, col) in [("j", 3), ("+", 0), ("G", 3)] {
+        for (keys, header) in [
+            ("x", if col == 0 { "region E" } else { "#reion E" }),
+            (
+                "iQ<Esc>",
+                if col == 0 { "Q#region E" } else { "#reQgion E" },
+            ),
+            ("dd", "var g := 7"),
+        ] {
+            let mut h = fold_at_end(false);
+            h.place_caret(6, 3);
+            h.feed(motion);
+            assert_eq!(h.caret(), (6, col), "{motion}");
+            assert_eq!(h.engine_cursor(), h.caret(), "{motion}");
+            assert!(h.editor().is_line_folded(6), "{motion}");
+            h.feed(keys);
+            assert_eq!(h.line(6), header, "{motion} {keys}");
+            assert_eq!(h.engine_cursor(), h.caret(), "{motion} {keys}");
+            h.feed("u");
+            assert_eq!(h.editor().get_text(), text, "{motion} {keys} u");
+        }
+    }
+}
+
+/// With a final newline the last line is outside the fold: `G` leaves the
+/// fold closed.
+#[test]
+fn g_below_a_fold_at_the_end_leaves_it_closed() {
+    let mut h = fold_at_end(true);
+    h.feed("G");
+    assert_eq!(h.caret(), (10, 0));
+    assert!(h.editor().is_line_folded(6));
+}
+
 /// Visual mode keeps `scrolloff` rows around the head, as Normal mode does.
 #[test]
 fn visual_head_keeps_scrolloff() {
@@ -374,6 +542,14 @@ fn visual_head_keeps_scrolloff() {
         h.feed("10k");
         assert_eq!(h.editor().get_first_visible_line(), 44, "{visual} up");
     }
+}
+
+/// A Visual head inside a closed fold stays there until the key ends.
+#[test]
+fn visual_search_into_a_closed_fold_extends_to_the_match() {
+    let mut h = fold_with_match();
+    h.feed("v/foo<CR>d");
+    assert_eq!(h.line(0), "oo := 4");
 }
 
 /// Ctrl-D and Ctrl-U move the caret, scrolloff moves the view with it, and
