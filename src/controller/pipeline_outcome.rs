@@ -70,11 +70,7 @@ mod tests {
     use super::*;
 
     fn dummy_result() -> ProcessResult {
-        ProcessResult {
-            consumed: true,
-            host_requests: Vec::new(),
-            deferred_actions: Vec::new(),
-        }
+        ProcessResult::new(true)
     }
 
     /// The calls that wire the separately tested units into

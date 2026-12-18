@@ -22,6 +22,7 @@ use crate::actions::resolve::{
 use crate::actions::sequence::SeqStep;
 use crate::actions::surface::{FocusChain, Seal, SurfacePath};
 use crate::bridge;
+use crate::bridge::host_typing::KeyStage;
 use crate::controller::sync::SelectionMode;
 use crate::controller::view::{classify, PointerEvent, RawPointer, Route};
 
@@ -664,7 +665,7 @@ impl GodotVimCore {
         // Done before cloning `editor` to avoid borrow conflicts with `&mut self`.
         self.cancel_pending_tooltip();
 
-        self.route_editor_key(&event, &key_event, key);
+        self.route_editor_key(&event, &key_event, key, KeyStage::GuiInput);
     }
 
     /// One key on the attached editor, from `gui_input` or from the
@@ -674,6 +675,7 @@ impl GodotVimCore {
         event: &Gd<InputEvent>,
         key_event: &Gd<InputEventKey>,
         key: KeyEvent,
+        stage: KeyStage,
     ) {
         let Some(editor) = &self.attached_editor else {
             return;
@@ -722,7 +724,10 @@ impl GodotVimCore {
             let Some(controller) = &mut self.controller else {
                 return;
             };
-            controller.process_cycle(key, &mut ed, godot, plan)
+            controller.set_key_stage(Some(stage));
+            let outcome = controller.process_cycle(key, &mut ed, godot, plan);
+            controller.set_key_stage(None);
+            outcome
         };
         if let Some(notice) = self
             .controller
@@ -804,7 +809,7 @@ impl GodotVimCore {
         self.cancel_pending_tooltip();
         let (event, key_event) = (event.clone(), key_event.clone());
         self.run_key_pass("early_route", |this| {
-            this.route_editor_key(&event, &key_event, key);
+            this.route_editor_key(&event, &key_event, key, KeyStage::Input);
         });
         true
     }
@@ -839,11 +844,7 @@ impl GodotVimCore {
                 // Dummy ProcessResult -- only may_have_moved_cursor() matters,
                 // which is true for EngineConsumed regardless of the payload.
                 crate::controller::PipelineOutcome::EngineConsumed(
-                    vim_core::execution::host_api::ProcessResult {
-                        consumed: true,
-                        host_requests: Vec::new(),
-                        deferred_actions: Vec::new(),
-                    },
+                    vim_core::execution::host_api::ProcessResult::new(true),
                 )
             } else {
                 crate::controller::PipelineOutcome::Passthrough
@@ -991,11 +992,7 @@ impl GodotVimCore {
 /// caret change it causes.
 fn engine_consumed() -> crate::controller::PipelineOutcome {
     crate::controller::PipelineOutcome::EngineConsumed(
-        vim_core::execution::host_api::ProcessResult {
-            consumed: true,
-            host_requests: Vec::new(),
-            deferred_actions: Vec::new(),
-        },
+        vim_core::execution::host_api::ProcessResult::new(true),
     )
 }
 

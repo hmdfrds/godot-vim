@@ -8,7 +8,11 @@ extends RefCounted
 
 const FORMAT := 1
 const SEED := 20261206
-const COUNT := 1500
+const COUNT := 2000
+# The first BASE sequences keep the five kinds below; the rest type over a
+# selection, Backspace or Delete a selection, Home, and Godot's own new line
+# below and above (Ctrl+Enter, Ctrl+Shift+Enter).
+const BASE := 1500
 
 # Rows and columns are absolute. "spaces" turns on indent with spaces, size 4.
 const FIXTURES := [
@@ -22,6 +26,7 @@ const OPENERS := ["(", "[", "{", "\"", "'"]
 const PAIRED := "()[]{}\"'"
 const ENTER_RUNS := [["<CR>"], [":", "<CR>"], [":", "<CR>", "x"], ["<CR>", "<CR>"], ["(", "<CR>"], ["{", "<CR>"], ["[", "<CR>"], ["<CR>", "<BS>"], [":", "<Space>", "#", "<CR>"]]
 const TABS := ["<Tab>", "<S-Tab>"]
+const NEW_LINES := ["<C-CR>", "<C-S-CR>"]
 
 var _state := SEED
 
@@ -98,7 +103,7 @@ func _run(from: Array, lo: int, hi: int) -> Array:
 func generate() -> Array:
 	_state = SEED
 	var out := []
-	for n in COUNT:
+	for n in BASE:
 		var f := _below(FIXTURES.size())
 		var lines := lines_of(f)
 		var at: Array
@@ -130,7 +135,42 @@ func generate() -> Array:
 					at = [at[2], at[3]]
 				keys = _run(TABS, 1, 2)
 		out.append({"f": f, "at": at, "keys": "".join(PackedStringArray(keys))})
+	for n in COUNT - BASE:
+		var f := _below(FIXTURES.size())
+		var lines := lines_of(f)
+		var at: Array
+		var keys: Array
+		match n % 4:
+			0:
+				at = _selection(lines)
+				keys = _run(PRINT, 1, 2)
+			1:
+				at = _selection(lines)
+				keys = [_pick(["<BS>", "<Del>"])]
+				if _below(2) == 0:
+					keys.append(_pick(PRINT))
+			2:
+				at = _spot(lines)
+				keys = ["<Home>"] if _below(2) == 0 else ["<Home>", "<Home>"]
+				keys.append(_pick(PRINT))
+			3:
+				var r := _below(lines.size())
+				at = [r, _below(lines[r].length() + 1)]
+				keys = [_pick(NEW_LINES), _pick(PRINT)]
+		out.append({"f": f, "at": at, "keys": "".join(PackedStringArray(keys))})
 	return out
+
+
+# A selection of one to three rows, either way round, never empty.
+func _selection(lines: PackedStringArray) -> Array:
+	var r1 := _below(lines.size())
+	var r2 := mini(r1 + _below(3), lines.size() - 1)
+	var at := [r1, _below(lines[r1].length() + 1), r2, _below(lines[r2].length() + 1)]
+	if at[0] == at[2] and at[1] == at[3]:
+		at[3] = lines[r2].length() if at[1] == 0 else 0
+	if _below(2) == 0:
+		at = [at[2], at[3], at[0], at[1]]
+	return at
 
 
 # The rows that changed: [first row, rows replaced, the new rows].

@@ -19,8 +19,8 @@ pub(crate) mod context;
 pub(crate) mod document;
 pub(crate) mod godot_calls;
 pub(crate) mod godot_host;
+pub(crate) mod godot_rules;
+pub(crate) mod host_typing;
 pub(crate) mod input;
 pub(crate) mod port;
 pub(crate) mod port_impl;
-
-pub(crate) use port_impl::{AutoBraceSnapshot, SyntaxRegion};

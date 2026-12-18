@@ -64,12 +64,12 @@ const PERF_BUDGET_US: perf::Microseconds = perf::Microseconds(2000);
 /// by [`EDITOR_KEYS_OWNER`].
 ///
 /// A key's mapping exists only while that key, typed, is processed at a
-/// place where Vim reads a Normal-mode mapping ([`Self::arm`]). After an
-/// operator Vim reads the Operator-pending table, and mid-command (`g`,
-/// `"`, `<C-w>`) none at all, but this engine reads its Normal table in
-/// both; and a key replayed by a mapping, a macro or `:normal` may meet an
-/// operator the host never sees. Arming per typed key keeps all of those
-/// Vim's own keys.
+/// place where Vim reads a Normal-mode mapping ([`Self::arm`]). A key
+/// replayed by a mapping, a macro or `:normal` may meet an operator the
+/// host never sees, so arming per typed key keeps those Vim's own keys.
+/// The engine itself reads no Normal table after an operator or
+/// mid-command (`g`, `"`, `<C-w>`), so the gate in [`Self::arm`] only
+/// spares registering a mapping that could not apply.
 #[derive(Debug, Default)]
 pub(crate) struct EditorKeyMappings {
     keys: Vec<crate::actions::bind::EditorKey>,
@@ -999,21 +999,45 @@ impl VimController {
         }
     }
 
-    /// Sync auto-brace pairs from CodeEdit so the engine handles auto-pairing
-    /// during both normal execution and shadow macro replay.
+    /// Where the key about to run the engine came from (`None` once it
+    /// ran): Godot types a replayed key only for its own `gui_input`.
+    pub(crate) fn set_key_stage(&mut self, stage: Option<crate::bridge::host_typing::KeyStage>) {
+        if let ControllerPhase::Attached { session } = &mut self.phase {
+            session.host_mut().set_key_stage(stage);
+        }
+    }
+
+    /// Auto Brace Complete turned on or off while the file is open: sync
+    /// again before the key.
+    fn follow_auto_pairs(&mut self, editor: &Gd<godot::classes::CodeEdit>) {
+        let engine_pairs = self.engine().options().auto_pairs().is_some();
+        if editor.is_auto_brace_completion_enabled() != engine_pairs {
+            self.sync_auto_pairs(editor);
+        }
+    }
+
+    /// Sync Godot's pairs: vim-core pairs the single-character ones while
+    /// Godot's auto-pairing is on, and Enter between any pair moves its
+    /// closer below, as Godot's `_new_line` does whether it is on or not.
     pub(crate) fn sync_auto_pairs(&mut self, editor: &Gd<godot::classes::CodeEdit>) {
         use vim_core::primitives::{AutoPairs, Pair};
+
+        let all: Vec<(String, String)> = editor
+            .get_auto_brace_completion_pairs()
+            .iter_shared()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect();
+        if let ControllerPhase::Attached { session } = &mut self.phase {
+            session.host_mut().set_close_keys(all.clone());
+        }
 
         if !editor.is_auto_brace_completion_enabled() {
             self.engine_mut().options_mut().set_auto_pairs(None);
             return;
         }
 
-        let dict = editor.get_auto_brace_completion_pairs();
         let mut pairs = Vec::new();
-        for (k, v) in dict.iter_shared() {
-            let open_str = k.to_string();
-            let close_str = v.to_string();
+        for (open_str, close_str) in &all {
             let mut open_chars = open_str.chars();
             let mut close_chars = close_str.chars();
             if let (Some(open), None, Some(close), None) = (
@@ -1766,6 +1790,7 @@ impl VimController {
         godot: route::GodotFacts,
         plan: impl FnOnce(route::Pulled) -> crate::actions::resolve::OverlayPlan,
     ) -> PipelineOutcome {
+        self.follow_auto_pairs(editor);
         let ControllerPhase::Attached { ref mut session } = self.phase else {
             log::warn!("process_cycle: not attached");
             return PipelineOutcome::Passthrough;

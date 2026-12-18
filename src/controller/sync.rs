@@ -84,7 +84,7 @@ pub(crate) trait SyncHost: VimHost + Document {
     /// Make `text` at `version` the text cache.
     fn adopt_text(&mut self, text: String, version: u32);
     /// The engine-pass settings the host reads while applying effects.
-    fn configure_pass(&mut self, mode: Mode, auto_pairs_active: bool, scrolloff: i32);
+    fn configure_pass(&mut self, mode: Mode, scrolloff: i32);
     /// Caret and viewport from the editor; the text is `pull`'s.
     fn refresh_view(&mut self);
     /// What the end of the pass compares against (completion follow).
@@ -95,6 +95,8 @@ pub(crate) trait SyncHost: VimHost + Document {
     fn write_resource(&mut self, text: &str);
     /// `name_changed`, so the tab's `(*)` redraws.
     fn notify_name_changed(&mut self);
+    /// The entry ends: the pass's one Godot undo step closes.
+    fn end_pass_undo(&mut self);
 }
 
 /// Why an entry or a pull runs.
@@ -189,6 +191,7 @@ impl<H: SyncHost> Drop for Entry<'_, H> {
             saved_point_landing(self.session);
             end_compare(self.session);
         }
+        self.session.host_mut().end_pass_undo();
         self.session.host_mut().host_sync().entry_open = false;
     }
 }
@@ -230,10 +233,9 @@ pub(crate) fn begin_entry<H: SyncHost>(
     let version = host.port().version();
     host.host_sync().pass_version = version;
     let mode = entry.engine().mode();
-    let auto_pairs_active = entry.engine().options().auto_pairs().is_some();
     let scrolloff = codec::usize_to_i32(entry.engine().options().scrolloff());
     let host = entry.host_mut();
-    host.configure_pass(mode, auto_pairs_active, scrolloff);
+    host.configure_pass(mode, scrolloff);
     host.refresh_view();
     super::view::close_lost_gesture(&mut entry);
     // A key closes a pointer gesture whose release was handled but whose
@@ -242,7 +244,7 @@ pub(crate) fn begin_entry<H: SyncHost>(
     if reason == Reason::Key && super::view::caret_step(&mut entry, super::view::Route::Key) {
         let mode = entry.engine().mode();
         let host = entry.host_mut();
-        host.configure_pass(mode, auto_pairs_active, scrolloff);
+        host.configure_pass(mode, scrolloff);
         host.refresh_view();
     }
     entry.host_mut().snapshot_pass_start();
@@ -919,9 +921,7 @@ impl SyncHost for GodotHost {
         self.adopt_text_cache(text, version);
     }
 
-    fn configure_pass(&mut self, mode: Mode, auto_pairs_active: bool, scrolloff: i32) {
-        self.set_auto_brace_eligible(mode.is_insert());
-        self.set_engine_auto_pairs_active(auto_pairs_active);
+    fn configure_pass(&mut self, mode: Mode, scrolloff: i32) {
         self.set_scrolloff(scrolloff);
         self.set_current_mode(mode);
     }
@@ -946,5 +946,9 @@ impl SyncHost for GodotHost {
     fn notify_name_changed(&mut self) {
         use crate::host::editor_host::EditorHost;
         crate::host::editor_host::GodotEditorHost(self.editor_mut()).notify_name_changed();
+    }
+
+    fn end_pass_undo(&mut self) {
+        self.close_pass_undo();
     }
 }

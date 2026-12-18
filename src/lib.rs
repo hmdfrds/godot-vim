@@ -216,6 +216,44 @@ mod tests {
             "{needle} at {}",
             sites[0].0
         );
+
+        // The pass's operation is the one other owner: it opens right
+        // before that guard, so it too opens only for a change.
+        let dispatch = include_str!("effects/dispatch.rs");
+        let guard_at = dispatch
+            .lines()
+            .position(|l| l.contains(&needle) && !l.trim_start().starts_with("//"))
+            .expect("the guard site");
+        let open_call = ["pass_undo::", "open_pass("].concat();
+        assert_eq!(
+            dispatch.lines().nth(guard_at - 1).map(str::trim),
+            Some(format!("super::{open_call}pass_undo, editor);").as_str()),
+        );
+        let begin = [".begin_complex", "_operation()"].concat();
+        let mut owners: Vec<String> = rust_sources()
+            .into_iter()
+            .filter(|(path, _)| !path.components().any(|c| c.as_os_str() == "testing"))
+            .flat_map(|(path, src)| {
+                let name = path.file_name().map(|n| n.to_string_lossy().into_owned());
+                src.lines()
+                    .filter(|l| l.contains(&begin) && !l.trim_start().starts_with("//"))
+                    .map(|_| name.clone().unwrap_or_default())
+                    .collect::<Vec<_>>()
+            })
+            .collect();
+        owners.sort();
+        assert_eq!(
+            owners,
+            ["dispatch.rs", "pass_undo.rs", "port_impl.rs"],
+            "{begin} callers"
+        );
+        let open_sites: Vec<String> = rust_sources()
+            .into_iter()
+            .filter(|(path, _)| !path.components().any(|c| c.as_os_str() == "testing"))
+            .filter(|(_, src)| src.contains(&open_call))
+            .map(|(path, _)| path.display().to_string())
+            .collect();
+        assert_eq!(open_sites.len(), 1, "open_pass callers: {open_sites:?}");
     }
 
     /// `pull` only observes Godot: it never opens an edit action or a

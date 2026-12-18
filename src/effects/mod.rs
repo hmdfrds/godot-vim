@@ -6,7 +6,6 @@
 //! handling text mutations, cursor positioning, selection updates, scroll
 //! adjustments, undo grouping, register syncing, and search highlighting.
 
-pub(crate) mod auto_brace;
 pub(crate) mod completion;
 mod compound;
 pub(crate) mod cursor;
@@ -14,6 +13,7 @@ pub(crate) mod dispatch;
 pub(crate) mod messages;
 pub(crate) mod mode;
 pub(crate) mod navigation;
+pub(crate) mod pass_undo;
 mod registers;
 pub(crate) mod scroll;
 pub(crate) mod search;

@@ -11,8 +11,8 @@ use godot::prelude::*;
 use vim_core::document::{Document, Providers};
 use vim_core::effects::Effect;
 use vim_core::execution::{
-    HostCapability, HostCapabilitySet, HostRequest, HostResult, RequestDisposition, ViewportInfo,
-    VimHost,
+    HostCapability, HostCapabilitySet, HostRequest, HostResult, HostTypeOutcome, HostTypeRequest,
+    RequestDisposition, ViewportInfo, VimHost,
 };
 use vim_core::primitives::{Mode, Offset, Position, SelectionRange, VisualType};
 use vim_core::state::UndoTree;
@@ -20,10 +20,10 @@ use vim_core::state::UndoTree;
 use super::clipboard::GodotClipboard;
 use super::code_edit_ext::CodeEditExt;
 use super::codec::{self, LineIndex};
-use super::context::{OwnedGodotFoldProvider, OwnedGodotIndentProvider};
-use super::port_impl::{AutoBraceSnapshot, CodeEditPort, SyntaxRegion};
+use super::context::{OwnedGodotFoldProvider, OwnedGodotHomeProvider, OwnedGodotIndentProvider};
+use super::port_impl::CodeEditPort;
 use crate::effects::completion::{Caret, Edit};
-use crate::effects::dispatch::{AutoBraceMode, DispatchContext};
+use crate::effects::dispatch::DispatchContext;
 use crate::host::SecurityPolicy;
 use crate::settings::{FileAccessScope, ShellExecution};
 use crate::state::ShellState;
@@ -106,6 +106,7 @@ pub(crate) struct GodotHost {
     // ── Providers (own Gd<CodeEdit> clones) ─────────────────────────────
     fold_provider: OwnedGodotFoldProvider,
     indent_provider: OwnedGodotIndentProvider,
+    home_provider: OwnedGodotHomeProvider,
 
     // ── Host request handling ───────────────────────────────────────────
     security_policy: SecurityPolicy,
@@ -116,13 +117,9 @@ pub(crate) struct GodotHost {
     // ── Configuration ───────────────────────────────────────────────────
     scrolloff: i32,
     highlight_yank_duration_ms: u32,
-    auto_brace_eligible: bool,
-    engine_auto_pairs_active: bool,
     code_complete_enabled: bool,
     /// Caret and text version when the engine pass began.
     pass_start: (Caret, u32),
-    #[allow(clippy::type_complexity)]
-    brace_pair_cache: Option<(InstanceId, std::rc::Rc<Vec<(String, String)>>)>,
 
     // ── Deferred actions for controller ─────────────────────────────────
     pending_ui_actions: Vec<PendingUiAction>,
@@ -140,6 +137,10 @@ pub(crate) struct GodotHost {
 
     /// The entry guard and the drift counter (`controller::sync`).
     sync: crate::state::sync::HostSync,
+    /// The engine pass's one Godot undo step.
+    pass_undo: crate::effects::pass_undo::PassUndo,
+    /// Where the key running the engine came from, while it runs.
+    key_stage: Option<super::host_typing::KeyStage>,
 
     /// Visible rows and columns, kept while their inputs are unchanged:
     /// Godot's `get_visible_line_count` and the font queries cost more than
@@ -255,6 +256,7 @@ impl VimHost for GodotHost {
         Providers::default()
             .with_fold(&self.fold_provider)
             .with_indent(&self.indent_provider)
+            .with_home(&self.home_provider)
     }
 
     fn apply_effects(&mut self, effects: &[Effect]) {
@@ -273,12 +275,6 @@ impl VimHost for GodotHost {
 
         let effects_vec: Vec<Effect> = effects.to_vec();
 
-        let auto_brace = if self.auto_brace_eligible {
-            AutoBraceMode::Eligible
-        } else {
-            AutoBraceMode::Ineligible
-        };
-
         let has_text_mutation = effects.iter().any(|e| e.is_text_mutation());
         let line_index_hint = if has_text_mutation {
             None
@@ -286,21 +282,10 @@ impl VimHost for GodotHost {
             Some(self.line_index.clone())
         };
 
-        let mut auto_brace_snapshot = if self.auto_brace_eligible {
-            AutoBraceSnapshot::from_editor(&self.editor, &mut self.brace_pair_cache)
-        } else {
-            AutoBraceSnapshot::disabled()
-        };
-        if self.engine_auto_pairs_active {
-            auto_brace_snapshot.filter_engine_owned_pairs();
-        }
-
         let editor_id = self.editor.instance_id();
         let scrolloff = self.scrolloff;
         let highlight_yank_duration_ms = self.highlight_yank_duration_ms;
 
-        // Clone editor for syntax closure (Gd::clone is a cheap refcount bump).
-        let editor_for_syntax = self.editor.clone();
         let cursor_count = self.editor.get_caret_count().max(1) as usize;
 
         // Destructure to satisfy the borrow checker: we need &mut self.editor
@@ -316,6 +301,8 @@ impl VimHost for GodotHost {
             cached_version,
             cursor_offset,
             pending_ui_actions,
+            sync,
+            pass_undo,
             ..
         } = self;
 
@@ -327,16 +314,12 @@ impl VimHost for GodotHost {
             DispatchContext {
                 state,
                 editor_id,
-                auto_brace,
-                auto_brace_snapshot,
                 line_index_hint,
                 scrolloff,
                 highlight_yank_duration_ms,
-                syntax_query: Box::new(move |line, col| {
-                    SyntaxRegion::from_editor(&editor_for_syntax, line, col)
-                }),
                 clipboard,
                 cursor_count,
+                pass_undo: sync.entry_open.then_some(pass_undo),
             },
             text_cache,
         );
@@ -358,6 +341,37 @@ impl VimHost for GodotHost {
             editor.get_caret_line(),
             editor.get_caret_column(),
         );
+    }
+
+    /// Godot types the replayed key, inside the pass's undo step.
+    fn type_key(&mut self, request: &HostTypeRequest) -> HostTypeOutcome {
+        debug_assert!(
+            !matches!(self.current_mode, Mode::Replace | Mode::VirtualReplace),
+            "vim-core asks no host typing in Replace"
+        );
+        let ready = self.key_stage == Some(super::host_typing::KeyStage::GuiInput);
+        let entry_open = self.sync.entry_open;
+        let Self {
+            editor,
+            pending_ui_actions,
+            pass_undo,
+            ..
+        } = self;
+        let outcome = super::host_typing::type_key(
+            &mut super::host_typing::CodeEditTyping(editor),
+            ready,
+            request,
+            |typing| {
+                if entry_open {
+                    pass_undo.open(&mut CodeEditPort(typing.0, pending_ui_actions));
+                }
+            },
+        );
+        if !matches!(outcome, HostTypeOutcome::Unsupported) {
+            self.invalidate_cache();
+            self.refresh_from_editor();
+        }
+        outcome
     }
 
     fn record_internal_undo_node(
@@ -607,6 +621,7 @@ impl GodotHost {
         Self {
             fold_provider: OwnedGodotFoldProvider::new(editor.clone()),
             indent_provider: OwnedGodotIndentProvider::new(editor.clone()),
+            home_provider: OwnedGodotHomeProvider::new(editor.clone()),
             editor,
             text_cache: text,
             line_index,
@@ -624,16 +639,15 @@ impl GodotHost {
             current_mode: Mode::Normal,
             scrolloff: 0,
             highlight_yank_duration_ms: 150,
-            auto_brace_eligible: false,
-            engine_auto_pairs_active: false,
             code_complete_enabled: true,
             pass_start,
-            brace_pair_cache: None,
             pending_ui_actions: Vec::new(),
             file_requests: Vec::new(),
             switched: false,
             vimdebug_enabled: false,
             sync: crate::state::sync::HostSync::default(),
+            pass_undo: crate::effects::pass_undo::PassUndo::default(),
+            key_stage: None,
             view_metrics: ViewMetrics::default(),
         }
     }
@@ -754,12 +768,14 @@ impl GodotHost {
 
     // ── Configuration setters ───────────────────────────────────────────
 
-    pub(crate) fn set_auto_brace_eligible(&mut self, eligible: bool) {
-        self.auto_brace_eligible = eligible;
+    /// Where the key about to run the engine came from; `None` once it ran.
+    pub(crate) fn set_key_stage(&mut self, stage: Option<super::host_typing::KeyStage>) {
+        self.key_stage = stage;
     }
 
-    pub(crate) fn set_engine_auto_pairs_active(&mut self, active: bool) {
-        self.engine_auto_pairs_active = active;
+    /// Godot's pairs, for the closer Enter moves below a split pair.
+    pub(crate) fn set_close_keys(&mut self, close_keys: Vec<(String, String)>) {
+        self.indent_provider.set_close_keys(close_keys);
     }
 
     pub(crate) fn set_code_complete_enabled(&mut self, enabled: bool) {
@@ -797,6 +813,15 @@ impl GodotHost {
     }
 
     // ── Undo safety ─────────────────────────────────────────────────────
+
+    /// End of an engine entry: close the pass's Godot undo step.
+    pub(crate) fn close_pass_undo(&mut self) {
+        if self.pass_undo.is_open() && self.editor.is_instance_valid() {
+            let mut port = CodeEditPort(&mut self.editor, &mut self.pending_ui_actions);
+            self.pass_undo.close(&mut port);
+        }
+        self.pass_undo = crate::effects::pass_undo::PassUndo::default();
+    }
 
     /// End of one engine entry. `engine_pending` is vim-core's
     /// `has_pending_group()`: the host keeps its start text exactly while the

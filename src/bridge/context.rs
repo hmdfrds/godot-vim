@@ -1,16 +1,18 @@
-//! Godot CodeEdit fold/indent provider adapters for vim-core's `FoldProvider`
-//! and `IndentProvider` traits.
+//! Godot CodeEdit fold, indent and Home provider adapters for vim-core's
+//! `FoldProvider`, `IndentProvider` and `HomeProvider` traits.
 //!
-//! The owned variants (`OwnedGodotFoldProvider`, `OwnedGodotIndentProvider`)
-//! are stored as fields inside `GodotHost` and used via `VimHost::providers()`.
+//! The owned variants are stored as fields inside `GodotHost` and used via
+//! `VimHost::providers()`.
 
 use godot::classes::CodeEdit;
 use godot::prelude::*;
-use vim_core::document::{FoldProvider, IndentProvider, IndentResult};
+use vim_core::document::{FoldProvider, HomeProvider, IndentProvider, IndentResult, RuleText};
 use vim_core::primitives::{Direction, LineNumber};
+use vim_core::VimString;
 
 use super::code_edit_ext::CodeEditExt;
 use super::codec;
+use super::godot_rules::{self, IndentRules, NewLine, NewLineIndent};
 
 /// Owned fold provider for use as a field in [`GodotHost`].
 ///
@@ -63,14 +65,13 @@ impl FoldProvider for OwnedGodotFoldProvider {
     }
 }
 
-/// Owned indent provider for use as a field in [`GodotHost`].
-///
-/// Implements a simple heuristic for `o`/`O` commands: if the current line
-/// ends with a block-opening character (`:`, `{`, `(`, `[`), the new line
-/// gets one extra indent level. The trailing character is checked against
-/// Godot's syntax highlighter to avoid false positives inside string literals.
+/// Godot's own rules for Enter, `o`, `O` and Home typed by the engine, read
+/// from the CodeEdit's settings and its comment state
+/// ([`super::godot_rules`]).
 pub(crate) struct OwnedGodotIndentProvider {
     editor: Gd<CodeEdit>,
+    /// Godot's pairs, open to close, for the closer Enter moves below.
+    close_keys: Vec<(String, String)>,
 }
 
 // SAFETY: OwnedGodotIndentProvider is only constructed and used on the main thread
@@ -79,63 +80,192 @@ pub(crate) struct OwnedGodotIndentProvider {
 // single-threaded model ensures no actual cross-thread transfer occurs.
 unsafe impl Send for OwnedGodotIndentProvider {}
 
+/// One line of a [`RuleText`] and where the rule applies in it.
+struct RuleLine<'a> {
+    text: &'a str,
+    /// 0-based line number.
+    number: usize,
+    /// Byte offset of the line start in the rule text.
+    start: usize,
+    /// Char column of the cursor.
+    col: usize,
+    /// Godot's line equals `text`, so its comment state may be read.
+    host_equal: bool,
+}
+
+impl<'a> RuleLine<'a> {
+    fn of(at: &RuleText<'a>, editor: &Gd<CodeEdit>) -> Self {
+        let cursor = at.cursor.min(at.text.len());
+        let start = at.text[..cursor].rfind('\n').map_or(0, |i| i + 1);
+        let end = at.text[cursor..]
+            .find('\n')
+            .map_or(at.text.len(), |i| cursor + i);
+        let text = &at.text[start..end];
+        let number = at.text[..start].matches('\n').count();
+        let line = codec::usize_to_i32(number);
+        let host_equal = end <= at.host_equal_before
+            && line < editor.get_line_count()
+            && editor.get_line(line) == text;
+        Self {
+            text,
+            number,
+            start,
+            col: at.text[start..cursor].chars().count(),
+            host_equal,
+        }
+    }
+}
+
 impl OwnedGodotIndentProvider {
+    #[must_use]
+    pub(crate) fn new(editor: Gd<CodeEdit>) -> Self {
+        Self {
+            editor,
+            close_keys: Vec::new(),
+        }
+    }
+
+    /// Godot's pairs, as `sync_auto_pairs` reads them.
+    pub(crate) fn set_close_keys(&mut self, close_keys: Vec<(String, String)>) {
+        self.close_keys = close_keys;
+    }
+
+    fn rules(&self) -> IndentRules {
+        let indent_size = self.editor.safe_indent_size();
+        IndentRules {
+            unit: if self.editor.is_indent_using_spaces() {
+                " ".repeat(indent_size)
+            } else {
+                "\t".to_owned()
+            },
+            indent_size,
+            auto_indent: self.editor.is_auto_indent_enabled(),
+            prefixes: self
+                .editor
+                .get_auto_indent_prefixes()
+                .iter_shared()
+                .filter_map(|p| p.to_string().chars().next())
+                .collect(),
+        }
+    }
+
+    fn new_line(&self, line: &RuleLine<'_>, at: NewLine) -> NewLineIndent {
+        let number = codec::usize_to_i32(line.number);
+        // A line Godot does not hold yet has no comment state to read.
+        let in_comment = |col: Option<usize>| {
+            line.host_equal
+                && match col {
+                    None => self.editor.is_in_comment(number) != -1,
+                    Some(col) => {
+                        self.editor
+                            .is_in_comment_ex(number)
+                            .column(codec::usize_to_i32(col))
+                            .done()
+                            != -1
+                    }
+                }
+        };
+        let close_key = |open: char| {
+            let mut buf = [0u8; 4];
+            let open: &str = open.encode_utf8(&mut buf);
+            self.close_keys
+                .iter()
+                .find(|(o, _)| o == open)
+                .map(|(_, close)| close.clone())
+        };
+        godot_rules::new_line(
+            line.text,
+            line.col,
+            at,
+            &self.rules(),
+            &in_comment,
+            &close_key,
+        )
+    }
+}
+
+fn simple(indent: NewLineIndent) -> IndentResult {
+    IndentResult::Simple {
+        indent: VimString::from(indent.indent.as_str()),
+        append: None,
+    }
+}
+
+impl IndentProvider for OwnedGodotIndentProvider {
+    /// `o`: Godot's blank line below (`_new_line(false, false)`).
+    fn indent_for_new_line(&self, line: LineNumber) -> IndentResult {
+        let number = codec::usize_to_i32(usize::from(line));
+        if number >= self.editor.get_line_count() {
+            return simple(NewLineIndent {
+                indent: String::new(),
+                closing: None,
+            });
+        }
+        let text = self.editor.get_line(number).to_string();
+        let line = RuleLine {
+            text: &text,
+            number: usize::from(line),
+            start: 0,
+            col: 0,
+            host_equal: true,
+        };
+        simple(self.new_line(&line, NewLine::Below))
+    }
+
+    /// Enter: `_new_line(true, false)`, a pair split over three lines.
+    fn split_line(&self, at: RuleText<'_>) -> Option<IndentResult> {
+        let line = RuleLine::of(&at, &self.editor);
+        let result = self.new_line(&line, NewLine::Split);
+        Some(match result.closing {
+            Some(closing) => IndentResult::IndentOutdent {
+                indent: VimString::from(result.indent.as_str()),
+                append: None,
+                closing_indent: VimString::from(closing.as_str()),
+            },
+            None => simple(result),
+        })
+    }
+
+    /// `O`: `_new_line(false, true)`.
+    fn indent_for_line_above(&self, at: RuleText<'_>) -> Option<IndentResult> {
+        let line = RuleLine::of(&at, &self.editor);
+        Some(simple(self.new_line(&line, NewLine::Above)))
+    }
+}
+
+/// Godot's smart Home ([`godot_rules::smart_home`]) for Home typed by the
+/// engine in Insert mode.
+pub(crate) struct OwnedGodotHomeProvider {
+    editor: Gd<CodeEdit>,
+}
+
+// SAFETY: as OwnedGodotIndentProvider: used on Godot's main thread only.
+unsafe impl Send for OwnedGodotHomeProvider {}
+
+impl OwnedGodotHomeProvider {
     #[must_use]
     pub(crate) fn new(editor: Gd<CodeEdit>) -> Self {
         Self { editor }
     }
 }
 
-impl IndentProvider for OwnedGodotIndentProvider {
-    fn indent_for_new_line(&self, line: LineNumber) -> IndentResult {
-        use vim_core::VimString;
-
-        let line_i32 = codec::usize_to_i32(usize::from(line));
-        let line_count = self.editor.get_line_count();
-        if line_i32 >= line_count {
-            return IndentResult::Simple {
-                indent: VimString::default(),
-                append: None,
-            };
-        }
-
-        let line_text = self.editor.get_line(line_i32).to_string();
-
-        let indent: VimString = line_text
-            .chars()
-            .take_while(|&c| c == ' ' || c == '\t')
-            .collect();
-
-        let trimmed = line_text.trim_end();
-        let last_char_col = codec::usize_to_i32(trimmed.chars().count().saturating_sub(1));
-        let should_indent = !trimmed.is_empty()
-            && (trimmed.ends_with(':')
-                || trimmed.ends_with('{')
-                || trimmed.ends_with('(')
-                || trimmed.ends_with('['))
-            && self
-                .editor
-                .is_in_string_ex(line_i32)
-                .column(last_char_col)
-                .done()
-                == -1;
-
-        let indent = if should_indent {
-            let use_spaces = self.editor.is_indent_using_spaces();
-            let indent_size = self.editor.safe_indent_size();
-            if use_spaces {
-                vim_core::format_vim!("{indent}{}", " ".repeat(indent_size))
-            } else {
-                vim_core::format_vim!("{indent}\t")
-            }
+impl HomeProvider for OwnedGodotHomeProvider {
+    fn home(&self, at: RuleText<'_>) -> Option<usize> {
+        let line = RuleLine::of(&at, &self.editor);
+        let number = codec::usize_to_i32(line.number);
+        let rows: Vec<usize> = if line.host_equal && self.editor.is_line_wrapped(number) {
+            self.editor
+                .get_line_wrapped_text(number)
+                .as_slice()
+                .iter()
+                .map(|row| row.to_string().chars().count())
+                .collect()
         } else {
-            indent
+            vec![line.text.chars().count()]
         };
-
-        IndentResult::Simple {
-            indent,
-            append: None,
-        }
+        let col = godot_rules::smart_home(line.text, line.col, &rows);
+        let bytes: usize = line.text.chars().take(col).map(char::len_utf8).sum();
+        Some(line.start + bytes)
     }
 }
 
