@@ -108,8 +108,11 @@ done
 case_line() { grep -m1 "^{\"id\": \"$1\"" "$CASES"; }
 if [ -n "$ONLY" ]; then
   IFS=, read -ra SEL <<< "$ONLY"
+  # A set, not printf | grep -q: under pipefail grep's early exit fails printf.
+  declare -A KNOWN=()
+  for id in "${ALL[@]}"; do KNOWN[$id]=1; done
   for id in "${SEL[@]}"; do
-    printf '%s\n' "${ALL[@]}" | grep -qx "$id" || die "no case $id in $CASES"
+    [ -n "${KNOWN[$id]:-}" ] || die "no case $id in $CASES"
   done
 else
   SEL=("${ALL[@]}")
