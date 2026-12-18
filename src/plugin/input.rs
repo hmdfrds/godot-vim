@@ -746,6 +746,7 @@ impl GodotVimCore {
         {
             // Godot types the key and opens its own popup from its own timer.
             self.disarm_completion_delay();
+            super::editor_watch::note_typed();
         }
         if let Some(notice) = self
             .controller

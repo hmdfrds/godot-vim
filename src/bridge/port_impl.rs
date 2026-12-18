@@ -296,7 +296,7 @@ impl IdeCapable for CodeEditPort<'_> {
     }
 
     fn request_code_completion(&mut self, force: bool) {
-        self.0.request_code_completion_ex().force(force).done();
+        crate::plugin::own_request(|| self.0.request_code_completion_ex().force(force).done());
     }
 
     fn arm_code_completion(&mut self) {

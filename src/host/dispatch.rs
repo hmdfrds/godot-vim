@@ -288,7 +288,7 @@ pub(crate) fn execute(
             // from i_CTRL-N / i_CTRL-P (vim-core grammar/handlers/insert.rs),
             // so it is always user-initiated; unforced it self-cancels after
             // an open paren. Godot-bound and therefore review-only.
-            editor.request_code_completion_ex().force(true).done();
+            crate::plugin::own_request(|| editor.request_code_completion_ex().force(true).done());
             host_success(request.id())
         }
 

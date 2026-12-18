@@ -26,6 +26,11 @@ struct WatchState {
     cancel: bool,
     /// The user asked for the popup with this key.
     user_query: bool,
+    /// godot-vim is asking for the popup itself (`own_request`).
+    own: bool,
+    /// Godot typed a key since the popup was last unwanted: its completion
+    /// timer, which starts only for its own typing, belongs to this insert.
+    typed_since: bool,
     /// Popups the watch cancelled.
     cancels: u64,
     slot: Option<(InstanceId, Callable)>,
@@ -39,8 +44,8 @@ thread_local! {
 /// popup Godot is opening. A user query lets one through.
 fn completion_requested() -> bool {
     STATE.with_borrow_mut(|s| {
-        let asked = std::mem::take(&mut s.user_query);
-        let cancel = s.cancel && !asked;
+        let asked = std::mem::take(&mut s.user_query) || s.own;
+        let cancel = (s.cancel || !s.typed_since) && !asked;
         if cancel {
             s.cancels += 1;
         }
@@ -48,9 +53,28 @@ fn completion_requested() -> bool {
     })
 }
 
-/// Whether a popup Godot opens now is cancelled.
+/// Whether a popup Godot opens now is cancelled. A timer Godot started
+/// before the popup was unwanted (`pri<Esc>a` inside its delay) stays
+/// cancelled until Godot types again.
 pub(super) fn set_cancel(cancel: bool) {
-    STATE.with_borrow_mut(|s| s.cancel = cancel);
+    STATE.with_borrow_mut(|s| {
+        s.cancel = cancel;
+        s.typed_since &= !cancel;
+    });
+}
+
+/// Godot typed a key for Insert mode.
+pub(super) fn note_typed() {
+    STATE.with_borrow_mut(|s| s.typed_since = true);
+}
+
+/// Run `request`, a popup request godot-vim makes itself, which the watch
+/// lets through.
+pub(crate) fn own_request<R>(request: impl FnOnce() -> R) -> R {
+    let was = STATE.with_borrow_mut(|s| std::mem::replace(&mut s.own, true));
+    let result = request();
+    STATE.with_borrow_mut(|s| s.own = was);
+    result
 }
 
 /// The key being routed asks for the popup (Ctrl+Space, or the key the
@@ -123,8 +147,35 @@ mod tests {
         assert!(completion_requested());
         assert_eq!(cancels(), 1);
         set_cancel(false);
+        note_typed();
         assert!(!completion_requested(), "Insert keeps Godot's popup");
         assert_eq!(cancels(), 1);
+    }
+
+    /// `pri<Esc>a` inside Godot's delay: the timer pri started fires back in
+    /// Insert, and its popup is cancelled until Godot types again.
+    #[test]
+    fn a_timer_from_before_the_esc_opens_no_popup() {
+        reset();
+        set_cancel(false);
+        note_typed();
+        set_cancel(true);
+        set_cancel(false);
+        assert!(completion_requested());
+        note_typed();
+        assert!(!completion_requested());
+    }
+
+    /// godot-vim's own requests (its delay timer, the follow after engine
+    /// edits, Ctrl+N) are let through, and only while they run.
+    #[test]
+    fn godot_vims_own_requests_are_let_through() {
+        reset();
+        set_cancel(false);
+        assert!(!own_request(completion_requested));
+        set_cancel(true);
+        assert!(!own_request(completion_requested), "Ctrl+N in a held state");
+        assert!(completion_requested(), "only inside the request");
     }
 
     /// Ctrl+Space in Normal opens Godot's popup: the query lets that one
@@ -135,6 +186,7 @@ mod tests {
         set_cancel(true);
         mark_user_query();
         assert!(!completion_requested());
+        note_typed();
         assert!(completion_requested(), "the mark is used up");
         mark_user_query();
         clear_user_query();

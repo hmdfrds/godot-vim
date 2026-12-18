@@ -69,7 +69,7 @@ impl CompletionOps for CompletionPort<'_> {
     }
 
     fn request(&mut self, force: bool) {
-        self.editor.request_code_completion_ex().force(force).done();
+        crate::plugin::own_request(|| self.editor.request_code_completion_ex().force(force).done());
     }
 
     fn select(&mut self, index: i32) {

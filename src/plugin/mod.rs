@@ -16,6 +16,7 @@ mod attach;
 mod completion_delay;
 mod discovery;
 mod editor_watch;
+pub(crate) use editor_watch::own_request;
 mod file_ops;
 mod floating;
 mod input;
