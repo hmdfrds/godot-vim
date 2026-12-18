@@ -632,7 +632,7 @@ impl Harness {
     pub(crate) fn escape_pipeline(&mut self) {
         let mut entry = begin_entry(&mut self.session, Reason::Escape);
         for _ in 0..5 {
-            if entry.engine().mode().is_normal() {
+            if crate::controller::left_to_normal(entry.engine()) {
                 break;
             }
             run_key(&mut entry, vim_core::keymap::KeyEvent::escape());

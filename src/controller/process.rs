@@ -911,6 +911,13 @@ pub(crate) fn finish_engine_pass(
         .follow_completion(mode.is_insert() || mode.is_replace(), typed);
 }
 
+/// Normal mode with nothing left to leave: the Insert an Insert `<C-o>`
+/// returns to is still pending in Normal (its command may wait for a save),
+/// and Esc ends it (normal.c `nv_esc()` clears `restart_edit`).
+pub(crate) fn left_to_normal(engine: &vim_core::execution::VimEngine) -> bool {
+    engine.mode().is_normal() && engine.state().return_to().is_none()
+}
+
 /// The host's undo bookkeeping at the end of an engine entry, balanced by
 /// the engine's own open group.
 pub(crate) fn finish_undo_entry(session: &mut vim_core::execution::VimSession<GodotHost>) {

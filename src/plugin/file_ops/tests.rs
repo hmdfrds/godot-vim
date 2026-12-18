@@ -1817,3 +1817,42 @@ fn a_visual_window_command_ends_visual_first() {
         assert_eq!(h.selection(), None, "{keys}");
     }
 }
+
+/// `ifoo<C-o>:w<CR>` with the tab switched while the save runs: the Insert
+/// is back at once, and the detach, held until the save ends, leaves it
+/// with its record, so `.` types foo in the next editor.
+#[test]
+fn a_held_detach_after_ctrl_o_w_keeps_the_insert_for_dot() {
+    let mut h = Harness::deferring_files("\tabc\n\tdef\n");
+    h.place_caret(0, 1);
+    h.feed("ifoo<C-o>:w<CR>");
+    {
+        let mut port = MockPort::new(&mut h);
+        let op = port.enqueue().unwrap();
+        turn_and_finish(&mut port, op.id, godot_saves);
+    }
+    assert_eq!(h.engine().mode(), vim_core::primitives::Mode::Insert);
+    h.escape_pipeline();
+    assert_eq!(h.engine().mode(), vim_core::primitives::Mode::Normal);
+    h.feed("j0.");
+    assert_eq!(h.text(), "\tfooabc\nfoo\tdef\n");
+    assert_eq!(h.engine().mode(), vim_core::primitives::Mode::Normal);
+    reset();
+}
+
+/// A detach while Insert `<C-o>` waits for its command ends the Insert it
+/// would return to (normal.c `nv_esc()` clears `restart_edit`), so the
+/// next editor's first key is a Normal key.
+#[test]
+fn a_detach_after_ctrl_o_ends_the_insert_it_returns_to() {
+    let mut h = Harness::new("\tabc\n\tdef\n");
+    h.place_caret(0, 1);
+    h.feed("ifoo<C-o>");
+    assert!(h.engine().state().return_to().is_some());
+    h.escape_pipeline();
+    assert_eq!(h.engine().mode(), vim_core::primitives::Mode::Normal);
+    assert!(h.engine().state().return_to().is_none());
+    h.feed("j0.");
+    assert_eq!(h.text(), "\tfooabc\nfoo\tdef\n");
+    assert_eq!(h.engine().mode(), vim_core::primitives::Mode::Normal);
+}

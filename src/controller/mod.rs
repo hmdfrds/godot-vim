@@ -22,6 +22,7 @@ pub(crate) mod indent;
 pub(crate) mod perf;
 mod pipeline_outcome;
 mod process;
+pub(crate) use process::left_to_normal;
 pub(crate) mod reconcile;
 pub(crate) mod route;
 pub(crate) mod sync;
@@ -1242,7 +1243,7 @@ impl VimController {
     ///
     /// Returns `true` if the engine was in a non-Normal mode and Esc(s) were processed.
     pub(crate) fn exit_mode_via_pipeline(&mut self, _editor: &mut Gd<CodeEdit>) -> bool {
-        if self.engine().mode().is_normal() {
+        if left_to_normal(self.engine()) {
             return false;
         }
         const MAX_ESC: usize = 5;
@@ -1253,7 +1254,7 @@ impl VimController {
         let mut entry = sync::begin_entry(session, sync::Reason::Escape);
 
         for i in 0..MAX_ESC {
-            if entry.engine().mode().is_normal() {
+            if left_to_normal(entry.engine()) {
                 break;
             }
             log::debug!(
@@ -1263,7 +1264,7 @@ impl VimController {
             );
             let _ = entry.process_key(KeyEvent::escape());
         }
-        if !entry.engine().mode().is_normal() {
+        if !left_to_normal(entry.engine()) {
             log::error!(
                 "exit_mode_via_pipeline: still in {} after {} Escapes",
                 entry.engine().mode(),
