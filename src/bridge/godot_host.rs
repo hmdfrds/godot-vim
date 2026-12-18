@@ -682,7 +682,8 @@ impl GodotHost {
             codec::i32_to_usize(self.editor.get_first_visible_line()),
             rows,
             columns,
-        );
+        )
+        .with_last_line(codec::i32_to_usize(last_whole_line(&self.editor)));
     }
 
     /// Forget the measured rows and columns, for a change the cache key does
@@ -971,6 +972,20 @@ fn approximate_viewport_width(editor: &Gd<CodeEdit>, pixel_width: f32, font_size
         DEFAULT_VIEWPORT_WIDTH
     } else {
         columns
+    }
+}
+
+/// The last line whose every row is on screen, as Vim's `w_botline - 1`:
+/// Godot's last full line may show only its first wrap rows.
+fn last_whole_line(editor: &Gd<CodeEdit>) -> i32 {
+    let first = editor.get_first_visible_line();
+    let last = editor.get_last_full_visible_line();
+    if last > first
+        && editor.get_last_full_visible_line_wrap_index() < editor.get_line_wrap_count(last)
+    {
+        editor.move_up_visible(last)
+    } else {
+        last
     }
 }
 

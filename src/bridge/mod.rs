@@ -17,6 +17,7 @@ pub(crate) mod code_edit_ext;
 pub(crate) mod codec;
 pub(crate) mod context;
 pub(crate) mod document;
+pub(crate) mod fold_rules;
 pub(crate) mod godot_calls;
 pub(crate) mod godot_host;
 pub(crate) mod godot_rules;

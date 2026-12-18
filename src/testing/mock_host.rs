@@ -224,6 +224,7 @@ impl VimHost for MockHost {
             codec::i32_to_usize(self.editor.get_visible_line_count()),
             80,
         )
+        .with_last_line(codec::i32_to_usize(self.editor.last_whole_line()))
     }
 
     fn selection(&self) -> Option<SelectionRange> {
@@ -234,7 +235,7 @@ impl VimHost for MockHost {
     }
 
     fn providers(&self) -> Providers<'_> {
-        Providers::default()
+        Providers::default().with_fold(&self.editor)
     }
 
     fn apply_effects(&mut self, effects: &[Effect]) {

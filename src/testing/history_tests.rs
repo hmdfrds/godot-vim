@@ -336,8 +336,29 @@ fn issue_105_ctrl_e_steps_over_a_fold_header() {
     assert_eq!(h.editor().get_first_visible_line(), 10);
 }
 
+#[test]
+fn issue_105_l_goes_to_the_bottom_row_below_a_fold() {
+    let mut h = issue_105_folded();
+    h.set_scrolloff(0);
+    h.feed("L");
+    assert_eq!(h.caret(), (31, 0));
+}
+
+/// `L` stops `scrolloff` rows above the bottom row (Vim `move.c`
+/// `cursor_correct`), counting rows below the fold.
+#[test]
+fn issue_105_l_keeps_scrolloff_below_a_fold() {
+    let mut h = issue_105_folded();
+    h.set_scrolloff(5);
+    h.feed("L");
+    assert_eq!(h.caret(), (26, 0));
+}
+
 /// Ctrl-D and Ctrl-U move the caret, scrolloff moves the view with it, and
-/// only then does the view take the top line they ask for.
+/// only then does the view take the top line they ask for. The caret ends on
+/// the top line because vim-core does not run Vim's `cursor_correct()`
+/// after them yet (`move.c` `halfpage`); Vim keeps it `'scrolloff'` rows
+/// down.
 #[test]
 fn issue_105_ctrl_d_and_ctrl_u_scroll_past_a_fold() {
     let mut h = issue_105_folded();
@@ -347,11 +368,7 @@ fn issue_105_ctrl_d_and_ctrl_u_scroll_past_a_fold() {
         h.feed(keys);
         seen.push((h.caret().0, h.editor().get_first_visible_line()));
     }
-    // Ctrl-D asks for lines 14 and 17 and Ctrl-U for 16, all hidden: the view
-    // takes the fold's header, or the line after the fold when it moves down
-    // from the header.
-    assert_eq!(
-        seen,
-        [(7, 7), (23, 10), (30, 23), (23, 10), (23, 3), (23, 0)]
-    );
+    // The closed fold is one row, as in Vim's `halfpage()` (`move.c`): 7 rows
+    // down from line 7 are 8, 9, 10, 23, 24, 25 and 26.
+    assert_eq!(seen, [(7, 7), (26, 26), (33, 33), (26, 26), (7, 7), (0, 0)]);
 }
