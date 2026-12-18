@@ -162,3 +162,17 @@ fn a_caret_write_inside_a_fold_is_read_back_at_the_end_of_the_key() {
     h.feed("x");
     assert_eq!(h.engine().mode(), Mode::Normal);
 }
+
+/// A key that moves into a closed fold: the end-of-key unfold opens it
+/// first, so the read-back finds Godot's caret where the engine put it.
+#[test]
+fn a_move_into_a_fold_reads_back_after_the_unfold() {
+    let mut h = Harness::godot_typing("a\nb\nc\nd\ne");
+    h.editor_mut().add_fold_region(0, 3);
+    h.editor_mut().fold_line(0);
+    h.place_caret(4, 0);
+    h.feed("3G");
+    assert_eq!(h.caret(), (2, 0));
+    assert!(!h.editor_mut().is_line_folded(0), "the fold opened");
+    assert_eq!(h.read_backs(), 0, "nothing to correct after the unfold");
+}
