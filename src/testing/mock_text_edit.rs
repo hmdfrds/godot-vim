@@ -171,6 +171,10 @@ pub(crate) struct MockTextEdit {
 }
 
 impl MockTextEdit {
+    pub(crate) fn get_text(&self) -> String {
+        self.lines.join("\n")
+    }
+
     /// Lines are split on `\n`. An empty string produces a single empty line
     /// (matching Godot's invariant that a document always has at least one line).
     pub(crate) fn new(text: &str) -> Self {
@@ -715,6 +719,7 @@ impl MockTextEdit {
 impl TextEditorPort for MockTextEdit {
     // ── Text content ────────────────────────────────────────────────────
 
+    #[cfg(debug_assertions)]
     fn get_text(&self) -> String {
         self.lines.join("\n")
     }

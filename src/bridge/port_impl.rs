@@ -23,6 +23,7 @@ pub(crate) struct CodeEditPort<'a>(
 // No comments on individual methods — see `port.rs` for the trait-level docs.
 
 impl TextEditorPort for CodeEditPort<'_> {
+    #[cfg(debug_assertions)]
     fn get_text(&self) -> String {
         self.0.get_text().to_string()
     }

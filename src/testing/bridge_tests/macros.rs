@@ -11,7 +11,6 @@
 //!   mock's current text and call a single effect handler. These bypass the
 //!   full dispatch pipeline to test individual handlers in isolation.
 
-use crate::bridge::port::TextEditorPort;
 use crate::testing::MockTextEdit;
 
 // ── assert_editor! ──────────────────────────────────────────────────────────
