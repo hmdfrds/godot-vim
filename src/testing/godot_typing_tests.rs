@@ -176,3 +176,14 @@ fn a_move_into_a_fold_reads_back_after_the_unfold() {
     assert!(!h.editor_mut().is_line_folded(0), "the fold opened");
     assert_eq!(h.read_backs(), 0, "nothing to correct after the unfold");
 }
+
+/// A closer typed over only moves Godot's caret: the macro being recorded
+/// keeps the key, so the replay types it over the closer again.
+#[test]
+fn a_closer_typed_over_is_kept_by_a_macro() {
+    let mut h = Harness::godot_typing("s;\n");
+    h.type_keys("qqovoid g() {<CR>x<Esc>q");
+    assert_eq!(h.text(), "s;\nvoid g() {\n\tx\n}\n");
+    h.type_keys("G@q");
+    assert_eq!(h.text(), "s;\nvoid g() {\n\tx\n}\n\nvoid g() {\n\tx\n}");
+}

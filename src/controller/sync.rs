@@ -680,7 +680,10 @@ pub(crate) fn note_focus_lost<H: SyncHost>(session: &mut VimSession<H>) {
 /// A key Godot typed moved the caret and left the text alone (an arrow, a
 /// closer typed over): the engine follows it as that key.
 fn noted_caret_step<H: SyncHost>(session: &mut Entry<'_, H>, note: Option<HostNote>, agreed: u32) {
-    let Some(typed) = note.filter(|n| n.version == agreed).and_then(|n| n.typed) else {
+    let Some((typed, n_caret)) = note
+        .filter(|n| n.version == agreed)
+        .and_then(|n| n.typed.map(|t| (t, n.caret)))
+    else {
         return;
     };
     let mode = session.engine().mode();
@@ -689,6 +692,25 @@ fn noted_caret_step<H: SyncHost>(session: &mut Entry<'_, H>, note: Option<HostNo
     }
     log::debug!("pull: {:?} {} moved the caret", typed.class, typed.key);
     session.host_mut().host_sync().follow = true;
+    if mode.is_insert() && typed.key.as_char().is_some() {
+        // A character typed over a closer: a typed edit that changed no
+        // text, so `.` and a macro being recorded keep the key.
+        let host = session.host_mut();
+        let text = host.text().to_owned();
+        let from = LineIndex::new(&text).line_col_to_byte(&text, n_caret.0, n_caret.1);
+        host.refresh_view();
+        let to = session.host().cursor_offset();
+        if from != to {
+            let edit = ExternalEdit::new(
+                Range::new(Offset::new(from), Offset::new(from)),
+                "",
+                Offset::new(to),
+                ExternalEditKind::Typed,
+            );
+            let _ = session.engine_mut().reconcile_typed_edit(edit, typed.key);
+            return;
+        }
+    }
     follow_host_caret(session, HostCursorCause::Key(typed.key));
 }
 
