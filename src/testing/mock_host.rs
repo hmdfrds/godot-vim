@@ -284,6 +284,48 @@ impl VimHost for MockHost {
         }
     }
 
+    /// `GodotHost::type_key`: the mock types a replayed key when it models
+    /// Godot's typing (`Harness::godot_typing`).
+    fn type_key(
+        &mut self,
+        request: &vim_core::execution::HostTypeRequest,
+    ) -> vim_core::execution::HostTypeOutcome {
+        use vim_core::execution::HostTypeOutcome;
+        let entry_open = self.sync.entry_open;
+        let Self {
+            editor,
+            pass_undo,
+            text_cache,
+            line_index,
+            ..
+        } = self;
+        let outcome = crate::bridge::host_typing::type_key(
+            editor,
+            true,
+            request,
+            |editor| {
+                if entry_open {
+                    pass_undo.open(editor);
+                }
+            },
+            &|line| line_index.line_col_to_byte(text_cache, line, 0),
+        );
+        if let HostTypeOutcome::Typed(edit) = &outcome {
+            let (start, end) = (edit.deleted().start().get(), edit.deleted().end().get());
+            let mut text = std::mem::take(&mut self.text_cache);
+            text.replace_range(start..end, edit.inserted().as_str());
+            assert_eq!(
+                text,
+                self.editor.get_text(),
+                "the typed edit spliced into the cache"
+            );
+            let version = self.editor.get_version();
+            self.adopt_text(text, version);
+            self.refresh_view();
+        }
+        outcome
+    }
+
     fn record_internal_undo_node(&mut self, node_id: NodeId, text_before: &str) {
         self.state
             .buffer(Self::editor_id())

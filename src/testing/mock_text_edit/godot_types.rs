@@ -698,6 +698,12 @@ impl TypingPort for MockTextEdit {
     }
 
     fn push_char(&mut self, c: char) -> bool {
+        if let Some(left) = &mut self.pushes_handled {
+            if *left == 0 {
+                return false;
+            }
+            *left -= 1;
+        }
         self.godot_type_char(c);
         true
     }

@@ -160,6 +160,8 @@ pub(crate) struct MockTextEdit {
     pub(crate) in_string: bool,
     /// `Input.is_mouse_button_pressed(LEFT)`.
     pub(crate) left_button_held: bool,
+    /// Pushes Godot handles before it leaves one unhandled; `None`, all.
+    pub(crate) pushes_handled: Option<usize>,
     /// Godot's indent for this editor: Tabs, size 4, as Godot's defaults.
     pub(crate) indent: crate::controller::indent::Indent,
     /// Godot's `selection_mode`: `select` and `deselect` leave it alone.
@@ -206,6 +208,7 @@ impl MockTextEdit {
             popup_paths: false,
             in_string: false,
             left_button_held: false,
+            pushes_handled: None,
             indent: crate::controller::indent::Indent {
                 expandtab: false,
                 shiftwidth: 4,
@@ -1467,7 +1470,6 @@ impl MockTextEdit {
 // ─── Internal unit tests ────────────────────────────────────────────────────
 // Tests for private methods (base_insert_text, base_remove_text, caret offset)
 // that cannot be reached from bridge_tests/ which only sees pub(crate) API.
-
 
 /// The byte offset of char column `col` in `line`, its length past the end.
 fn byte_at(line: &str, col: usize) -> usize {

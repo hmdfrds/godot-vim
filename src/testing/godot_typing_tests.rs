@@ -38,6 +38,16 @@ fn a_macro_replays_what_godot_typed() {
     assert_eq!(h.text(), "barone\nbartwo");
 }
 
+/// Godot's auto-pairs: `(` types `()`, `.` types it again.
+#[test]
+fn a_pair_godot_closed_is_repeated() {
+    let mut h = Harness::godot_typing("a\nb");
+    h.type_keys("A(x<Esc>");
+    assert_eq!(h.text(), "a(x)\nb");
+    h.type_keys("j.");
+    assert_eq!(h.text(), "a(x)\nb(x)");
+}
+
 /// An arrow Godot moved breaks the insert as Vim's does: `.` repeats only
 /// what was typed after it.
 #[test]
@@ -73,6 +83,22 @@ fn godot_undo_inside_insert_breaks_no_undo() {
     h.type_keys("x<Esc>");
     h.type_keys("u");
     assert_eq!(h.text(), "one");
+}
+
+/// A push Godot leaves unhandled stops the replay, and the pass's undo
+/// step is closed: one Godot undo takes back what it typed.
+#[test]
+fn a_rejected_replay_stops_and_closes_its_undo_step() {
+    let mut h = Harness::godot_typing("one\ntwo");
+    h.type_keys("Afoo<Esc>");
+    h.editor_mut().pushes_handled = Some(1);
+    h.type_keys("j.");
+    assert_eq!(h.text(), "onefoo\ntwof");
+    assert_eq!(h.editor().complex_depth(), 0);
+    assert_eq!(h.editor().empty_complex_pairs(), 0);
+    h.editor_mut().pushes_handled = None;
+    h.godot_undo();
+    assert_eq!(h.text(), "onefoo\ntwo");
 }
 
 /// The detach's pull takes the last key's note before the mode exits.
