@@ -11,8 +11,8 @@ use godot::prelude::*;
 use vim_core::document::{Document, Providers};
 use vim_core::effects::Effect;
 use vim_core::execution::{
-    HostCapability, HostCapabilitySet, HostRequest, HostResult, RequestDisposition, ViewportInfo,
-    VimHost,
+    HostCapability, HostCapabilitySet, HostRequest, HostResult, HostTypeOutcome, HostTypeRequest,
+    RequestDisposition, ViewportInfo, VimHost,
 };
 use vim_core::primitives::{Mode, Offset, Position, SelectionRange, VisualType};
 use vim_core::state::UndoTree;
@@ -139,6 +139,8 @@ pub(crate) struct GodotHost {
     sync: crate::state::sync::HostSync,
     /// The engine pass's one Godot undo step.
     pass_undo: crate::effects::pass_undo::PassUndo,
+    /// Where the key running the engine came from, while it runs.
+    key_stage: Option<super::host_typing::KeyStage>,
 
     /// Visible rows and columns, kept while their inputs are unchanged:
     /// Godot's `get_visible_line_count` and the font queries cost more than
@@ -339,6 +341,37 @@ impl VimHost for GodotHost {
             editor.get_caret_line(),
             editor.get_caret_column(),
         );
+    }
+
+    /// Godot types the replayed key, inside the pass's undo step.
+    fn type_key(&mut self, request: &HostTypeRequest) -> HostTypeOutcome {
+        debug_assert!(
+            !matches!(self.current_mode, Mode::Replace | Mode::VirtualReplace),
+            "vim-core asks no host typing in Replace"
+        );
+        let ready = self.key_stage == Some(super::host_typing::KeyStage::GuiInput);
+        let entry_open = self.sync.entry_open;
+        let Self {
+            editor,
+            pending_ui_actions,
+            pass_undo,
+            ..
+        } = self;
+        let outcome = super::host_typing::type_key(
+            &mut super::host_typing::CodeEditTyping(editor),
+            ready,
+            request,
+            |typing| {
+                if entry_open {
+                    pass_undo.open(&mut CodeEditPort(typing.0, pending_ui_actions));
+                }
+            },
+        );
+        if !matches!(outcome, HostTypeOutcome::Unsupported) {
+            self.invalidate_cache();
+            self.refresh_from_editor();
+        }
+        outcome
     }
 
     fn record_internal_undo_node(
@@ -614,6 +647,7 @@ impl GodotHost {
             vimdebug_enabled: false,
             sync: crate::state::sync::HostSync::default(),
             pass_undo: crate::effects::pass_undo::PassUndo::default(),
+            key_stage: None,
             view_metrics: ViewMetrics::default(),
         }
     }
@@ -733,6 +767,11 @@ impl GodotHost {
     }
 
     // ── Configuration setters ───────────────────────────────────────────
+
+    /// Where the key about to run the engine came from; `None` once it ran.
+    pub(crate) fn set_key_stage(&mut self, stage: Option<super::host_typing::KeyStage>) {
+        self.key_stage = stage;
+    }
 
     /// Godot's pairs, for the closer Enter moves below a split pair.
     pub(crate) fn set_close_keys(&mut self, close_keys: Vec<(String, String)>) {

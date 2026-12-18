@@ -999,6 +999,14 @@ impl VimController {
         }
     }
 
+    /// Where the key about to run the engine came from (`None` once it
+    /// ran): Godot types a replayed key only for its own `gui_input`.
+    pub(crate) fn set_key_stage(&mut self, stage: Option<crate::bridge::host_typing::KeyStage>) {
+        if let ControllerPhase::Attached { session } = &mut self.phase {
+            session.host_mut().set_key_stage(stage);
+        }
+    }
+
     /// Auto Brace Complete turned on or off while the file is open: sync
     /// again before the key.
     fn follow_auto_pairs(&mut self, editor: &Gd<godot::classes::CodeEdit>) {
