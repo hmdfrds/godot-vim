@@ -21,9 +21,9 @@ use super::clipboard::GodotClipboard;
 use super::code_edit_ext::CodeEditExt;
 use super::codec::{self, LineIndex};
 use super::context::{OwnedGodotFoldProvider, OwnedGodotIndentProvider};
-use super::port_impl::{AutoBraceSnapshot, CodeEditPort, SyntaxRegion};
+use super::port_impl::CodeEditPort;
 use crate::effects::completion::{Caret, Edit};
-use crate::effects::dispatch::{AutoBraceMode, DispatchContext};
+use crate::effects::dispatch::DispatchContext;
 use crate::host::SecurityPolicy;
 use crate::settings::{FileAccessScope, ShellExecution};
 use crate::state::ShellState;
@@ -116,13 +116,9 @@ pub(crate) struct GodotHost {
     // ── Configuration ───────────────────────────────────────────────────
     scrolloff: i32,
     highlight_yank_duration_ms: u32,
-    auto_brace_eligible: bool,
-    engine_auto_pairs_active: bool,
     code_complete_enabled: bool,
     /// Caret and text version when the engine pass began.
     pass_start: (Caret, u32),
-    #[allow(clippy::type_complexity)]
-    brace_pair_cache: Option<(InstanceId, std::rc::Rc<Vec<(String, String)>>)>,
 
     // ── Deferred actions for controller ─────────────────────────────────
     pending_ui_actions: Vec<PendingUiAction>,
@@ -273,12 +269,6 @@ impl VimHost for GodotHost {
 
         let effects_vec: Vec<Effect> = effects.to_vec();
 
-        let auto_brace = if self.auto_brace_eligible {
-            AutoBraceMode::Eligible
-        } else {
-            AutoBraceMode::Ineligible
-        };
-
         let has_text_mutation = effects.iter().any(|e| e.is_text_mutation());
         let line_index_hint = if has_text_mutation {
             None
@@ -286,21 +276,10 @@ impl VimHost for GodotHost {
             Some(self.line_index.clone())
         };
 
-        let mut auto_brace_snapshot = if self.auto_brace_eligible {
-            AutoBraceSnapshot::from_editor(&self.editor, &mut self.brace_pair_cache)
-        } else {
-            AutoBraceSnapshot::disabled()
-        };
-        if self.engine_auto_pairs_active {
-            auto_brace_snapshot.filter_engine_owned_pairs();
-        }
-
         let editor_id = self.editor.instance_id();
         let scrolloff = self.scrolloff;
         let highlight_yank_duration_ms = self.highlight_yank_duration_ms;
 
-        // Clone editor for syntax closure (Gd::clone is a cheap refcount bump).
-        let editor_for_syntax = self.editor.clone();
         let cursor_count = self.editor.get_caret_count().max(1) as usize;
 
         // Destructure to satisfy the borrow checker: we need &mut self.editor
@@ -327,14 +306,9 @@ impl VimHost for GodotHost {
             DispatchContext {
                 state,
                 editor_id,
-                auto_brace,
-                auto_brace_snapshot,
                 line_index_hint,
                 scrolloff,
                 highlight_yank_duration_ms,
-                syntax_query: Box::new(move |line, col| {
-                    SyntaxRegion::from_editor(&editor_for_syntax, line, col)
-                }),
                 clipboard,
                 cursor_count,
             },
@@ -624,11 +598,8 @@ impl GodotHost {
             current_mode: Mode::Normal,
             scrolloff: 0,
             highlight_yank_duration_ms: 150,
-            auto_brace_eligible: false,
-            engine_auto_pairs_active: false,
             code_complete_enabled: true,
             pass_start,
-            brace_pair_cache: None,
             pending_ui_actions: Vec::new(),
             file_requests: Vec::new(),
             switched: false,
@@ -753,14 +724,6 @@ impl GodotHost {
     }
 
     // ── Configuration setters ───────────────────────────────────────────
-
-    pub(crate) fn set_auto_brace_eligible(&mut self, eligible: bool) {
-        self.auto_brace_eligible = eligible;
-    }
-
-    pub(crate) fn set_engine_auto_pairs_active(&mut self, active: bool) {
-        self.engine_auto_pairs_active = active;
-    }
 
     pub(crate) fn set_code_complete_enabled(&mut self, enabled: bool) {
         self.code_complete_enabled = enabled;

@@ -338,12 +338,9 @@ impl DispatchCtx {
             crate::effects::DispatchContext {
                 state: &mut self.state,
                 editor_id: self.editor_id,
-                auto_brace: crate::effects::dispatch::AutoBraceMode::Ineligible,
-                auto_brace_snapshot: crate::bridge::AutoBraceSnapshot::disabled(),
                 line_index_hint: None,
                 scrolloff: self.scrolloff,
                 highlight_yank_duration_ms: 150,
-                syntax_query: Box::new(|_, _| crate::bridge::SyntaxRegion::code()),
                 clipboard: &mut self.clipboard,
                 cursor_count,
             },

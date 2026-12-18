@@ -999,6 +999,15 @@ impl VimController {
         }
     }
 
+    /// Auto Brace Complete turned on or off while the file is open: sync
+    /// again before the key.
+    fn follow_auto_pairs(&mut self, editor: &Gd<godot::classes::CodeEdit>) {
+        let engine_pairs = self.engine().options().auto_pairs().is_some();
+        if editor.is_auto_brace_completion_enabled() != engine_pairs {
+            self.sync_auto_pairs(editor);
+        }
+    }
+
     /// Sync auto-brace pairs from CodeEdit so the engine handles auto-pairing
     /// during both normal execution and shadow macro replay.
     pub(crate) fn sync_auto_pairs(&mut self, editor: &Gd<godot::classes::CodeEdit>) {
@@ -1766,6 +1775,7 @@ impl VimController {
         godot: route::GodotFacts,
         plan: impl FnOnce(route::Pulled) -> crate::actions::resolve::OverlayPlan,
     ) -> PipelineOutcome {
+        self.follow_auto_pairs(editor);
         let ControllerPhase::Attached { ref mut session } = self.phase else {
             log::warn!("process_cycle: not attached");
             return PipelineOutcome::Passthrough;

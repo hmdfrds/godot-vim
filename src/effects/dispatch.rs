@@ -20,45 +20,27 @@ use vim_core::effects::EffectKind;
 use vim_core::primitives::Offset;
 
 use super::{
-    auto_brace,
     compound::{CompoundAction, LineNumber, WindowNavAction},
     cursor, messages, mode, navigation, registers, scroll, search, undo,
 };
 use crate::bridge::codec::{usize_to_i32, DocumentView, LineIndex};
 use crate::bridge::port::{FoldCapable, IdeCapable, NavigationCapable, TextEditorPort};
-use crate::bridge::{AutoBraceSnapshot, SyntaxRegion};
 use crate::state::ShellState;
 use crate::types::{MatchRange, RemapPolicy};
 
 /// Cap for substitute preview matches to avoid UI lag on large files.
 const MAX_SUBSTITUTE_PREVIEW_MATCHES: usize = 100;
 
-/// Whether auto-brace completion should be applied for insert effects.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum AutoBraceMode {
-    /// Auto-brace completion pairs should be checked and applied.
-    Eligible,
-    /// Auto-brace completion is not applicable (e.g., during `:norm` execution).
-    Ineligible,
-}
-
 /// Non-editor context for [`dispatch`], bundled to keep the signature narrow.
 pub(crate) struct DispatchContext<'a> {
     pub(crate) state: &'a mut ShellState,
     pub(crate) editor_id: InstanceId,
-    pub(crate) auto_brace: AutoBraceMode,
-    /// Brace pairs, string delimiters, and enabled flag — captured once before
-    /// dispatch to avoid repeated FFI calls per effect.
-    pub(crate) auto_brace_snapshot: AutoBraceSnapshot,
     /// Reusable `LineIndex` from context-build. Still valid when pass 1 has no
     /// mutations, avoiding an O(n) rebuild for pass 2.
     pub(crate) line_index_hint: Option<LineIndex>,
     pub(crate) scrolloff: i32,
     /// Yank highlight duration in ms (0 = disabled). Overrides the engine's value.
     pub(crate) highlight_yank_duration_ms: u32,
-    /// Position-dependent syntax query (string/comment context). Production
-    /// captures `Gd<CodeEdit>` for FFI; tests return `SyntaxRegion::code()`.
-    pub(crate) syntax_query: Box<dyn Fn(i32, i32) -> SyntaxRegion + 'a>,
     /// Clipboard abstraction for register sync and copy-to-clipboard effects.
     pub(crate) clipboard: &'a mut dyn crate::bridge::clipboard::ClipboardPort,
     /// Godot's caret count before the pass (1 = single cursor). Above 1,
@@ -101,9 +83,8 @@ impl<E: TextEditorPort + ?Sized> Drop for ComplexOpGuard<'_, E> {
 ///
 /// The common case (single insert during typing) uses `Insert`, one change
 /// with no diff.
-/// Multi-mutation batches (auto-brace InsertWithClose, auto-brace extended delete)
-/// fall back to `Diff` which diffs the Cow mirror against `text_ref` and applies
-/// the resulting changeset.
+/// Multi-mutation batches fall back to `Diff`, which diffs the Cow mirror
+/// against `text_ref` and applies the resulting changeset.
 enum CommitStrategy {
     /// No text mutation occurred in Phase 1.
     None,
@@ -118,8 +99,8 @@ enum CommitStrategy {
         content: String,
     },
     /// Diff `text_ref` against the Cow mirror to produce changes. Used for
-    /// undo/redo (each step's changes are relative to different text states),
-    /// multiple mutations, or complex auto-brace sequences.
+    /// undo/redo (each step's changes are relative to different text states)
+    /// and multiple mutations.
     Diff,
 }
 
@@ -403,16 +384,12 @@ pub(crate) fn dispatch(
     let DispatchContext {
         state,
         editor_id,
-        auto_brace,
-        auto_brace_snapshot,
         line_index_hint,
         scrolloff,
         highlight_yank_duration_ms,
-        syntax_query,
         clipboard,
         cursor_count,
     } = ctx;
-    let auto_brace_eligible = matches!(auto_brace, AutoBraceMode::Eligible);
     log::trace!("dispatch: {} effects", effects.len());
     let top_line = editor.get_first_visible_line();
     let mut pass2 = Vec::with_capacity(effects.len());
@@ -446,120 +423,22 @@ pub(crate) fn dispatch(
                 offset,
                 text: content,
             } => {
-                let doc = DocumentView::new(&text, &line_index);
-                // Auto-brace only fires for single printable characters (typing,
-                // not paste). Control chars are excluded because Godot's
-                // _handle_unicode_input_internal never receives them.
-                let is_single_char = content.chars().count() == 1;
-                let is_control_char = content.starts_with(|c: char| c.is_control());
-                if auto_brace_eligible
-                    && is_single_char
-                    && !is_control_char
-                    && auto_brace_snapshot.enabled
-                {
-                    let Some(ch) = content.chars().next() else {
-                        // Defensive: is_single_char guarantees at least one char.
-                        let byte_offset = offset.get();
-                        text.to_mut().insert_str(byte_offset, &content);
-                        line_index.apply_insert(byte_offset, &content);
-                        commit_strategy = commit_strategy.add_mutation(CommitStrategy::Insert {
-                            offset: byte_offset,
-                            content: content.to_string(),
-                        });
-                        text_mutated = true;
-                        continue;
-                    };
-                    let lc = doc.line_index.byte_to_line_col(doc.text, offset.get());
-                    let syntax = syntax_query(lc.line, lc.col);
-                    match auto_brace::compute_auto_brace_insert(
-                        &doc,
-                        offset.get(),
-                        ch,
-                        &auto_brace_snapshot,
-                        &syntax,
-                    ) {
-                        auto_brace::AutoBraceAction::InsertOnly => {
-                            // Insert the character into the Cow mirror only.
-                            let byte_offset = offset.get();
-                            text.to_mut().insert_str(byte_offset, &content);
-                            line_index.apply_insert(byte_offset, &content);
-                            commit_strategy =
-                                commit_strategy.add_mutation(CommitStrategy::Insert {
-                                    offset: byte_offset,
-                                    content: content.to_string(),
-                                });
-                            text_mutated = true;
-                        }
-                        auto_brace::AutoBraceAction::InsertWithClose { close } => {
-                            // Insert open + close into the Cow mirror.
-                            let byte_offset = offset.get();
-                            text.to_mut().insert_str(byte_offset, &content);
-                            line_index.apply_insert(byte_offset, &content);
-                            let close_offset = byte_offset + content.len();
-                            text.to_mut().insert_str(close_offset, &close);
-                            line_index.apply_insert(close_offset, &close);
-                            // Two insertions → can't express as a single op.
-                            commit_strategy = CommitStrategy::Diff;
-                            text_mutated = true;
-                        }
-                        auto_brace::AutoBraceAction::SkipOver { move_cols } => {
-                            // No text change — push a synthetic SetCursor to
-                            // pass 2 to reposition the caret past the close brace.
-                            // Compute the target byte offset by advancing
-                            // `move_cols` characters from the current offset.
-                            let target_byte = text[offset.get()..]
-                                .chars()
-                                .take(move_cols as usize)
-                                .map(char::len_utf8)
-                                .sum::<usize>()
-                                + offset.get();
-                            pass2.push(Effect::SetCursor {
-                                offset: Offset::new(target_byte),
-                            });
-                        }
-                    }
-                } else {
-                    // Non-auto-brace: splice Cow only, track CommitStrategy::Insert.
-                    let byte_offset = offset.get();
-                    text.to_mut().insert_str(byte_offset, &content);
-                    line_index.apply_insert(byte_offset, &content);
-                    commit_strategy = commit_strategy.add_mutation(CommitStrategy::Insert {
-                        offset: byte_offset,
-                        content: content.to_string(),
-                    });
-                    text_mutated = true;
-                }
+                let byte_offset = offset.get();
+                text.to_mut().insert_str(byte_offset, &content);
+                line_index.apply_insert(byte_offset, &content);
+                commit_strategy = commit_strategy.add_mutation(CommitStrategy::Insert {
+                    offset: byte_offset,
+                    content: content.to_string(),
+                });
+                text_mutated = true;
             }
             Effect::Delete { range } => {
-                let doc = DocumentView::new(&text, &line_index);
                 let start = range.start().get();
                 let end = range.end().get();
-                let has_auto_brace = auto_brace_eligible && auto_brace_snapshot.enabled;
-                if has_auto_brace {
-                    let extra = auto_brace::compute_auto_brace_delete_extra(
-                        &doc,
-                        start,
-                        end,
-                        &auto_brace_snapshot,
-                    );
-                    if extra > 0 {
-                        // Delete the open brace range AND the adjacent close brace.
-                        let extended_end = end + extra;
-                        text.to_mut().drain(start..extended_end);
-                        line_index = LineIndex::new(&text);
-                        commit_strategy = CommitStrategy::Diff;
-                    } else {
-                        text.to_mut().drain(start..end);
-                        line_index.apply_delete(start, end);
-                        commit_strategy =
-                            commit_strategy.add_mutation(CommitStrategy::Delete { start, end });
-                    }
-                } else {
-                    text.to_mut().drain(start..end);
-                    line_index.apply_delete(start, end);
-                    commit_strategy =
-                        commit_strategy.add_mutation(CommitStrategy::Delete { start, end });
-                }
+                text.to_mut().drain(start..end);
+                line_index.apply_delete(start, end);
+                commit_strategy =
+                    commit_strategy.add_mutation(CommitStrategy::Delete { start, end });
                 text_mutated = true;
             }
             Effect::Replace {

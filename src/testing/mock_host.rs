@@ -18,12 +18,10 @@ use vim_core::primitives::{AutoPairs, Mode, NodeId, Offset, Pair, Position, Sele
 use crate::bridge::clipboard::MockClipboard;
 use crate::bridge::codec::{self, LineIndex};
 use crate::bridge::port::TextEditorPort;
-use crate::bridge::{AutoBraceSnapshot, SyntaxRegion};
 use crate::controller::sync::{
     self, begin_entry, Entry, GodotSelection, Pulled, Reason, SelectionMode, SyncHost, SyncPort,
 };
 use crate::controller::view::{self, PointerEvent, Route};
-use crate::effects::dispatch::AutoBraceMode;
 use crate::state::sync::{HostSync, SyncRecord};
 use crate::state::ShellState;
 use crate::testing::MockTextEdit;
@@ -59,10 +57,6 @@ struct MockHost {
     cursor_offset: usize,
     state: ShellState,
     clipboard: MockClipboard,
-    /// Godot's auto-brace pairs, or `None` when Auto Brace Complete is off.
-    brace_pairs: Option<Vec<(String, String)>>,
-    auto_brace_eligible: bool,
-    engine_auto_pairs_active: bool,
     scrolloff: i32,
     /// Every request the engine made, in order.
     requests: Vec<HostRequest>,
@@ -95,9 +89,6 @@ impl MockHost {
             cursor_offset: 0,
             state: ShellState::default(),
             clipboard: MockClipboard::new(),
-            brace_pairs: None,
-            auto_brace_eligible: false,
-            engine_auto_pairs_active: false,
             scrolloff: 0,
             requests: Vec::new(),
             defer_files: false,
@@ -174,24 +165,6 @@ impl MockHost {
     fn invalidate_cache(&mut self) {
         let (text, version) = (self.editor.get_text(), self.editor.get_version());
         self.adopt_text(text, version);
-    }
-
-    fn auto_brace_snapshot(&self) -> AutoBraceSnapshot {
-        let mut pairs = match &self.brace_pairs {
-            Some(pairs) if self.auto_brace_eligible => pairs.clone(),
-            _ => return AutoBraceSnapshot::disabled(),
-        };
-        // Longest open key first, as `AutoBraceSnapshot::from_editor` sorts.
-        pairs.sort_by_key(|p| std::cmp::Reverse(p.0.len()));
-        let mut snapshot = AutoBraceSnapshot {
-            enabled: true,
-            pairs: std::rc::Rc::new(pairs),
-            string_delimiters: vec!["\"".into(), "'".into()],
-        };
-        if self.engine_auto_pairs_active {
-            snapshot.filter_engine_owned_pairs();
-        }
-        snapshot
     }
 
     fn has_pending_undo(&self) -> bool {
@@ -272,12 +245,6 @@ impl VimHost for MockHost {
         } else {
             Some(self.line_index.clone())
         };
-        let auto_brace = if self.auto_brace_eligible {
-            AutoBraceMode::Eligible
-        } else {
-            AutoBraceMode::Ineligible
-        };
-        let auto_brace_snapshot = self.auto_brace_snapshot();
         let cursor_count = codec::i32_to_usize(self.editor.get_caret_count().max(1));
         crate::effects::dispatch(
             effects.to_vec(),
@@ -285,12 +252,9 @@ impl VimHost for MockHost {
             crate::effects::DispatchContext {
                 state: &mut self.state,
                 editor_id: Self::editor_id(),
-                auto_brace,
-                auto_brace_snapshot,
                 line_index_hint,
                 scrolloff: self.scrolloff,
                 highlight_yank_duration_ms: 0,
-                syntax_query: Box::new(|_, _| SyntaxRegion::code()),
                 clipboard: &mut self.clipboard,
                 cursor_count,
             },
@@ -468,9 +432,7 @@ impl SyncHost for MockHost {
         self.generation += 1;
     }
 
-    fn configure_pass(&mut self, mode: Mode, auto_pairs_active: bool, scrolloff: i32) {
-        self.auto_brace_eligible = mode.is_insert();
-        self.engine_auto_pairs_active = auto_pairs_active;
+    fn configure_pass(&mut self, _mode: Mode, scrolloff: i32) {
         self.scrolloff = scrolloff;
     }
 
@@ -618,10 +580,9 @@ impl Harness {
         self.finish_entry();
     }
 
-    /// Godot's Auto Brace Complete on with these pairs: vim-core gets the
-    /// single-character ones (`VimController::sync_auto_pairs`) and the host
-    /// keeps the rest.
-    pub(crate) fn with_auto_brace(text: &str, pairs: &[(&str, &str)]) -> Self {
+    /// Godot's auto-pairs on with these pairs: vim-core gets the
+    /// single-character ones (`VimController::sync_auto_pairs`).
+    pub(crate) fn with_auto_pairs(text: &str, pairs: &[(&str, &str)]) -> Self {
         let mut harness = Self::new(text);
         let engine_pairs: Vec<Pair> = pairs
             .iter()
@@ -641,12 +602,6 @@ impl Harness {
             .set_auto_pairs(Some(AutoPairs {
                 pairs: engine_pairs.into(),
             }));
-        harness.session.host_mut().brace_pairs = Some(
-            pairs
-                .iter()
-                .map(|(o, c)| ((*o).to_owned(), (*c).to_owned()))
-                .collect(),
-        );
         harness
     }
 
@@ -1171,31 +1126,4 @@ fn run_key(entry: &mut Entry<'_, MockHost>, key: vim_core::keymap::KeyEvent) {
             entry.host_mut().queue_close_window();
         }
     }
-}
-
-/// One `dispatch` of `effects` to `editor` in Insert mode with this
-/// auto-brace snapshot, without an engine.
-pub(crate) fn dispatch_auto_brace(
-    editor: &mut MockTextEdit,
-    snapshot: AutoBraceSnapshot,
-    effects: Vec<Effect>,
-) {
-    let text = editor.get_text();
-    crate::effects::dispatch(
-        effects,
-        editor,
-        crate::effects::DispatchContext {
-            state: &mut ShellState::default(),
-            editor_id: MockHost::editor_id(),
-            auto_brace: AutoBraceMode::Eligible,
-            auto_brace_snapshot: snapshot,
-            line_index_hint: None,
-            scrolloff: 0,
-            highlight_yank_duration_ms: 0,
-            syntax_query: Box::new(|_, _| SyntaxRegion::code()),
-            clipboard: &mut MockClipboard::new(),
-            cursor_count: 1,
-        },
-        &text,
-    );
 }

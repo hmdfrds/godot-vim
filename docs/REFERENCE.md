@@ -174,12 +174,14 @@ All standard insert-mode keybindings:
 | `Ctrl-P` | Previous completion candidate, opening the popup if closed |
 | `Ctrl-Space` | Open the completion popup, or query it again: Godot's Completion Query, in Insert, Replace and Virtual Replace, also when Code Complete Enabled is off |
 
-Auto-pair insertion for `()`, `[]`, `{}`, `""`, `''`, `` `` `` is GodotVim's own
-reimplementation of Godot's `CodeEdit` behaviour, not a delegation to it
-(`src/effects/auto_brace.rs`): `handle_unicode_input` is not callable from gdext.
-The pair list comes from `get_auto_brace_completion_pairs()` on the attached
-`CodeEdit` rather than from a hardcoded table, so it follows what Godot's editor
-is configured with.
+Auto-pairs for keys the engine types come from vim-core: while **Auto Brace
+Complete** is on, it pairs the single-character pairs the attached `CodeEdit`
+is set to (`get_auto_brace_completion_pairs()`, such as `()`, `[]`, `{}`, `""`
+and `''`), steps over a typed closer, and removes both halves on Backspace
+between them; turning the setting off or on takes effect at once. It does not
+read comment or string state, and it does not close a multi-character pair,
+such as the shader editor's `/*` or GDScript's `"""`. Enter between any pair
+moves the closer below, as Godot's own Enter does.
 
 ### The completion popup
 

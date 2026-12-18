@@ -21,7 +21,6 @@
 4.5-stable::pair-before-dot 7e878991   # ( typed right before .bar() gets no closer; Godot adds one
 4.5-stable::pair-docstring cd00a60f   # three double quotes give four quotes; Godot closes the docstring with three more
 4.5-stable::pair-in-comment 9ea60441   # ( typed in a comment gets a closer; Godot adds none in comments
-4.5-stable::pair-off-runtime a383fe59   # ( still gets a closer after Auto Brace Complete was turned off while the file is open
 4.5-stable::undo-ctrl-o b5632be3   # vim-core types the text after Insert <C-o>x outside any undo group: u leaves afoobarc, not afoobc
 4.5-stable::undo-insert-session 85cd9be1   # u after an append leaves the caret past the end of the line instead of on its last character
 4.5-stable::x-ctrlz-insert 24640941   # needs 2.0.0: godot typing: Ctrl+Z in Insert undoes the last typed character, not the typing run as Godot does
@@ -63,7 +62,6 @@
 4.6.3-stable::pair-before-dot 7e878991   # ( typed right before .bar() gets no closer; Godot adds one
 4.6.3-stable::pair-docstring cd00a60f   # three double quotes give four quotes; Godot closes the docstring with three more
 4.6.3-stable::pair-in-comment 9ea60441   # ( typed in a comment gets a closer; Godot adds none in comments
-4.6.3-stable::pair-off-runtime a383fe59   # ( still gets a closer after Auto Brace Complete was turned off while the file is open
 4.6.3-stable::undo-ctrl-o b5632be3   # vim-core types the text after Insert <C-o>x outside any undo group: u leaves afoobarc, not afoobc
 4.6.3-stable::undo-insert-session 85cd9be1   # u after an append leaves the caret past the end of the line instead of on its last character
 4.6.3-stable::x-ctrlz-insert 24640941   # needs 2.0.0: godot typing: Ctrl+Z in Insert undoes the last typed character, not the typing run as Godot does
@@ -104,7 +102,6 @@
 4.7.2-stable::pair-before-dot 7e878991   # ( typed right before .bar() gets no closer; Godot adds one
 4.7.2-stable::pair-docstring cd00a60f   # three double quotes give four quotes; Godot closes the docstring with three more
 4.7.2-stable::pair-in-comment 9ea60441   # ( typed in a comment gets a closer; Godot adds none in comments
-4.7.2-stable::pair-off-runtime a383fe59   # ( still gets a closer after Auto Brace Complete was turned off while the file is open
 4.7.2-stable::undo-ctrl-o b5632be3   # vim-core types the text after Insert <C-o>x outside any undo group: u leaves afoobarc, not afoobc
 4.7.2-stable::undo-insert-session 85cd9be1   # u after an append leaves the caret past the end of the line instead of on its last character
 4.7.2-stable::x-ctrlz-insert 24640941   # needs 2.0.0: godot typing: Ctrl+Z in Insert undoes the last typed character, not the typing run as Godot does
@@ -144,7 +141,6 @@
 4.8-rc1::pair-before-dot 7e878991   # ( typed right before .bar() gets no closer; Godot adds one
 4.8-rc1::pair-docstring cd00a60f   # three double quotes give four quotes; Godot closes the docstring with three more
 4.8-rc1::pair-in-comment 9ea60441   # ( typed in a comment gets a closer; Godot adds none in comments
-4.8-rc1::pair-off-runtime a383fe59   # ( still gets a closer after Auto Brace Complete was turned off while the file is open
 4.8-rc1::undo-ctrl-o b5632be3   # vim-core types the text after Insert <C-o>x outside any undo group: u leaves afoobarc, not afoobc
 4.8-rc1::undo-insert-session 85cd9be1   # u after an append leaves the caret past the end of the line instead of on its last character
 4.8-rc1::x-ctrlz-insert 24640941   # needs 2.0.0: godot typing: Ctrl+Z in Insert undoes the last typed character, not the typing run as Godot does

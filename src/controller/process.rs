@@ -120,18 +120,11 @@ pub(super) fn process_cycle_impl(
     // `begin_entry` set these too; a flushed mapping prefix may have
     // changed the mode since.
     let engine_mode = session.engine().mode();
-    let auto_pairs_active = session.engine().options().auto_pairs().is_some();
     let scrolloff = usize_to_i32(session.engine().options().scrolloff());
 
     // ── Gap 2: Import mouse-added Ctrl+Click carets before process_key ──
     import_godot_carets_into_engine(session);
 
-    session
-        .host_mut()
-        .set_auto_brace_eligible(engine_mode.is_insert());
-    session
-        .host_mut()
-        .set_engine_auto_pairs_active(auto_pairs_active);
     session.host_mut().set_scrolloff(scrolloff);
     session.host_mut().set_current_mode(engine_mode);
     session
