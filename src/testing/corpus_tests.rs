@@ -397,3 +397,53 @@ fn the_mock_types_every_corpus_sequence_as_godot_did() {
     }
     assert!(replayed >= 4, "{replayed} corpus files");
 }
+
+/// The `suite: true` rows of CI's Godot matrix.
+fn ci_suite_godots() -> Vec<String> {
+    let ci = std::fs::read_to_string(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join(".github/workflows/ci.yml"),
+    )
+    .expect("read ci.yml");
+    let mut out = Vec::new();
+    let mut godot = None;
+    for line in ci.lines().map(str::trim) {
+        if let Some(v) = line.strip_prefix("- godot: ") {
+            godot = Some(v.to_owned());
+        } else if line == "suite: true" {
+            out.extend(godot.take());
+        }
+    }
+    out
+}
+
+/// Each Godot CI runs the suite on has its corpus, which the model must
+/// type, and stored hashes of the Godot functions the rules follow
+/// (`scripts/check-godot-rules.sh`): a new Godot comes with both.
+#[test]
+fn every_ci_godot_has_a_corpus_and_stored_rule_hashes() {
+    let godots = ci_suite_godots();
+    assert!(godots.len() >= 4, "suite rows: {godots:?}");
+    let files: Vec<String> = corpus_files()
+        .iter()
+        .map(|p| p.file_name().unwrap().to_string_lossy().into_owned())
+        .collect();
+    let rules = std::fs::read_to_string(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("scripts/godot-rules.txt"),
+    )
+    .expect("read godot-rules.txt");
+    let functions = rules.lines().filter(|l| l.starts_with("fn ")).count();
+    for godot in godots {
+        assert!(
+            files.contains(&format!("{godot}.jsonl")),
+            "no corpus for {godot}: scripts/godot-suite.sh --corpus on it"
+        );
+        let stored = rules
+            .lines()
+            .filter(|l| l.starts_with(&format!("hash {godot} ")))
+            .count();
+        assert_eq!(
+            stored, functions,
+            "{godot}: {stored} of {functions} rule hashes stored (scripts/check-godot-rules.sh)"
+        );
+    }
+}

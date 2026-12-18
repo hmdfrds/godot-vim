@@ -219,6 +219,14 @@ fixture texts and the settings. Each other line is one sequence:
 
 Record it again with the vanilla recordings whenever a Godot row moves.
 
+`cargo test` replays every file on the mock typing as Godot
+(`src/testing/mock_text_edit/godot_types.rs`, with the production Enter and
+Home ports), and checks that each CI suite Godot has a corpus and stored
+hashes of the Godot functions those rules follow.
+`scripts/check-godot-rules.sh --godot-src DIR TAG` compares the functions at
+a tag with `scripts/godot-rules.txt`; when one changed it prints what to
+run (the corpus, the `rp-` rows) before `--store TAG`.
+
 ## Pins
 
 ```

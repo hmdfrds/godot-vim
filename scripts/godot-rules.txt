@@ -1,0 +1,167 @@
+# The Godot functions godot-vim's typing rules follow, for
+# scripts/check-godot-rules.sh. Enter, o, O and Home are ports
+# (src/bridge/godot_rules.rs); the rest is the mock's model of Godot's own
+# typing (src/testing/mock_text_edit/godot_types.rs), checked against the
+# vanilla corpus (scripts/godot-suite/corpus/).
+#
+# fn PATH[|PATH] FUNCTION
+# ref TAG COMMIT      a pre-release tag (godotengine/godot-builds) and its commit
+# hash TAG FUNCTION MD5   written by --store, after the steps the check prints
+
+fn scene/gui/code_edit.cpp CodeEdit::_new_line
+fn scene/gui/text_edit.cpp TextEdit::_move_caret_to_line_start
+fn scene/gui/code_edit.cpp CodeEdit::_handle_unicode_input_internal
+fn scene/gui/code_edit.cpp CodeEdit::_backspace_internal
+fn scene/gui/code_edit.cpp CodeEdit::do_indent
+fn scene/gui/code_edit.cpp CodeEdit::indent_lines
+fn scene/gui/code_edit.cpp CodeEdit::unindent_lines
+fn scene/gui/code_edit.cpp CodeEdit::_calculate_spaces_till_next_left_indent
+fn scene/gui/code_edit.cpp CodeEdit::_calculate_spaces_till_next_right_indent
+fn scene/gui/code_edit.cpp CodeEdit::_get_auto_brace_pair_open_at_pos
+fn scene/gui/code_edit.cpp CodeEdit::_get_auto_brace_pair_close_at_pos
+fn scene/gui/code_edit.cpp CodeEdit::add_auto_brace_completion_pair
+fn scene/gui/code_edit.cpp CodeEdit::_add_delimiter
+fn scene/gui/code_edit.cpp CodeEdit::_update_delimiter_cache
+fn scene/gui/code_edit.cpp CodeEdit::_is_in_delimiter
+fn scene/gui/text_edit.cpp TextEdit::_delete
+fn scene/gui/text_edit.cpp TextEdit::delete_selection
+fn scene/gui/text_edit.cpp TextEdit::insert_text_at_caret
+fn scene/gui/text_edit.cpp TextEdit::_offset_carets_after
+fn scene/gui/text_edit.cpp TextEdit::get_line_ranges_from_carets
+fn editor/script/script_text_editor.cpp ScriptTextEditor::_set_theme_for_script
+fn scene/gui/code_edit.cpp CodeEdit::CodeEdit
+fn scene/gui/code_edit.cpp CodeEdit::is_in_comment
+fn scene/gui/code_edit.cpp CodeEdit::is_in_string
+fn scene/gui/code_edit.cpp CodeEdit::has_string_delimiter
+fn scene/gui/code_edit.cpp CodeEdit::get_auto_brace_completion_close_key
+fn scene/gui/text_edit.cpp TextEdit::insert_text
+fn scene/gui/text_edit.cpp TextEdit::remove_text
+fn modules/gdscript/gdscript_editor.cpp GDScriptLanguage::get_string_delimiters
+fn modules/gdscript/gdscript_editor.cpp GDScriptLanguage::get_comment_delimiters
+fn modules/gdscript/gdscript_editor.cpp GDScriptLanguage::get_doc_comment_delimiters
+
+ref 4.8-rc1 7c97c297793ce4711679491d34693a5719a79ebe
+hash 4.5-stable CodeEdit::_new_line 068fdc784b4e
+hash 4.5-stable TextEdit::_move_caret_to_line_start 1a3ec9c57bf3
+hash 4.5-stable CodeEdit::_handle_unicode_input_internal eb32de481041
+hash 4.5-stable CodeEdit::_backspace_internal 76b681a4c1ee
+hash 4.5-stable CodeEdit::do_indent c53abd0c7dc6
+hash 4.5-stable CodeEdit::indent_lines 550fae3db7a2
+hash 4.5-stable CodeEdit::unindent_lines 3d48fb8bc135
+hash 4.5-stable CodeEdit::_calculate_spaces_till_next_left_indent 1af7104f2b1b
+hash 4.5-stable CodeEdit::_calculate_spaces_till_next_right_indent 11c9f2af7332
+hash 4.5-stable CodeEdit::_get_auto_brace_pair_open_at_pos 8d6b42a99b99
+hash 4.5-stable CodeEdit::_get_auto_brace_pair_close_at_pos 70de1f0d9136
+hash 4.5-stable CodeEdit::add_auto_brace_completion_pair be4ea481f422
+hash 4.5-stable CodeEdit::_add_delimiter 0b4883807fec
+hash 4.5-stable CodeEdit::_update_delimiter_cache 8a61f54d1d8a
+hash 4.5-stable CodeEdit::_is_in_delimiter d4c1badbbc89
+hash 4.5-stable TextEdit::_delete a837889b4720
+hash 4.5-stable TextEdit::delete_selection 2239d79ab671
+hash 4.5-stable TextEdit::insert_text_at_caret bcfa2c2c208b
+hash 4.5-stable TextEdit::_offset_carets_after af39c27a5604
+hash 4.5-stable TextEdit::get_line_ranges_from_carets 61abb449299b
+hash 4.5-stable ScriptTextEditor::_set_theme_for_script 18ecde9c79b1
+hash 4.5-stable CodeEdit::CodeEdit cbd9c4fee2b0
+hash 4.5-stable CodeEdit::is_in_comment 31c5bc95c6ad
+hash 4.5-stable CodeEdit::is_in_string 86ac9adf3772
+hash 4.5-stable CodeEdit::has_string_delimiter 39e1aeba8a04
+hash 4.5-stable CodeEdit::get_auto_brace_completion_close_key 165bf8c11e19
+hash 4.5-stable TextEdit::insert_text 2bc21a142166
+hash 4.5-stable TextEdit::remove_text 293db80b008f
+hash 4.5-stable GDScriptLanguage::get_string_delimiters ef9669596625
+hash 4.5-stable GDScriptLanguage::get_comment_delimiters dce396ec3440
+hash 4.5-stable GDScriptLanguage::get_doc_comment_delimiters 2f4a086f1b81
+hash 4.6.3-stable CodeEdit::_new_line 068fdc784b4e
+hash 4.6.3-stable TextEdit::_move_caret_to_line_start 1a3ec9c57bf3
+hash 4.6.3-stable CodeEdit::_handle_unicode_input_internal eb32de481041
+hash 4.6.3-stable CodeEdit::_backspace_internal 76b681a4c1ee
+hash 4.6.3-stable CodeEdit::do_indent c53abd0c7dc6
+hash 4.6.3-stable CodeEdit::indent_lines 550fae3db7a2
+hash 4.6.3-stable CodeEdit::unindent_lines 3d48fb8bc135
+hash 4.6.3-stable CodeEdit::_calculate_spaces_till_next_left_indent 1af7104f2b1b
+hash 4.6.3-stable CodeEdit::_calculate_spaces_till_next_right_indent 11c9f2af7332
+hash 4.6.3-stable CodeEdit::_get_auto_brace_pair_open_at_pos 815f2ab16084
+hash 4.6.3-stable CodeEdit::_get_auto_brace_pair_close_at_pos 70de1f0d9136
+hash 4.6.3-stable CodeEdit::add_auto_brace_completion_pair be4ea481f422
+hash 4.6.3-stable CodeEdit::_add_delimiter 0b4883807fec
+hash 4.6.3-stable CodeEdit::_update_delimiter_cache 8a61f54d1d8a
+hash 4.6.3-stable CodeEdit::_is_in_delimiter d4c1badbbc89
+hash 4.6.3-stable TextEdit::_delete a837889b4720
+hash 4.6.3-stable TextEdit::delete_selection 2239d79ab671
+hash 4.6.3-stable TextEdit::insert_text_at_caret bcfa2c2c208b
+hash 4.6.3-stable TextEdit::_offset_carets_after af39c27a5604
+hash 4.6.3-stable TextEdit::get_line_ranges_from_carets 61abb449299b
+hash 4.6.3-stable ScriptTextEditor::_set_theme_for_script 18ecde9c79b1
+hash 4.6.3-stable CodeEdit::CodeEdit cbd9c4fee2b0
+hash 4.6.3-stable CodeEdit::is_in_comment 31c5bc95c6ad
+hash 4.6.3-stable CodeEdit::is_in_string 86ac9adf3772
+hash 4.6.3-stable CodeEdit::has_string_delimiter 39e1aeba8a04
+hash 4.6.3-stable CodeEdit::get_auto_brace_completion_close_key 165bf8c11e19
+hash 4.6.3-stable TextEdit::insert_text 2bc21a142166
+hash 4.6.3-stable TextEdit::remove_text 293db80b008f
+hash 4.6.3-stable GDScriptLanguage::get_string_delimiters ef9669596625
+hash 4.6.3-stable GDScriptLanguage::get_comment_delimiters dce396ec3440
+hash 4.6.3-stable GDScriptLanguage::get_doc_comment_delimiters 2f4a086f1b81
+hash 4.7.2-stable CodeEdit::_new_line 068fdc784b4e
+hash 4.7.2-stable TextEdit::_move_caret_to_line_start 1a3ec9c57bf3
+hash 4.7.2-stable CodeEdit::_handle_unicode_input_internal eb32de481041
+hash 4.7.2-stable CodeEdit::_backspace_internal 76b681a4c1ee
+hash 4.7.2-stable CodeEdit::do_indent c53abd0c7dc6
+hash 4.7.2-stable CodeEdit::indent_lines 550fae3db7a2
+hash 4.7.2-stable CodeEdit::unindent_lines 3d48fb8bc135
+hash 4.7.2-stable CodeEdit::_calculate_spaces_till_next_left_indent 1af7104f2b1b
+hash 4.7.2-stable CodeEdit::_calculate_spaces_till_next_right_indent 11c9f2af7332
+hash 4.7.2-stable CodeEdit::_get_auto_brace_pair_open_at_pos 815f2ab16084
+hash 4.7.2-stable CodeEdit::_get_auto_brace_pair_close_at_pos 70de1f0d9136
+hash 4.7.2-stable CodeEdit::add_auto_brace_completion_pair be4ea481f422
+hash 4.7.2-stable CodeEdit::_add_delimiter 0b4883807fec
+hash 4.7.2-stable CodeEdit::_update_delimiter_cache 8a61f54d1d8a
+hash 4.7.2-stable CodeEdit::_is_in_delimiter d4c1badbbc89
+hash 4.7.2-stable TextEdit::_delete a837889b4720
+hash 4.7.2-stable TextEdit::delete_selection 2239d79ab671
+hash 4.7.2-stable TextEdit::insert_text_at_caret bcfa2c2c208b
+hash 4.7.2-stable TextEdit::_offset_carets_after af39c27a5604
+hash 4.7.2-stable TextEdit::get_line_ranges_from_carets 61abb449299b
+hash 4.7.2-stable ScriptTextEditor::_set_theme_for_script 3ad71af4dc68
+hash 4.7.2-stable CodeEdit::CodeEdit cbd9c4fee2b0
+hash 4.7.2-stable CodeEdit::is_in_comment 31c5bc95c6ad
+hash 4.7.2-stable CodeEdit::is_in_string 86ac9adf3772
+hash 4.7.2-stable CodeEdit::has_string_delimiter 39e1aeba8a04
+hash 4.7.2-stable CodeEdit::get_auto_brace_completion_close_key 165bf8c11e19
+hash 4.7.2-stable TextEdit::insert_text 2bc21a142166
+hash 4.7.2-stable TextEdit::remove_text 293db80b008f
+hash 4.7.2-stable GDScriptLanguage::get_string_delimiters ef9669596625
+hash 4.7.2-stable GDScriptLanguage::get_comment_delimiters dce396ec3440
+hash 4.7.2-stable GDScriptLanguage::get_doc_comment_delimiters 2f4a086f1b81
+hash 4.8-rc1 CodeEdit::_new_line be1fc50a517f
+hash 4.8-rc1 TextEdit::_move_caret_to_line_start 2f17f3d188af
+hash 4.8-rc1 CodeEdit::_handle_unicode_input_internal eb32de481041
+hash 4.8-rc1 CodeEdit::_backspace_internal 76b681a4c1ee
+hash 4.8-rc1 CodeEdit::do_indent c53abd0c7dc6
+hash 4.8-rc1 CodeEdit::indent_lines 550fae3db7a2
+hash 4.8-rc1 CodeEdit::unindent_lines 3d48fb8bc135
+hash 4.8-rc1 CodeEdit::_calculate_spaces_till_next_left_indent 1af7104f2b1b
+hash 4.8-rc1 CodeEdit::_calculate_spaces_till_next_right_indent 11c9f2af7332
+hash 4.8-rc1 CodeEdit::_get_auto_brace_pair_open_at_pos 815f2ab16084
+hash 4.8-rc1 CodeEdit::_get_auto_brace_pair_close_at_pos 70de1f0d9136
+hash 4.8-rc1 CodeEdit::add_auto_brace_completion_pair be4ea481f422
+hash 4.8-rc1 CodeEdit::_add_delimiter 0b4883807fec
+hash 4.8-rc1 CodeEdit::_update_delimiter_cache 8a61f54d1d8a
+hash 4.8-rc1 CodeEdit::_is_in_delimiter d4c1badbbc89
+hash 4.8-rc1 TextEdit::_delete 1edd227fc837
+hash 4.8-rc1 TextEdit::delete_selection 63b7a5aaa570
+hash 4.8-rc1 TextEdit::insert_text_at_caret 28aab9a71d6a
+hash 4.8-rc1 TextEdit::_offset_carets_after af39c27a5604
+hash 4.8-rc1 TextEdit::get_line_ranges_from_carets 61abb449299b
+hash 4.8-rc1 ScriptTextEditor::_set_theme_for_script 3ad71af4dc68
+hash 4.8-rc1 CodeEdit::CodeEdit 7aa9d6ad8f3d
+hash 4.8-rc1 CodeEdit::is_in_comment 31c5bc95c6ad
+hash 4.8-rc1 CodeEdit::is_in_string 86ac9adf3772
+hash 4.8-rc1 CodeEdit::has_string_delimiter 39e1aeba8a04
+hash 4.8-rc1 CodeEdit::get_auto_brace_completion_close_key 165bf8c11e19
+hash 4.8-rc1 TextEdit::insert_text 4d4ff7a830f3
+hash 4.8-rc1 TextEdit::remove_text 8d4edf21bef8
+hash 4.8-rc1 GDScriptLanguage::get_string_delimiters ef9669596625
+hash 4.8-rc1 GDScriptLanguage::get_comment_delimiters dce396ec3440
+hash 4.8-rc1 GDScriptLanguage::get_doc_comment_delimiters 2f4a086f1b81
