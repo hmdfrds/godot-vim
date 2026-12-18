@@ -25,7 +25,7 @@ const CASE_FIELDS := [
 	"start", "keys", "vkeys", "vanilla_keys", "gap_ms", "settle_ms", "settings_before", "settings",
 	"shortcuts", "sets", "carets", "fixture", "delivery", "modifier_events",
 	"chord_unicode", "unchanged", "disk", "min_godot", "oracle", "compare",
-	"expect", "by_godot", "log_once",
+	"expect", "by_godot", "log_once", "log_none",
 ]
 
 const SNAP_FIELDS := ["text", "caret", "carets", "top", "popup", "focus", "mode", "bar", "closed", "disk", "dirty", "selection", "folded"]
