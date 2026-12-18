@@ -75,7 +75,14 @@ pub(super) fn attach(editor: &mut Gd<CodeEdit>) {
         }
         Variant::nil()
     });
-    editor.connect(SIG_CODE_COMPLETION_REQUESTED, &completion);
+    // Through Godot's own `connect`: gdext's wrapper keeps every Rust
+    // callable for a hot reload this library does not allow (`reloadable =
+    // false`) and warns about each one at exit. `detach` disconnects it.
+    let signal = SIG_CODE_COMPLETION_REQUESTED;
+    let err = editor.call("connect", &[signal.to_variant(), completion.to_variant()]);
+    if err.try_to::<i64>().ok() != Some(0) {
+        log::warn!("editor_watch: could not connect {signal}: {err}");
+    }
     STATE.with_borrow_mut(|s| s.slot = Some((editor.instance_id(), completion)));
 }
 
