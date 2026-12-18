@@ -195,18 +195,26 @@ impl GodotVimCore {
     /// skips it, so its unread Output does not spend the once.
     fn warn_ignored_indent(&self, report: &mut LoadReport, sets: &[IndentSet], text: &str) {
         let lines = indent_lines::ignored_lines(sets, self.godot_indent());
-        if lines.is_empty() || notices::started_to_export() {
+        let notes = indent_lines::whichwrap_lines(sets);
+        if (lines.is_empty() && notes.is_empty()) || notices::started_to_export() {
             return;
         }
         let project = globalize("res://");
         let hash = indent_lines::content_hash(text);
         let stored = notices::get(indent_lines::NOTICE_SECTION, &project).map(|v| v.to_string());
-        let (lines, store) = indent_lines::once_per_content(lines, &hash, stored.as_deref());
+        let all: Vec<String> = lines.iter().chain(&notes).cloned().collect();
+        let (shown, store) = indent_lines::once_per_content(all, &hash, stored.as_deref());
         if let Some(hash) = store {
             notices::set(indent_lines::NOTICE_SECTION, &project, &hash.to_variant());
         }
+        if shown.is_empty() {
+            return;
+        }
         for line in lines {
             report.warn(line);
+        }
+        for line in notes {
+            report.note(line);
         }
     }
 

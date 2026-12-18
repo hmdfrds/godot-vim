@@ -231,6 +231,8 @@ pub(crate) struct LoadReport {
     /// Lines that ran but did not take effect, such as an indent option
     /// Godot sets.
     pub(crate) warnings: u32,
+    /// Lines that took effect in part, named but not counted in the status.
+    pub(crate) notes: u32,
 }
 
 impl LoadReport {
@@ -261,17 +263,26 @@ impl LoadReport {
         }
     }
 
+    /// A line that took effect in part, already `{file}:{line}: {message}`.
+    pub(crate) fn note(&mut self, line: String) {
+        self.notes += 1;
+        if self.lines.len() < MAX_REPORT_LINES {
+            self.lines.push(line);
+        }
+    }
+
     fn add(&mut self, other: Self) {
         let room = MAX_REPORT_LINES - self.lines.len();
         self.lines.extend(other.lines.into_iter().take(room));
         self.errors += other.errors;
         self.refused += other.refused;
         self.warnings += other.warnings;
+        self.notes += other.notes;
     }
 
     /// The lines to print, then how many more there were.
     pub(crate) fn output(&self) -> impl Iterator<Item = String> + '_ {
-        let shown = (self.errors + self.refused + self.warnings) as usize;
+        let shown = (self.errors + self.refused + self.warnings + self.notes) as usize;
         let more = shown.saturating_sub(self.lines.len());
         let summary = (more > 0).then(|| {
             format!(
@@ -395,6 +406,7 @@ impl VimController {
     pub(crate) fn new() -> Self {
         let mut engine = VimEngine::new();
         engine.set_shadow_execution(true);
+        engine.set_host_owned_options(indent::host_owned());
         // The undo store's size, unless a vimrc sets another.
         engine
             .options_mut()
@@ -1329,6 +1341,18 @@ impl VimController {
                 vim_core::effects::Effect::ClearHighlights => {
                     if let Some(state) = self.host_state_mut() {
                         crate::effects::search::handle_clear_highlights(state.globals_mut());
+                    }
+                }
+                // `config::indent_lines` names each owned option with its
+                // file and line, once per content.
+                vim_core::effects::Effect::ShowWarning { text }
+                    if text.starts_with(indent::OWNED_WARNING_PREFIX) =>
+                {
+                    log::debug!("load_config: {text}");
+                }
+                vim_core::effects::Effect::ShowWarning { text } => {
+                    if let Some(state) = self.host_state_mut() {
+                        crate::effects::messages::handle_show_message(state.globals_mut(), &text);
                     }
                 }
                 other => {
