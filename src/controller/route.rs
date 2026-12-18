@@ -75,6 +75,8 @@ pub(crate) struct GodotFacts {
     /// One of Godot's text-editing actions binds it exactly
     /// ([`crate::controller::bindings::TEXT_ACTIONS`]).
     pub(crate) text_action: bool,
+    /// A reachable editor shortcut binds it, not only a `ui_*` action.
+    pub(crate) shortcut: bool,
 }
 
 /// Everything [`route_key`] reads.
@@ -176,17 +178,6 @@ pub(crate) fn is_escape_class(key: KeyEvent) -> bool {
     key.key() == Key::Escape || key == KeyEvent::ctrl('c') || key == KeyEvent::ctrl('[')
 }
 
-/// Whether the engine keeps a key it was routed, even when it does nothing
-/// with it: a key it was waiting for (a register name, a pending
-/// operator's motion) is used up, as Vim's `<C-r><CR>` is (edit.c
-/// `ins_reg()`), and a key `:sethandler` gives to Vim never reaches Godot,
-/// in every mode.
-pub(crate) fn engine_keeps(f: &RouteFacts) -> bool {
-    let held = f.hold.is_some_and(|hold| hold != KeyHold::PendingMapping);
-    held || (matches!(f.explicit, Some(Handler::Vim))
-        && route_key(f) == Decision::Route(KeyRoute::Engine))
-}
-
 /// Shift+Enter, which 4.5 to 4.6 bind to nothing and 4.7 to a new line.
 pub(crate) fn is_shift_enter(key: KeyEvent) -> bool {
     key.key() == Key::Enter && key.modifiers() == Modifiers::SHIFT
@@ -202,49 +193,132 @@ pub(crate) fn engine_key(facts: &RouteFacts) -> KeyEvent {
     }
 }
 
+/// Which step of the order decided a key.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Rule {
+    Hold,
+    Popup,
+    Mapping,
+    Sethandler,
+    Passthrough,
+    Query,
+    ShiftEnter,
+    UserAssigned,
+    FKeyOrMeta,
+    /// A key the engine claims: the checkbox decides when Godot binds it.
+    Claim,
+    Unclaimed,
+}
+
 /// Where the key goes. See the module doc for the order.
 pub(crate) fn route_key(f: &RouteFacts) -> Decision {
+    decide(f).0
+}
+
+/// [`route_key`] and the step that decided it.
+pub(crate) fn decide(f: &RouteFacts) -> (Decision, Rule) {
     use Decision::{Popup, Route};
     use KeyRoute::{Engine, Godot};
 
     let popup_stage = !f.popup_spent;
     match f.hold {
-        Some(KeyHold::PendingMapping) if popup_stage && f.popup_key => return Popup,
-        Some(_) => return Route(Engine),
+        Some(KeyHold::PendingMapping) if popup_stage && f.popup_key => return (Popup, Rule::Popup),
+        Some(_) => return (Route(Engine), Rule::Hold),
         None => {}
     }
     if popup_stage && f.popup_key {
-        return Popup;
+        return (Popup, Rule::Popup);
     }
     if f.maps {
-        return Route(Engine);
+        return (Route(Engine), Rule::Mapping);
     }
     match f.explicit {
-        Some(Handler::Vim) => return Route(Engine),
-        Some(Handler::Host) => return Route(Godot),
+        Some(Handler::Vim) => return (Route(Engine), Rule::Sethandler),
+        Some(Handler::Host) => return (Route(Godot), Rule::Sethandler),
         _ => {}
     }
     if f.passthrough {
-        return Route(Godot);
+        return (Route(Godot), Rule::Passthrough);
     }
     if popup_stage && f.query && f.insert_like() {
-        return Popup;
+        return (Popup, Rule::Query);
     }
     if f.mode.is_insert() && !f.popup && is_shift_enter(f.key) {
-        return Route(if f.godot.text_action { Godot } else { Engine });
+        let to = if f.godot.text_action { Godot } else { Engine };
+        return (Route(to), Rule::ShiftEnter);
     }
     let protected = is_escape_class(f.key);
     if !protected && f.godot.user_assigned {
-        return Route(Godot);
+        return (Route(Godot), Rule::UserAssigned);
     }
     if matches!(f.key.key(), Key::F(_)) || f.key.modifiers().contains(Modifiers::META) {
-        return Route(Godot);
+        return (Route(Godot), Rule::FKeyOrMeta);
     }
     if f.claim != KeyClaim::Host {
         let to_godot = !f.vim_keys_priority && f.godot.godot_binds && !protected;
-        return Route(if to_godot { Godot } else { Engine });
+        return (Route(if to_godot { Godot } else { Engine }), Rule::Claim);
     }
-    Route(unclaimed(f))
+    (Route(unclaimed(f)), Rule::Unclaimed)
+}
+
+/// Whether the engine keeps a key it was routed, even when it does nothing
+/// with it: a key it was waiting for (a register name, a pending
+/// operator's motion) is used up, as Vim's `<C-r><CR>` is (edit.c
+/// `ins_reg()`), and a key `:sethandler` gives to Vim never reaches Godot,
+/// in every mode.
+pub(crate) fn engine_keeps(f: &RouteFacts) -> bool {
+    let held = f.hold.is_some_and(|hold| hold != KeyHold::PendingMapping);
+    held || decide(f) == (Decision::Route(KeyRoute::Engine), Rule::Sethandler)
+}
+
+/// A once-per-project notice a routed key earns.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum KeyNotice {
+    /// An editor shortcut and Vim both act on the key and the checkbox
+    /// gave it to one side: `to_vim` says which.
+    Contested { to_vim: bool },
+    /// The key is in Passthrough Keys, but in this mode it reaches Godot
+    /// without the entry.
+    RedundantPassthrough,
+}
+
+/// The notice the key earns, from the facts its final route was decided on.
+pub(crate) fn key_notice(f: &RouteFacts) -> Option<KeyNotice> {
+    let (decision, rule) = decide(f);
+    let Decision::Route(route) = decision else {
+        return None;
+    };
+    let to_godot = |route| matches!(route, KeyRoute::Godot | KeyRoute::HostTypes(_));
+    match rule {
+        Rule::Claim if f.godot.shortcut && f.godot.godot_binds && !is_escape_class(f.key) => {
+            Some(KeyNotice::Contested {
+                to_vim: route == KeyRoute::Engine,
+            })
+        }
+        Rule::Passthrough => {
+            let without = RouteFacts {
+                passthrough: false,
+                ..*f
+            };
+            match route_key(&without) {
+                Decision::Route(other) if to_godot(other) => Some(KeyNotice::RedundantPassthrough),
+                _ => None,
+            }
+        }
+        _ => None,
+    }
+}
+
+/// Whether the user's Godot shortcuts alone send the key to Godot: without
+/// them the engine would have it. The upgrade list names such keys.
+pub(crate) fn moved_by_shortcut(f: &RouteFacts) -> bool {
+    let (decision, rule) = decide(f);
+    if decision != Decision::Route(KeyRoute::Godot) || rule != Rule::UserAssigned {
+        return false;
+    }
+    let mut without = *f;
+    without.godot.user_assigned = false;
+    route_key(&without) == Decision::Route(KeyRoute::Engine)
 }
 
 /// A key the engine does nothing with.
@@ -328,36 +402,6 @@ mod tests {
         f.popup = true;
         f.popup_key = true;
         assert_eq!(route_key(&f), ENGINE);
-    }
-
-    /// `sethandler <C-s> i:vim`: Ctrl+S in Insert is the engine's even
-    /// though Insert mode does nothing with it, so Godot does not save.
-    #[test]
-    fn a_key_sethandler_gives_to_vim_is_kept_in_every_mode() {
-        for (line, keys) in [
-            ("sethandler <C-s> i:vim", "i"),
-            ("sethandler <C-s> n:vim", ""),
-            ("sethandler <C-s> v:vim", "v"),
-        ] {
-            let mut engine = engine_with(line);
-            if !keys.is_empty() {
-                typed(&mut engine, keys);
-            }
-            let f = facts(&engine, KeyEvent::ctrl('s'));
-            assert_eq!(route_key(&f), ENGINE, "{line}");
-            assert!(engine_keeps(&f), "{line}");
-        }
-        // Without the line, a key the engine claims but ignores is not kept.
-        let mut engine = VimEngine::new();
-        typed(&mut engine, "i");
-        let f = facts(&engine, KeyEvent::ctrl('o'));
-        assert!(!engine_keeps(&f));
-        let mut engine = VimEngine::new();
-        typed(&mut engine, "i<C-r>");
-        assert!(
-            engine_keeps(&facts(&engine, KeyEvent::enter())),
-            "a held key"
-        );
     }
 
     /// A pending Insert mapping prefix keeps the popup stage, whose flush
@@ -579,6 +623,140 @@ mod tests {
         for key in [KeyEvent::char('j'), KeyEvent::escape(), KeyEvent::ctrl('a')] {
             assert_eq!(route(&engine, key), ENGINE, "{key}");
         }
+    }
+
+    /// `sethandler <C-s> i:vim`: Ctrl+S in Insert is the engine's even
+    /// though Insert mode does nothing with it, so Godot does not save.
+    #[test]
+    fn a_key_sethandler_gives_to_vim_is_kept_in_every_mode() {
+        for (line, keys) in [
+            ("sethandler <C-s> i:vim", "i"),
+            ("sethandler <C-s> n:vim", ""),
+            ("sethandler <C-s> v:vim", "v"),
+        ] {
+            let mut engine = engine_with(line);
+            if !keys.is_empty() {
+                typed(&mut engine, keys);
+            }
+            let f = facts(&engine, KeyEvent::ctrl('s'));
+            assert_eq!(decide(&f), (ENGINE, Rule::Sethandler), "{line}");
+            assert!(engine_keeps(&f), "{line}");
+        }
+        // Without the line, a key the engine claims but ignores is not kept.
+        let mut engine = VimEngine::new();
+        typed(&mut engine, "i");
+        let f = facts(&engine, KeyEvent::ctrl('o'));
+        assert!(!engine_keeps(&f));
+        let mut engine = VimEngine::new();
+        typed(&mut engine, "i<C-r>");
+        assert!(
+            engine_keeps(&facts(&engine, KeyEvent::enter())),
+            "a held key"
+        );
+    }
+
+    /// Ctrl+O is Vim's jump back and Godot's Open Scene (#104): the checkbox
+    /// decides, and the notice names the side it gave the key to.
+    #[test]
+    fn a_key_the_checkbox_decides_against_a_shortcut_earns_the_contested_notice() {
+        let engine = VimEngine::new();
+        let mut f = facts(&engine, KeyEvent::ctrl('o'));
+        f.godot.godot_binds = true;
+        f.godot.shortcut = true;
+        assert_eq!(decide(&f), (ENGINE, Rule::Claim));
+        assert_eq!(key_notice(&f), Some(KeyNotice::Contested { to_vim: true }));
+        f.vim_keys_priority = false;
+        assert_eq!(key_notice(&f), Some(KeyNotice::Contested { to_vim: false }));
+    }
+
+    #[test]
+    fn no_contested_notice_without_an_editor_shortcut_or_for_escape() {
+        let engine = VimEngine::new();
+        // Only a `ui_*` action binds it, as arrows and Enter are bound.
+        let mut f = facts(&engine, KeyEvent::ctrl('a'));
+        f.godot.godot_binds = true;
+        assert_eq!(key_notice(&f), None);
+        let mut esc = facts(&engine, KeyEvent::ctrl('c'));
+        esc.godot.godot_binds = true;
+        esc.godot.shortcut = true;
+        assert_eq!(key_notice(&esc), None);
+        // A key the user assigned goes to Godot before the checkbox.
+        f.godot.shortcut = true;
+        f.godot.user_assigned = true;
+        assert_eq!(decide(&f), (GODOT, Rule::UserAssigned));
+        assert_eq!(key_notice(&f), None);
+        // A mapping keeps it without asking the checkbox.
+        let engine = engine_with("nnoremap <C-o> x");
+        let mut f = facts(&engine, KeyEvent::ctrl('o'));
+        f.godot.godot_binds = true;
+        f.godot.shortcut = true;
+        assert_eq!(key_notice(&f), None);
+    }
+
+    #[test]
+    fn a_passthrough_entry_godot_gets_anyway_is_redundant() {
+        let engine = VimEngine::new();
+        let unclaimed = KeyEvent::new(Key::Char('x'), Modifiers::CTRL | Modifiers::SHIFT);
+        let claimed = KeyEvent::ctrl('a');
+        let keys: HashSet<KeyEvent> = [
+            unclaimed,
+            claimed,
+            KeyEvent::new(Key::F(3), Modifiers::NONE),
+        ]
+        .into();
+        let read = |key| RouteFacts::read(&engine, key, &keys, GodotFacts::default(), true);
+        assert_eq!(read(unclaimed).claim, KeyClaim::Host);
+        assert_eq!(
+            key_notice(&read(unclaimed)),
+            Some(KeyNotice::RedundantPassthrough)
+        );
+        assert_eq!(
+            key_notice(&read(KeyEvent::new(Key::F(3), Modifiers::NONE))),
+            Some(KeyNotice::RedundantPassthrough)
+        );
+        assert_eq!(decide(&read(claimed)), (GODOT, Rule::Passthrough));
+        assert_eq!(
+            key_notice(&read(claimed)),
+            None,
+            "the entry takes it from Vim"
+        );
+        // A printable key Normal does not use would type nothing without it.
+        let q: HashSet<KeyEvent> = [KeyEvent::char('Q')].into();
+        let f = RouteFacts::read(
+            &engine,
+            KeyEvent::char('Q'),
+            &q,
+            GodotFacts::default(),
+            true,
+        );
+        assert_eq!(key_notice(&f), None);
+    }
+
+    #[test]
+    fn a_shortcut_moves_a_key_only_when_the_engine_would_have_it() {
+        let engine = VimEngine::new();
+        let assigned = GodotFacts {
+            user_assigned: true,
+            godot_binds: true,
+            ..GodotFacts::default()
+        };
+        let read = |engine: &VimEngine, key| {
+            RouteFacts::read(engine, key, &HashSet::new(), assigned, true)
+        };
+        assert!(moved_by_shortcut(&read(&engine, KeyEvent::ctrl('x'))));
+        // Godot would have these without the shortcut.
+        assert!(!moved_by_shortcut(&read(
+            &engine,
+            KeyEvent::new(Key::F(5), Modifiers::NONE)
+        )));
+        let unclaimed = KeyEvent::new(Key::Char('x'), Modifiers::CTRL | Modifiers::SHIFT);
+        assert!(!moved_by_shortcut(&read(&engine, unclaimed)));
+        // Escape-class keys and mapped keys stay Vim's.
+        assert!(!moved_by_shortcut(&read(&engine, KeyEvent::ctrl('c'))));
+        let mapped = engine_with("nnoremap <C-x> j");
+        assert!(!moved_by_shortcut(&read(&mapped, KeyEvent::ctrl('x'))));
+        let handed = engine_with("sethandler <C-x> a:vim");
+        assert!(!moved_by_shortcut(&read(&handed, KeyEvent::ctrl('x'))));
     }
 
     #[test]

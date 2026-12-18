@@ -206,7 +206,13 @@ pub(crate) fn register_all(settings: &mut EditorSettings) {
         editor_nav_notice_due(existing_user, revision),
         EDITOR_NAV_NOTICE,
     );
-    if revision < SETTINGS_REVISION && panel_ok && editor_ok {
+    let routing_ok = !insert_routing_list_due(existing_user, revision)
+        || super::notices::set(
+            INSERT_ROUTING_NOTICE,
+            &insert_routing_keys().0,
+            &true.to_variant(),
+        );
+    if revision < SETTINGS_REVISION && panel_ok && editor_ok && routing_ok {
         settings.set_setting(keys::SETTINGS_REVISION, &SETTINGS_REVISION.to_variant());
     }
 
@@ -244,8 +250,16 @@ const PANEL_PRESET_CHANGED_IN: i64 = 2;
 /// editor panel keys, that those keys are now Normal-mode mappings.
 const EDITOR_NAV_CHANGED_IN: i64 = 3;
 
+/// The revision whose upgraders are shown the keys their Godot shortcuts
+/// now take from Vim.
+const INSERT_ROUTING_CHANGED_IN: i64 = 3;
+
 /// The notice ledger's section for that notice (see [`super::notices`]).
 pub(crate) const PANEL_PRESET_NOTICE: &str = "panel_preset";
+/// The ledger section of the upgrade list. Unlike the other notices it is
+/// kept per Godot minor: each minor has its own Editor Settings file, and
+/// so its own shortcuts (`editor_settings-4.X.tres`).
+pub(crate) const INSERT_ROUTING_NOTICE: &str = "insert_routing_2_0";
 /// The ledger section of the script editor notice.
 pub(crate) const EDITOR_NAV_NOTICE: &str = "editor_nav_detach";
 /// The ledger key that holds a notice's state.
@@ -266,6 +280,25 @@ const fn panel_notice_due(existing_user: bool, revision: i64) -> bool {
 /// project is shown it depends on its config, judged at load.
 const fn editor_nav_notice_due(existing_user: bool, revision: i64) -> bool {
     existing_user && revision < EDITOR_NAV_CHANGED_IN
+}
+
+/// Whether this registration owes the upgrade list on this Godot minor: to
+/// a user who had GodotVim on it before, below the revision that moved the
+/// keys.
+const fn insert_routing_list_due(existing_user: bool, revision: i64) -> bool {
+    existing_user && revision < INSERT_ROUTING_CHANGED_IN
+}
+
+/// The ledger keys of the upgrade list for `minor` ("4.6"): owed, shown.
+fn insert_routing_keys_for(minor: &str) -> (String, String) {
+    (format!("pending_{minor}"), format!("shown_{minor}"))
+}
+
+/// [`insert_routing_keys_for`] the running Godot.
+pub(crate) fn insert_routing_keys() -> (String, String) {
+    let info = godot::classes::Engine::singleton().get_version_info();
+    let part = |key: &str| info.get(key).map_or(0, |v| v.try_to::<i64>().unwrap_or(0));
+    insert_routing_keys_for(&format!("{}.{}", part("major"), part("minor")))
 }
 
 /// Whether the settings hold any GodotVim key or the revision key. Godot
@@ -491,8 +524,9 @@ fn add_property_info(
 #[cfg(test)]
 mod tests {
     use super::{
-        editor_nav_notice_due, is_untouched, legacy_defaults, panel_notice_due,
-        EDITOR_NAV_CHANGED_IN, PANEL_PRESET_CHANGED_IN, SETTINGS_REVISION,
+        editor_nav_notice_due, insert_routing_keys_for, insert_routing_list_due, is_untouched,
+        legacy_defaults, panel_notice_due, EDITOR_NAV_CHANGED_IN, INSERT_ROUTING_CHANGED_IN,
+        PANEL_PRESET_CHANGED_IN, SETTINGS_REVISION,
     };
 
     #[test]
@@ -524,8 +558,32 @@ mod tests {
     fn each_changed_in_constant_is_at_most_the_revision() {
         const { assert!(PANEL_PRESET_CHANGED_IN <= SETTINGS_REVISION) };
         const { assert!(EDITOR_NAV_CHANGED_IN <= SETTINGS_REVISION) };
+        const { assert!(INSERT_ROUTING_CHANGED_IN <= SETTINGS_REVISION) };
         assert_eq!(SETTINGS_REVISION, 3);
         assert_eq!(EDITOR_NAV_CHANGED_IN, 3);
+        assert_eq!(INSERT_ROUTING_CHANGED_IN, 3);
+    }
+
+    #[test]
+    fn the_upgrade_list_is_owed_only_to_an_existing_user_below_revision_3() {
+        assert!(insert_routing_list_due(true, 2));
+        assert!(insert_routing_list_due(true, 0));
+        assert!(!insert_routing_list_due(true, 3));
+        // A fresh install, on this Godot minor.
+        assert!(!insert_routing_list_due(false, 0));
+    }
+
+    /// Each minor has its own Editor Settings file, so its own keys.
+    #[test]
+    fn the_upgrade_list_keys_are_per_godot_minor() {
+        assert_eq!(
+            insert_routing_keys_for("4.6"),
+            ("pending_4.6".to_owned(), "shown_4.6".to_owned())
+        );
+        assert_ne!(
+            insert_routing_keys_for("4.5"),
+            insert_routing_keys_for("4.6")
+        );
     }
 
     #[test]

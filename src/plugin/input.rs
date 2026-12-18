@@ -688,6 +688,7 @@ impl GodotVimCore {
             return;
         }
         self.routed_event = Some(event.clone());
+        self.show_upgrade_list();
 
         let typed = crate::controller::bindings::Combo::of_typed(key_event);
         let keys = self
@@ -697,6 +698,7 @@ impl GodotVimCore {
             user_assigned: keys.user_assigned(&typed),
             godot_binds: keys.godot_binds(&typed),
             text_action: crate::controller::bindings::is_text_action(key_event),
+            shortcut: keys.shortcut_binds(&typed),
         };
 
         // The overlay layer: built inside the controller's entry, from the
@@ -722,6 +724,13 @@ impl GodotVimCore {
             };
             controller.process_cycle(key, &mut ed, godot, plan)
         };
+        if let Some(notice) = self
+            .controller
+            .as_mut()
+            .and_then(crate::controller::VimController::take_key_notice)
+        {
+            self.note_key_notice(notice, &typed);
+        }
 
         let snap = {
             let Some(controller) = &mut self.controller else {

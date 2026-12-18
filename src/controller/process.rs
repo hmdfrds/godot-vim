@@ -47,6 +47,7 @@ pub(super) fn process_cycle_impl(
     begin_entry_us: perf::Microseconds,
 ) -> PipelineOutcome {
     ctx.transient.operations_this_cycle = 0;
+    ctx.key_notice = None;
 
     // Messages are one-shot: displayed after the producing keystroke,
     // cleared on the next. Mirrors vim-core's clear_transient().
@@ -83,6 +84,7 @@ pub(super) fn process_cycle_impl(
         facts.popup_spent = true;
         decision = route::route_key(&facts);
     }
+    ctx.key_notice = route::key_notice(&facts).map(|notice| (facts.key, facts.mode, notice));
     let route = match decision {
         route::Decision::Route(route) => route,
         route::Decision::Popup => route::KeyRoute::Engine,

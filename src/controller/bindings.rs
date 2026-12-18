@@ -11,7 +11,7 @@
 //! `original` (editor_settings.cpp:1996-2001 at 4.6.3-stable), so every
 //! event of an overridden action counts, defaults included.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use godot::classes::{
     EditorInterface, EditorSettings, InputEvent, InputEventKey, InputMap, MenuBar, Node, Os,
@@ -121,6 +121,20 @@ impl Combo {
         })
     }
 
+    /// The key as the engine names it, for messages.
+    pub(crate) fn key_event(self) -> Option<vim_core::keymap::KeyEvent> {
+        let code = Key::try_from_ord(i32::try_from(self.code).ok()?)?;
+        crate::bridge::input::translate_key(
+            code,
+            code,
+            0,
+            self.mods & CTRL != 0,
+            self.mods & ALT != 0,
+            self.mods & SHIFT != 0,
+            self.mods & META != 0,
+        )
+    }
+
     /// The two ways a typed event can match a binding.
     pub(crate) fn of_typed(event: &Gd<InputEventKey>) -> [Self; 2] {
         let mods = |code: Key, physical| {
@@ -143,61 +157,135 @@ impl Combo {
 /// One editor shortcut as read.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ShortcutRead {
+    /// Its path, such as `script_text_editor/toggle_comment`.
     pub(crate) name: String,
+    /// What the Shortcuts dialog shows, when Godot named it.
+    pub(crate) label: String,
     pub(crate) events: Vec<Combo>,
     /// The defaults, when Godot recorded them.
     pub(crate) original: Option<Vec<Combo>>,
 }
 
+/// Where a user-assigned key comes from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct UserBinding {
+    /// The shortcut or action, as [`Bindings::shortcut_name`] names it.
+    pub(crate) name: String,
+    /// A built-in action override: Godot keeps no defaults for it, so its
+    /// default keys count as the user's too.
+    pub(crate) all_events: bool,
+}
+
 /// What Godot binds, for the route.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct Bindings {
-    user: HashSet<Combo>,
+    user: HashMap<Combo, UserBinding>,
     bound: HashSet<Combo>,
     line_ops: HashSet<Combo>,
+    /// Keys a reachable editor shortcut binds, with the names of every
+    /// such shortcut.
+    shortcuts: HashMap<Combo, String>,
+}
+
+/// `Label (path)`, or whichever of the two Godot gave.
+fn display_name(path: &str, label: &str) -> String {
+    match (path.is_empty(), label.is_empty()) {
+        (false, false) => format!("\"{label}\" ({path})"),
+        (true, _) => format!("\"{label}\""),
+        (false, true) => path.to_owned(),
+    }
 }
 
 impl Bindings {
     /// From what was read. `shortcuts` are reachable editor shortcuts;
-    /// `kept` are default events a 4.5 menu Shortcut still has (`None` on
-    /// 4.6+, whose shortcuts carry their own defaults); `actions` the
-    /// events of every `ui_*` action; `overrides` the events of built-in
-    /// actions the user changed.
+    /// `kept` are default events a 4.5 menu Shortcut still has, with the
+    /// item's name (`None` on 4.6+, whose shortcuts carry their own
+    /// defaults); `actions` the events of every `ui_*` action; `overrides`
+    /// the events of built-in actions the user changed, by action.
     pub(crate) fn build(
         shortcuts: &[ShortcutRead],
-        kept: Option<&HashSet<Combo>>,
+        kept: Option<&HashMap<Combo, String>>,
         actions: &[Combo],
-        overrides: &[Combo],
+        overrides: &[(String, Combo)],
         line_ops: &[Combo],
     ) -> Self {
-        let mut user = HashSet::new();
+        let mut user = HashMap::new();
+        let mut names: HashMap<Combo, Vec<String>> = HashMap::new();
         let mut bound: HashSet<Combo> = actions.iter().copied().collect();
+        if let Some(kept) = kept {
+            bound.extend(kept.keys().copied());
+            for (combo, name) in kept {
+                names
+                    .entry(*combo)
+                    .or_default()
+                    .push(display_name("", name));
+            }
+        }
         for shortcut in shortcuts {
+            let name = display_name(&shortcut.name, &shortcut.label);
             bound.extend(shortcut.events.iter().copied());
+            for event in &shortcut.events {
+                names.entry(*event).or_default().push(name.clone());
+            }
             let added = shortcut
                 .events
                 .iter()
                 .filter(|e| match (&shortcut.original, kept) {
                     (Some(original), _) => !original.contains(e),
-                    (None, Some(kept)) => !kept.contains(e),
+                    (None, Some(kept)) => !kept.contains_key(e),
                     (None, None) => true,
                 });
-            user.extend(added.copied());
+            for event in added {
+                user.entry(*event).or_insert_with(|| UserBinding {
+                    name: name.clone(),
+                    all_events: false,
+                });
+            }
         }
-        user.extend(overrides.iter().copied());
-        bound.extend(overrides.iter().copied());
-        if let Some(kept) = kept {
-            bound.extend(kept.iter().copied());
+        for (action, event) in overrides {
+            bound.insert(*event);
+            user.entry(*event).or_insert_with(|| UserBinding {
+                name: action.clone(),
+                all_events: true,
+            });
         }
         Self {
             user,
             bound,
             line_ops: line_ops.iter().copied().collect(),
+            shortcuts: names
+                .into_iter()
+                .map(|(combo, mut list)| {
+                    list.sort();
+                    list.dedup();
+                    (combo, list.join(" and "))
+                })
+                .collect(),
         }
     }
 
     pub(crate) fn user_assigned(&self, typed: &[Combo; 2]) -> bool {
-        typed.iter().any(|c| self.user.contains(c))
+        typed.iter().any(|c| self.user.contains_key(c))
+    }
+
+    /// Whether a reachable editor shortcut binds the key.
+    pub(crate) fn shortcut_binds(&self, typed: &[Combo; 2]) -> bool {
+        typed.iter().any(|c| self.shortcuts.contains_key(c))
+    }
+
+    /// The editor shortcuts that bind the key, as the notices name them.
+    pub(crate) fn shortcut_name(&self, typed: &[Combo; 2]) -> Option<&str> {
+        typed
+            .iter()
+            .find_map(|c| self.shortcuts.get(c))
+            .map(String::as_str)
+    }
+
+    /// Every user-assigned key, in a stable order.
+    pub(crate) fn user_bindings(&self) -> Vec<(Combo, &UserBinding)> {
+        let mut list: Vec<(Combo, &UserBinding)> = self.user.iter().map(|(c, u)| (*c, u)).collect();
+        list.sort_by(|a, b| (&a.1.name, a.0.code, a.0.mods).cmp(&(&b.1.name, b.0.code, b.0.mods)));
+        list
     }
 
     pub(crate) fn godot_binds(&self, typed: &[Combo; 2]) -> bool {
@@ -283,13 +371,14 @@ fn shortcut_read(name: String, shortcut: &Gd<Shortcut>) -> ShortcutRead {
         .then(|| variant_combos(&shortcut.get_meta("original")));
     ShortcutRead {
         name,
+        label: shortcut.get_name().to_string(),
         events: array_combos(&shortcut.get_events()),
         original,
     }
 }
 
-/// Default events the menus' Shortcuts still have (4.5).
-fn kept_menu_defaults() -> HashSet<Combo> {
+/// Default events the menus' Shortcuts still have (4.5), with their names.
+fn kept_menu_defaults() -> HashMap<Combo, String> {
     let mut roots: Vec<Gd<Node>> = Vec::new();
     if let Some(editor) = EditorInterface::singleton().get_script_editor() {
         roots.push(editor.upcast());
@@ -304,7 +393,7 @@ fn kept_menu_defaults() -> HashSet<Combo> {
                 .filter(|n| n.clone().try_cast::<MenuBar>().is_ok()),
         );
     }
-    let mut kept = HashSet::new();
+    let mut kept = HashMap::new();
     for root in roots {
         for node in root
             .find_children_ex("*")
@@ -325,7 +414,9 @@ fn kept_menu_defaults() -> HashSet<Combo> {
                 }
                 let read = shortcut_read(String::new(), &shortcut);
                 let original = read.original.unwrap_or_default();
-                kept.extend(read.events.into_iter().filter(|e| original.contains(e)));
+                for event in read.events.into_iter().filter(|e| original.contains(e)) {
+                    kept.entry(event).or_insert_with(|| read.label.clone());
+                }
             }
         }
     }
@@ -373,6 +464,7 @@ pub(crate) fn read() -> Bindings {
         shortcuts.extend(changed.into_iter().filter(|(name, _)| reachable(name)).map(
             |(name, events)| ShortcutRead {
                 name,
+                label: String::new(),
                 events,
                 original: None,
             },
@@ -386,9 +478,9 @@ pub(crate) fn read() -> Bindings {
         .filter(|a| a.to_string().starts_with("ui_"))
         .flat_map(|a| combos(&map.action_get_events(&a)))
         .collect();
-    let overrides: Vec<Combo> = entries(&settings, "builtin_action_overrides", "events")
+    let overrides: Vec<(String, Combo)> = entries(&settings, "builtin_action_overrides", "events")
         .into_iter()
-        .flat_map(|(_, events)| events)
+        .flat_map(|(name, events)| events.into_iter().map(move |e| (name.clone(), e)))
         .collect();
     let bindings = Bindings::build(&shortcuts, kept.as_ref(), &actions, &overrides, &line_ops);
     log::debug!(
@@ -424,6 +516,7 @@ mod tests {
     fn an_added_event_is_user_assigned_and_a_kept_default_is_not() {
         let shortcuts = [ShortcutRead {
             name: "script_text_editor/delete_line".into(),
+            label: String::new(),
             events: vec![c(K, true, false, true), c(68, true, true, false)],
             original: Some(vec![c(K, true, false, true)]),
         }];
@@ -439,10 +532,11 @@ mod tests {
     fn on_4_5_the_menu_defaults_take_out_the_kept_events() {
         let shortcuts = [ShortcutRead {
             name: "script_text_editor/delete_line".into(),
+            label: String::new(),
             events: vec![c(K, true, false, true), c(68, true, true, false)],
             original: None,
         }];
-        let kept: HashSet<Combo> = [c(K, true, false, true)].into();
+        let kept: HashMap<Combo, String> = [(c(K, true, false, true), "Delete Line".into())].into();
         let b = Bindings::build(&shortcuts, Some(&kept), &[], &[], &[]);
         assert!(b.user_assigned(&[c(68, true, true, false); 2]));
         assert!(!b.user_assigned(&[c(K, true, false, true); 2]));
@@ -452,6 +546,7 @@ mod tests {
     fn a_shortcut_without_defaults_counts_every_event() {
         let shortcuts = [ShortcutRead {
             name: "editor/x".into(),
+            label: String::new(),
             events: vec![c(J, true, false, false)],
             original: None,
         }];
@@ -461,7 +556,10 @@ mod tests {
 
     #[test]
     fn a_builtin_override_counts_its_defaults_too() {
-        let overrides = [c(UP, true, false, false), c(UP, true, true, false)];
+        let overrides = [
+            ("ui_x".to_owned(), c(UP, true, false, false)),
+            ("ui_x".to_owned(), c(UP, true, true, false)),
+        ];
         let b = Bindings::build(&[], None, &[c(UP, true, false, false)], &overrides, &[]);
         assert!(b.user_assigned(&[c(UP, true, false, false); 2]));
         assert!(b.user_assigned(&[c(UP, true, true, false); 2]));
@@ -513,6 +611,77 @@ mod tests {
         for name in LINE_OPS.iter().filter(|n| !n.ends_with("join_lines")) {
             assert_eq!(default_line_ops(name, false).len(), 1, "{name}");
         }
+    }
+
+    #[test]
+    fn user_keys_keep_their_shortcut_and_whether_defaults_count() {
+        let shortcuts = [ShortcutRead {
+            name: "script_text_editor/toggle_comment".into(),
+            label: "Toggle Comment".into(),
+            events: vec![c(K, true, false, false), c(J, true, true, false)],
+            original: Some(vec![c(K, true, false, false)]),
+        }];
+        let overrides = [
+            ("ui_text_select_all".to_owned(), c(65, true, false, false)),
+            ("ui_text_select_all".to_owned(), c(88, true, false, false)),
+        ];
+        let b = Bindings::build(&shortcuts, None, &[], &overrides, &[]);
+        let users: Vec<(String, bool)> = b
+            .user_bindings()
+            .into_iter()
+            .map(|(_, u)| (u.name.clone(), u.all_events))
+            .collect();
+        assert_eq!(
+            users,
+            [
+                (
+                    "\"Toggle Comment\" (script_text_editor/toggle_comment)".to_owned(),
+                    false
+                ),
+                ("ui_text_select_all".to_owned(), true),
+                ("ui_text_select_all".to_owned(), true),
+            ]
+        );
+        let kept_default = [c(K, true, false, false); 2];
+        assert!(b.shortcut_binds(&kept_default));
+        assert_eq!(
+            b.shortcut_name(&kept_default),
+            Some("\"Toggle Comment\" (script_text_editor/toggle_comment)")
+        );
+        assert!(
+            !b.shortcut_binds(&[c(65, true, false, false); 2]),
+            "an action is not an editor shortcut"
+        );
+    }
+
+    #[test]
+    fn a_4_5_menu_default_is_a_named_shortcut() {
+        let kept: HashMap<Combo, String> =
+            [(c(79, true, false, false), "Open Scene...".into())].into();
+        let b = Bindings::build(&[], Some(&kept), &[], &[], &[]);
+        let typed = [c(79, true, false, false); 2];
+        assert!(b.godot_binds(&typed));
+        assert!(!b.user_assigned(&typed));
+        assert_eq!(b.shortcut_name(&typed), Some("\"Open Scene...\""));
+    }
+
+    #[test]
+    fn a_combo_names_its_key_as_the_engine_does() {
+        use vim_core::keymap::KeyEvent;
+        assert_eq!(
+            c(Key::A.ord().into(), true, false, false).key_event(),
+            Some(KeyEvent::ctrl('a'))
+        );
+        assert_eq!(
+            c(Key::K.ord().into(), true, false, true)
+                .key_event()
+                .map(|k| k.to_vim_notation().to_string()),
+            Some("<C-S-k>".to_owned())
+        );
+        assert_eq!(
+            Combo::new(-5, false, false, false, false, false).key_event(),
+            None
+        );
     }
 
     #[test]

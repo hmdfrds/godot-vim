@@ -143,6 +143,14 @@ pub struct GodotVimCore {
     /// The script editor notice was shown in this session, or this project
     /// owes none: checked before the ledger is read again.
     editor_nav_notice_done: bool,
+    /// Key notices shown in this session, ahead of their ledger write.
+    key_notices: crate::settings::notices::KeyNotices,
+    /// A `flush_key_notices` call is queued.
+    key_notice_flush_queued: bool,
+    /// The upgrade list was shown in this session, or is not owed.
+    upgrade_list_done: bool,
+    /// The ledger key of an upgrade list shown, until the deferred write.
+    upgrade_list_unsaved: Option<String>,
     /// Which key, on which surface, means which verb.
     ///
     /// Rebuilt from the provider defaults (and, from the config phase, the
@@ -182,6 +190,10 @@ impl INode for GodotVimCore {
             binding_diagnostics: Vec::new(),
             panel_preset: crate::actions::introspect::PresetStatus::default(),
             editor_nav_notice_done: false,
+            key_notices: crate::settings::notices::KeyNotices::default(),
+            key_notice_flush_queued: false,
+            upgrade_list_done: false,
+            upgrade_list_unsaved: None,
             controller: None,
             attached_editor: None,
             last_editor_id: None,
@@ -340,6 +352,12 @@ impl GodotVimCore {
             },
             (),
         );
+    }
+
+    /// The ledger write of the key notices, deferred out of the key handler.
+    #[func]
+    fn flush_key_notices(&mut self) {
+        panic_guard("flush_key_notices", || self.write_key_notices(), ());
     }
 
     /// Called via `call_deferred` on the disabled→enabled edge to reattach to

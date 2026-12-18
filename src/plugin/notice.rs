@@ -1,16 +1,189 @@
 //! Once-per-project notices to users who had GodotVim before: panel keys
 //! are opt-in, and panel keys in the script editor are now Vim mappings.
+//! The key notices a routed key earns, once per project, and the list of
+//! keys an upgrade gave to Godot, once per Godot minor.
 
 use godot::classes::editor_toaster::Severity;
 use godot::classes::{EditorInterface, ProjectSettings};
 use godot::prelude::*;
+use vim_core::keymap::KeyEvent;
+use vim_core::primitives::Mode;
 
 use super::GodotVimCore;
 use crate::actions::bind::EditorKey;
+use crate::config::path::{Origin, ResolvedConfig};
+use crate::config::policy::Tier;
+use crate::controller::bindings::{Bindings, Combo};
+use crate::controller::route::{GodotFacts, KeyNotice};
 use crate::settings::notices;
 use crate::settings::registration::{
-    EDITOR_NAV_NOTICE, NOTICE_PENDING, NOTICE_STATE, PANEL_PRESET_NOTICE,
+    insert_routing_keys, EDITOR_NAV_NOTICE, INSERT_ROUTING_NOTICE, NOTICE_PENDING, NOTICE_STATE,
+    PANEL_PRESET_NOTICE,
 };
+use crate::settings::ProjectVimrc;
+
+/// Ledger section of the contested-key notice: per project, the keys and
+/// the side each went to (`<C-o>:vim`).
+pub(crate) const CONTESTED_NOTICE: &str = "contested_key";
+/// Ledger section of the redundant Passthrough Keys notice: per project,
+/// the entries and modes (`<C-s>:Normal`).
+pub(crate) const PASSTHROUGH_NOTICE: &str = "passthrough_redundant";
+
+const PASSTHROUGH_PLACE: &str = "Passthrough Keys (Editor Settings > Plugins > Godot Vim > Input)";
+
+const SANDBOX_NOTE: &str = "A sethandler line cannot help here: this project reads \
+                            res://.godot-vimrc, and Project Vimrc (Editor Settings > Plugins > \
+                            Godot Vim > Security) is Sandbox, which drops sethandler lines. Set \
+                            it to Trusted to allow them, or to Disabled to read \
+                            user://.godot-vimrc instead.";
+
+/// Where a `sethandler` line the notices advise would be read: only one
+/// vimrc is read (`config::path::resolve`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum SethandlerFile {
+    /// The vimrc read, as the user knows it.
+    Read(String),
+    /// The project vimrc is read, and its Sandbox drops `sethandler`.
+    Sandboxed,
+}
+
+impl SethandlerFile {
+    fn of(config: &ResolvedConfig, project_vimrc: ProjectVimrc) -> Self {
+        if Tier::of_file(config.is_project_level(), project_vimrc) == Some(Tier::Sandbox) {
+            return Self::Sandboxed;
+        }
+        Self::Read(match config.origin {
+            Origin::Setting => format!("{} (Config File Path)", config.path),
+            Origin::Project | Origin::User | Origin::UserOverDisabledProject => config.path.clone(),
+        })
+    }
+
+    /// `put "<line>" in <file>, or `, or nothing when the line is dropped.
+    fn put(&self, line: &str) -> String {
+        match self {
+            Self::Read(file) => format!("put \"{line}\" in {file}, or "),
+            Self::Sandboxed => String::new(),
+        }
+    }
+
+    fn note(&self) -> String {
+        match self {
+            Self::Read(_) => String::new(),
+            Self::Sandboxed => format!(" {SANDBOX_NOTE}"),
+        }
+    }
+}
+
+fn mode_name(mode: Mode) -> &'static str {
+    match mode {
+        Mode::Normal => "Normal",
+        Mode::Insert => "Insert",
+        Mode::Replace | Mode::VirtualReplace => "Replace",
+        Mode::Visual(_) => "Visual",
+        Mode::Select(_) => "Select",
+        Mode::OperatorPending(_) => "Operator-pending",
+        Mode::CommandLine => "Command-line",
+        _ => "the current",
+    }
+}
+
+/// The contested-key notice. It leads with Passthrough Keys, the hand-over
+/// a project vimrc's Sandbox cannot strip.
+fn contested_text(
+    key: &str,
+    mode: Mode,
+    shortcut: &str,
+    to_vim: bool,
+    file: &SethandlerFile,
+) -> String {
+    let mode = mode_name(mode);
+    let note = file.note();
+    if to_vim {
+        let put = file.put(&format!("sethandler {key} a:host"));
+        format!(
+            "GodotVim: {key} is a Vim key and a Godot shortcut: {shortcut}. In {mode} mode it \
+             went to Vim, because Vim Keys Priority is on. To give it to Godot, add {key} to \
+             {PASSTHROUGH_PLACE}, or {put}turn Vim Keys Priority off for every such key.{note}"
+        )
+    } else {
+        let put = file.put(&format!("sethandler {key} a:vim"));
+        format!(
+            "GodotVim: {key} is a Vim key and a Godot shortcut: {shortcut}. In {mode} mode it \
+             went to Godot, because Vim Keys Priority is off. To keep it for Vim, {put}turn \
+             Vim Keys Priority on.{note}"
+        )
+    }
+}
+
+fn redundant_text(key: &str, mode: Mode) -> String {
+    let mode = mode_name(mode);
+    format!(
+        "GodotVim: {key} is in Passthrough Keys, but in {mode} mode Godot gets it without \
+         the entry. The entry still applies in the other modes; remove it if you added it \
+         only for {mode} mode."
+    )
+}
+
+/// One line of the upgrade list.
+fn upgrade_line(key: &str, name: &str, all_events: bool) -> String {
+    if all_events {
+        format!(
+            "  {key}: {name}, a built-in action you changed: Godot keeps no defaults for it, \
+             so its default keys count as yours too"
+        )
+    } else {
+        format!("  {key}: {name}")
+    }
+}
+
+fn upgrade_text(lines: &[String], file: &SethandlerFile) -> String {
+    format!(
+        "GodotVim 2.0: these Vim keys now go to Godot in the script editor, because a \
+         shortcut you set in Editor Settings > Shortcuts binds them:\n{}\nTo keep one for \
+         Vim, {}take it out of the shortcut.{} This list is shown once per Godot version.",
+        lines.join("\n"),
+        file.put("sethandler <key> a:vim"),
+        file.note()
+    )
+}
+
+const UPGRADE_TOAST: &str = "GodotVim 2.0: some Vim keys now go to Godot. See Output.";
+
+/// Whether this minor owes the list: registration marked it pending and it
+/// was not shown on this minor yet.
+const fn upgrade_list_due(pending: bool, shown: bool) -> bool {
+    pending && !shown
+}
+
+/// The upgrade list's lines: each user-assigned key `moved` says the
+/// shortcut alone takes from the engine.
+fn upgrade_lines(
+    bindings: &Bindings,
+    mut moved: impl FnMut(KeyEvent, GodotFacts) -> bool,
+) -> Vec<String> {
+    bindings
+        .user_bindings()
+        .into_iter()
+        .filter_map(|(combo, user)| {
+            let key = combo.key_event()?;
+            let typed = [combo; 2];
+            let godot = GodotFacts {
+                user_assigned: true,
+                godot_binds: true,
+                text_action: false,
+                shortcut: bindings.shortcut_binds(&typed),
+            };
+            moved(key, godot)
+                .then(|| upgrade_line(key.to_vim_notation().as_ref(), &user.name, user.all_events))
+        })
+        .collect()
+}
+
+fn project_path() -> String {
+    ProjectSettings::singleton()
+        .globalize_path("res://")
+        .to_string()
+}
 
 const TOAST: &str = "GodotVim: panel keys are now off by default. See Output for how to keep them.";
 
@@ -50,7 +223,7 @@ fn panel_preset_text(config_path: &str) -> String {
          add the line \"panelmap preset\" to {config_path}, or tick \"Panel keys\" \
          in the Mapping Dialog. The opt-in is per project: a vimrc in res:// or \
          user:// applies to one project only. To opt in for every project, set \
-         Config File Path (Editor Settings > Plugins > GodotVim > Mapping), which \
+         Config File Path (Editor Settings > Plugins > Godot Vim > Mapping), which \
          replaces a project's res://.godot-vimrc."
     )
 }
@@ -122,6 +295,124 @@ impl GodotVimCore {
         }
         notices::set(EDITOR_NAV_NOTICE, &project, &true.to_variant());
     }
+
+    /// The notice the key just routed earned, printed the first time this
+    /// project sees it. The ledger write is deferred: a key handler never
+    /// saves the file.
+    pub(super) fn note_key_notice(
+        &mut self,
+        (key, mode, notice): (KeyEvent, Mode, KeyNotice),
+        typed: &[Combo; 2],
+    ) {
+        if notices::started_to_export() {
+            return;
+        }
+        let key = key.to_vim_notation().to_string();
+        let (section, id, text) = match notice {
+            KeyNotice::Contested { to_vim } => {
+                let shortcut = self
+                    .godot_keys
+                    .as_ref()
+                    .and_then(|keys| keys.shortcut_name(typed))
+                    .unwrap_or("unnamed")
+                    .to_owned();
+                let side = if to_vim { "vim" } else { "godot" };
+                (
+                    CONTESTED_NOTICE,
+                    format!("{key}:{side}"),
+                    contested_text(&key, mode, &shortcut, to_vim, &self.sethandler_file()),
+                )
+            }
+            KeyNotice::RedundantPassthrough => (
+                PASSTHROUGH_NOTICE,
+                format!("{key}:{}", mode_name(mode)),
+                redundant_text(&key, mode),
+            ),
+        };
+        if !self
+            .key_notices
+            .first(section, &id, || notices::get_list(section, &project_path()))
+        {
+            return;
+        }
+        godot_print!("{text}");
+        self.queue_notice_flush();
+    }
+
+    fn sethandler_file(&self) -> SethandlerFile {
+        SethandlerFile::of(&self.resolve_config_path(), self.project_vimrc())
+    }
+
+    fn queue_notice_flush(&mut self) {
+        if !self.key_notice_flush_queued {
+            self.key_notice_flush_queued = true;
+            self.base_mut().call_deferred("flush_key_notices", &[]);
+        }
+    }
+
+    pub(super) fn write_key_notices(&mut self) {
+        self.key_notice_flush_queued = false;
+        if let Some(shown_key) = self.upgrade_list_unsaved.take() {
+            notices::set(INSERT_ROUTING_NOTICE, &shown_key, &true.to_variant());
+        }
+        let unsaved = self.key_notices.take_unsaved();
+        if unsaved.is_empty() {
+            return;
+        }
+        let project = project_path();
+        for (section, ids) in unsaved {
+            notices::add_to_list(section, &project, &ids);
+        }
+    }
+
+    /// At a key typed in the attached editor: the keys the user's
+    /// shortcuts now give to Godot, once per Godot minor after an upgrade
+    /// from 1.x. Waits for a key with the engine at rest in Normal mode. Not
+    /// at attach: an `--import` run attaches to the reopened script, types
+    /// no key, and Godot keeps `--import` out of the arguments it reports.
+    /// The ledger write is deferred, as the key notices' is.
+    pub(super) fn show_upgrade_list(&mut self) {
+        if self.upgrade_list_done || notices::started_to_export() {
+            return;
+        }
+        let (pending_key, shown_key) = insert_routing_keys();
+        let flag = |key: &str| {
+            notices::get(INSERT_ROUTING_NOTICE, key)
+                .is_some_and(|v| v.try_to::<bool>().unwrap_or(false))
+        };
+        if !upgrade_list_due(flag(&pending_key), flag(&shown_key)) {
+            self.upgrade_list_done = true;
+            return;
+        }
+        let Some(controller) = &self.controller else {
+            return;
+        };
+        let bindings = self
+            .godot_keys
+            .get_or_insert_with(crate::controller::bindings::read);
+        let mut at_rest = true;
+        let lines = upgrade_lines(bindings, |key, godot| {
+            controller.moved_by_shortcut(key, godot).unwrap_or_else(|| {
+                at_rest = false;
+                false
+            })
+        });
+        if !at_rest {
+            return;
+        }
+        self.upgrade_list_done = true;
+        if !lines.is_empty() {
+            godot_warn!("{}", upgrade_text(&lines, &self.sethandler_file()));
+            if let Some(mut toaster) = EditorInterface::singleton().get_editor_toaster() {
+                toaster
+                    .push_toast_ex(UPGRADE_TOAST)
+                    .severity(Severity::WARNING)
+                    .done();
+            }
+        }
+        self.upgrade_list_unsaved = Some(shown_key);
+        self.queue_notice_flush();
+    }
 }
 
 #[cfg(test)]
@@ -142,6 +433,198 @@ mod tests {
             action,
         })
         .collect()
+    }
+
+    fn config(path: &str, origin: Origin) -> ResolvedConfig {
+        ResolvedConfig {
+            path: path.to_owned(),
+            origin,
+        }
+    }
+
+    fn user_file() -> SethandlerFile {
+        SethandlerFile::of(
+            &config("user://.godot-vimrc", Origin::User),
+            ProjectVimrc::Sandbox,
+        )
+    }
+
+    #[test]
+    fn the_contested_notice_leads_with_passthrough_keys_and_points_to_user_vimrc() {
+        let text = contested_text(
+            "<C-o>",
+            Mode::Normal,
+            "\"Open Scene...\" (editor/open_scene)",
+            true,
+            &user_file(),
+        );
+        let passthrough = text.find("Passthrough Keys").expect(&text);
+        let sethandler = text.find("\"sethandler <C-o> a:host\"").expect(&text);
+        assert!(passthrough < sethandler, "{text}");
+        for needle in [
+            "<C-o> is a Vim key and a Godot shortcut: \"Open Scene...\" (editor/open_scene). In",
+            "In Normal mode it went to Vim",
+            "in user://.godot-vimrc, or turn Vim Keys Priority off",
+            "(Editor Settings > Plugins > Godot Vim > Input)",
+        ] {
+            assert!(text.contains(needle), "{needle}: {text}");
+        }
+        let back = contested_text("<C-o>", Mode::Insert, "Open Scene...", false, &user_file());
+        for needle in [
+            "In Insert mode it went to Godot",
+            "\"sethandler <C-o> a:vim\"",
+        ] {
+            assert!(back.contains(needle), "{needle}: {back}");
+        }
+        for t in [&text, &back, &redundant_text("<C-s>", Mode::Normal)] {
+            assert!(!t.contains('\u{2014}'), "{t}");
+        }
+    }
+
+    #[test]
+    fn the_upgrade_list_names_moved_keys_and_the_over_approximated_ones() {
+        use crate::controller::bindings::ShortcutRead;
+        let combo = |code: godot::global::Key| {
+            Combo::new(code.ord().into(), false, true, false, false, false)
+        };
+        let shortcuts = [ShortcutRead {
+            name: "script_text_editor/toggle_comment".into(),
+            label: "Toggle Comment".into(),
+            events: vec![combo(godot::global::Key::K), combo(godot::global::Key::J)],
+            original: Some(vec![combo(godot::global::Key::K)]),
+        }];
+        let overrides = [
+            (
+                "ui_text_select_all".to_owned(),
+                combo(godot::global::Key::A),
+            ),
+            (
+                "ui_text_select_all".to_owned(),
+                combo(godot::global::Key::X),
+            ),
+        ];
+        let bindings = Bindings::build(&shortcuts, None, &[], &overrides, &[]);
+        let mut asked = Vec::new();
+        let lines = upgrade_lines(&bindings, |key, godot| {
+            assert!(godot.user_assigned);
+            asked.push(key);
+            key != KeyEvent::ctrl('x')
+        });
+        assert_eq!(
+            lines,
+            [
+                "  <C-j>: \"Toggle Comment\" (script_text_editor/toggle_comment)",
+                "  <C-a>: ui_text_select_all, a built-in action you changed: Godot keeps no \
+                 defaults for it, so its default keys count as yours too",
+            ]
+        );
+        assert_eq!(asked.len(), 3);
+        let text = upgrade_text(&lines, &user_file());
+        assert!(text.contains("once per Godot version"), "{text}");
+        assert!(
+            text.contains("\"sethandler <key> a:vim\" in user://.godot-vimrc"),
+            "{text}"
+        );
+    }
+
+    /// Only one vimrc is read: the notices name it, and say when its
+    /// Sandbox would drop the line they advise.
+    #[test]
+    fn the_notices_name_the_vimrc_that_is_read() {
+        let read = |path: &str, origin, project_vimrc| {
+            SethandlerFile::of(&config(path, origin), project_vimrc)
+        };
+        let user = "user://.godot-vimrc";
+        let project = "res://.godot-vimrc";
+        for (file, named) in [
+            (read(user, Origin::User, ProjectVimrc::Sandbox), user),
+            (
+                read(
+                    user,
+                    Origin::UserOverDisabledProject,
+                    ProjectVimrc::Disabled,
+                ),
+                user,
+            ),
+            (
+                read("/home/me/godot.vim", Origin::Setting, ProjectVimrc::Sandbox),
+                "/home/me/godot.vim (Config File Path)",
+            ),
+            (
+                read(project, Origin::Project, ProjectVimrc::Trusted),
+                project,
+            ),
+        ] {
+            assert_eq!(file, SethandlerFile::Read(named.to_owned()));
+            let texts = [
+                contested_text("<C-o>", Mode::Normal, "Open Scene...", true, &file),
+                contested_text("<C-o>", Mode::Normal, "Open Scene...", false, &file),
+                upgrade_text(&["  <C-a>: x".to_owned()], &file),
+            ];
+            for (text, line) in texts.iter().zip(["a:host", "a:vim", "a:vim"]) {
+                assert!(
+                    text.contains(&format!("{line}\" in {named}, or ")),
+                    "{text}"
+                );
+                assert!(!text.contains("Sandbox"), "{text}");
+            }
+        }
+
+        let sandboxed = read(project, Origin::Project, ProjectVimrc::Sandbox);
+        assert_eq!(sandboxed, SethandlerFile::Sandboxed);
+        let give = contested_text("<C-o>", Mode::Normal, "Open Scene...", true, &sandboxed);
+        let keep = contested_text("<C-o>", Mode::Normal, "Open Scene...", false, &sandboxed);
+        let list = upgrade_text(&["  <C-a>: x".to_owned()], &sandboxed);
+        assert!(give.contains("add <C-o> to Passthrough Keys (Editor Settings > Plugins > Godot Vim > Input), or turn Vim Keys Priority off"), "{give}");
+        assert!(
+            keep.contains("To keep it for Vim, turn Vim Keys Priority on."),
+            "{keep}"
+        );
+        assert!(
+            list.contains("To keep one for Vim, take it out of the shortcut."),
+            "{list}"
+        );
+        for text in [&give, &keep, &list] {
+            assert!(!text.contains("put \"sethandler"), "{text}");
+            for needle in [
+                "this project reads res://.godot-vimrc",
+                "Project Vimrc (Editor Settings > Plugins > Godot Vim > Security) is Sandbox",
+                "Set it to Trusted",
+            ] {
+                assert!(text.contains(needle), "{needle}: {text}");
+            }
+        }
+    }
+
+    /// An `--import` run attaches but types no key: the list waits for a
+    /// key, and its ledger write for the deferred flush.
+    #[test]
+    fn the_upgrade_list_is_shown_at_a_key_not_at_attach() {
+        let production = |src: &'static str| {
+            src.split_once("\n#[cfg(test)]\nmod ")
+                .map_or(src, |(head, _)| head)
+        };
+        let input = production(include_str!("input.rs"));
+        let route = &input[input
+            .find("fn route_editor_key(")
+            .expect("route_editor_key")..];
+        let route = &route[..route.find("\n    }\n").expect("end")];
+        let shown = route
+            .find("self.show_upgrade_list();")
+            .expect("called per key");
+        assert!(shown < route.find("controller.process_cycle(").expect("the pass"));
+        assert!(!production(include_str!("attach.rs")).contains("show_upgrade_list"));
+        let own = production(include_str!("notice.rs"));
+        let show = &own[own.find("fn show_upgrade_list(").expect("show")..];
+        let show = &show[..show.find("\n    }\n").expect("end")];
+        assert!(!show.contains("notices::set("), "{show}");
+    }
+
+    #[test]
+    fn the_upgrade_list_is_owed_once_per_minor() {
+        assert!(upgrade_list_due(true, false));
+        assert!(!upgrade_list_due(true, true));
+        assert!(!upgrade_list_due(false, false), "a fresh install");
     }
 
     #[test]

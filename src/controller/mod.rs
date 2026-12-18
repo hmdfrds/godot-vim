@@ -382,6 +382,8 @@ pub(crate) struct ControllerContext {
     pub(crate) editor_keys: EditorKeyMappings,
     /// `plugins/GodotVim/input/vim_keys_priority`.
     pub(crate) vim_keys_priority: bool,
+    /// The notice the last routed key earned, for the plugin to take.
+    pub(crate) key_notice: Option<(KeyEvent, vim_core::primitives::Mode, route::KeyNotice)>,
 }
 
 /// Per-editor orchestrator that bridges Godot's event-driven input to
@@ -436,6 +438,7 @@ impl VimController {
                 file_requests: Vec::new(),
                 editor_keys: EditorKeyMappings::default(),
                 vim_keys_priority: crate::settings::defaults::VIM_KEYS_PRIORITY,
+                key_notice: None,
             },
         }
     }
@@ -576,6 +579,34 @@ impl VimController {
     #[must_use]
     pub(crate) fn is_attached(&self) -> bool {
         matches!(self.phase, ControllerPhase::Attached { .. })
+    }
+
+    /// The notice the last key earned (see [`route::key_notice`]).
+    pub(crate) fn take_key_notice(
+        &mut self,
+    ) -> Option<(KeyEvent, vim_core::primitives::Mode, route::KeyNotice)> {
+        self.ctx.key_notice.take()
+    }
+
+    /// Whether the user's Godot shortcuts alone take `key` from the engine
+    /// in Normal mode at rest; `None` while the engine is elsewhere.
+    pub(crate) fn moved_by_shortcut(
+        &self,
+        key: KeyEvent,
+        godot: route::GodotFacts,
+    ) -> Option<bool> {
+        let engine = self.engine();
+        if engine.mode() != vim_core::primitives::Mode::Normal || engine.key_hold().is_some() {
+            return None;
+        }
+        let facts = route::RouteFacts::read(
+            engine,
+            key,
+            &self.ctx.passthrough_keys,
+            godot,
+            self.ctx.vim_keys_priority,
+        );
+        Some(route::moved_by_shortcut(&facts))
     }
 
     // ── Configuration setters ─────────────────────────────────────────
@@ -1914,6 +1945,7 @@ mod tests {
                 file_requests: _,              // handed on by take_file_requests()
                 editor_keys: _,                // config
                 vim_keys_priority: _,          // config
+                key_notice: _,                 // taken after each key
             } = ctx;
         }
     }
