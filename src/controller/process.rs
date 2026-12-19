@@ -210,7 +210,7 @@ pub(super) fn process_cycle_impl(
 
     ctx.transient.operations_this_cycle = ctx.transient.operations_this_cycle.saturating_add(1);
 
-    finish_engine_pass(session, key.as_char());
+    finish_engine_pass(session, key.as_char(), result.replayed);
 
     run_deferred_actions(session, &result.deferred_actions, editor);
 
@@ -423,7 +423,8 @@ pub(super) fn resolve_mapping_timeout_impl(
     ctx.transient.operations_this_cycle =
         ctx.transient.operations_this_cycle.saturating_add(drained);
 
-    finish_engine_pass(session, None);
+    // vim-core reports no `replayed` for a drain: a flushed prefix is typing.
+    finish_engine_pass(session, None, false);
 
     // Handle any deferred actions produced during drain.
     let pending_actions = session.host_mut().take_pending_ui_actions();
@@ -470,7 +471,7 @@ pub(super) fn finish_request_pass(
     editor: &mut Gd<CodeEdit>,
     ran: Option<vim_core::execution::host_api::ProcessResult>,
 ) {
-    finish_engine_pass(session, None);
+    finish_engine_pass(session, None, ran.as_ref().is_some_and(|ran| ran.replayed));
     if let Some(ran) = ran {
         run_deferred_actions(session, &ran.deferred_actions, editor);
     }
@@ -978,16 +979,18 @@ fn import_godot_carets_into_engine(session: &mut vim_core::execution::VimSession
 
 /// The last write of an engine pass into the CodeEdit: the engine's carets,
 /// then the completion popup derived from them. `typed` is the character key
-/// that started the pass, if it was one.
+/// that started the pass, if it was one; `replayed` is vim-core's
+/// `ProcessResult::replayed` for it.
 pub(crate) fn finish_engine_pass(
     session: &mut vim_core::execution::VimSession<GodotHost>,
     typed: Option<char>,
+    replayed: bool,
 ) {
     sync_multi_cursors_to_godot(session);
     let mode = session.engine().mode();
     session
         .host_mut()
-        .follow_completion(mode.is_insert() || mode.is_replace(), typed);
+        .follow_completion(mode.is_insert() || mode.is_replace(), typed, replayed);
 }
 
 /// Normal mode with nothing left to leave: the Insert an Insert `<C-o>`

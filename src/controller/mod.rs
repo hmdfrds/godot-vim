@@ -1279,7 +1279,7 @@ impl VimController {
         // Sync multi-cursor positions and ensure undo balance after
         // pipeline-driven mode exit. Without this, multi-cursor Godot
         // carets can be stale and orphaned undo groups can leak.
-        process::finish_engine_pass(&mut entry, None);
+        process::finish_engine_pass(&mut entry, None, false);
         process::finish_undo_entry(&mut entry);
 
         true
@@ -1940,7 +1940,7 @@ impl VimController {
         }
         let mut entry = sync::begin_entry(session, sync::Reason::Caret);
         let changed = view::click_out(&mut entry);
-        process::finish_engine_pass(&mut entry, None);
+        process::finish_engine_pass(&mut entry, None, false);
         process::finish_undo_entry(&mut entry);
         changed
     }
@@ -1954,7 +1954,7 @@ impl VimController {
         let mut entry = sync::begin_entry(session, sync::Reason::Caret);
         let changed = view::caret_step(&mut entry, route);
         if changed {
-            process::finish_engine_pass(&mut entry, None);
+            process::finish_engine_pass(&mut entry, None, false);
         }
         process::finish_undo_entry(&mut entry);
         changed

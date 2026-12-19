@@ -789,8 +789,14 @@ impl GodotHost {
 
     /// Re-derive Godot's completion popup from what this engine pass did.
     /// Runs once the engine's carets are in the editor, so caret 0 is final.
-    /// `typed` is the character key of the pass, if it was one.
-    pub(crate) fn follow_completion(&mut self, insert_like: bool, typed: Option<char>) {
+    /// `typed` is the character key of the pass, if it was one; `replayed`
+    /// says the pass ran keys the user did not type.
+    pub(crate) fn follow_completion(
+        &mut self,
+        insert_like: bool,
+        typed: Option<char>,
+        replayed: bool,
+    ) {
         let after_offset = self.line_index.line_col_to_byte(
             &self.text_cache,
             self.editor.get_caret_line(),
@@ -804,6 +810,7 @@ impl GodotHost {
             edit,
             &after,
             insert_like,
+            crate::effects::completion::is_replay(replayed, typed, &after),
             self.code_complete_enabled,
         );
     }
