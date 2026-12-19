@@ -344,3 +344,15 @@ fn a_macro_records_a_broken_prefix_once() {
     h.type_keys("qaAjx<Esc>jq@a");
     assert_eq!(h.text(), "ajx\nbjx");
 }
+
+/// A key typed over Godot's selection: `.` types it over as many
+/// characters from the cursor, the insert restarted as `i` by the arrow
+/// keys (Vim edit.c `stop_arrow()`).
+#[test]
+fn dot_types_over_the_same_extent_a_selection_had() {
+    let mut h = Harness::godot_typing("foo bar");
+    h.type_keys("0ea<S-Left><S-Left><S-Left>X<Esc>");
+    assert_eq!(h.text(), "X bar");
+    h.type_keys("w.");
+    assert_eq!(h.text(), "X X");
+}
