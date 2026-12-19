@@ -356,3 +356,26 @@ fn dot_types_over_the_same_extent_a_selection_had() {
     h.type_keys("w.");
     assert_eq!(h.text(), "X X");
 }
+
+/// Enter Godot typed between a pair is `<CR>` in `.`: on a deeper line the
+/// middle and closer lines take that line's indents.
+#[test]
+fn a_replayed_enter_in_a_pair_takes_the_indent_of_its_line() {
+    let mut h = Harness::godot_typing("      f()\n        g()");
+    h.editor_mut()
+        .set_godot_types(crate::testing::mock_text_edit::GodotTypes::gdscript(
+            true, 4,
+        ));
+    h.set_godot_indent(crate::controller::indent::Indent {
+        expandtab: true,
+        shiftwidth: 4,
+        tabstop: 4,
+    });
+    h.type_keys("0f)i<CR>x<Esc>");
+    assert_eq!(h.text(), "      f(\n        x\n    )\n        g()");
+    h.type_keys("jj0f).");
+    assert_eq!(
+        h.text(),
+        "      f(\n        x\n    )\n        g(\n            x\n        )"
+    );
+}
