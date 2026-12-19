@@ -338,10 +338,7 @@ fn handle_host_pending_ui_action(
             );
         }
         PendingUiAction::PerfGate => {
-            let msg = match perf::counts().gate() {
-                Ok(()) => "perf gate: pass".to_owned(),
-                Err(failed) => format!("perf gate: fail: {failed}"),
-            };
+            let msg = perf::counts().gate();
             crate::effects::messages::handle_show_message(
                 session.host_mut().state_mut().globals_mut(),
                 &msg,

@@ -142,7 +142,9 @@ pub(crate) struct Counts {
     pub(crate) typed_keys: u64,
     /// Reads made by the pulls that took text Godot typed.
     pub(crate) typed_reads: u64,
-    /// Keys the engine ran from its typeahead (mappings, macros, `.`).
+    /// Keys the engine ran from its typeahead (mappings, macros, `.`) in a
+    /// pass of their own: a mapping's first key runs in the pass of the key
+    /// that completed it, so `Q` mapped to 200 keys drains 199.
     pub(crate) drained_keys: u64,
     /// The engine's own whole-text copies over the calls that drained keys.
     pub(crate) drained_copies: u64,
@@ -183,31 +185,29 @@ pub(crate) fn reset_counts() {
 const GET_TEXT_PER_TYPED_KEY: u64 = 1;
 
 impl Counts {
-    /// `:perf gate`: `Ok` when both gates hold over a window that has keys
-    /// of each kind, else what failed.
-    pub(crate) fn gate(&self) -> Result<(), String> {
+    /// `:perf gate`'s line: each gate is checked over the keys of its kind
+    /// since `:perf reset`, and a window with no key of either kind fails.
+    #[must_use]
+    pub(crate) fn gate(&self) -> String {
         let mut failed = Vec::new();
-        if self.typed_keys == 0 {
-            failed.push("no Godot-typed key".to_owned());
-        } else if self.typed_reads > self.typed_keys * GET_TEXT_PER_TYPED_KEY {
-            failed.push(format!(
-                "get_text {} for {} Godot-typed keys",
-                self.typed_reads, self.typed_keys
-            ));
+        if self.typed_keys == 0 && self.drained_keys == 0 {
+            failed.push("no key".to_owned());
         }
-        if self.drained_keys == 0 {
-            failed.push("no drained key".to_owned());
-        } else if self.drained_copies > 0 {
-            failed.push(format!(
-                "{} whole-text copies for {} drained keys",
-                self.drained_copies, self.drained_keys
-            ));
+        if self.typed_reads > self.typed_keys * GET_TEXT_PER_TYPED_KEY {
+            failed.push(format!("{} get_text calls", self.typed_reads));
         }
-        if failed.is_empty() {
-            Ok(())
+        if self.drained_copies > 0 {
+            failed.push(format!("{} whole-text copies", self.drained_copies));
+        }
+        let verdict = if failed.is_empty() {
+            "pass".to_owned()
         } else {
-            Err(failed.join(", "))
-        }
+            format!("fail ({})", failed.join(", "))
+        };
+        format!(
+            "perf gate: {verdict}, {} Godot-typed keys, {} drained keys",
+            self.typed_keys, self.drained_keys
+        )
     }
 
     fn per(n: u64, d: u64) -> String {
@@ -324,24 +324,25 @@ mod tests {
     }
 
     #[test]
-    fn the_gate_needs_keys_of_both_kinds() {
+    fn the_gate_checks_each_kind_it_has_keys_of() {
         let mut c = Counts::default();
         assert_eq!(
             c.gate(),
-            Err("no Godot-typed key, no drained key".to_owned())
+            "perf gate: fail (no key), 0 Godot-typed keys, 0 drained keys"
         );
         c.typed_keys = 200;
         c.typed_reads = 200;
-        c.drained_keys = 200;
-        assert_eq!(c.gate(), Ok(()));
-        c.typed_reads = 201;
-        c.drained_copies = 1;
         assert_eq!(
             c.gate(),
-            Err(
-                "get_text 201 for 200 Godot-typed keys, 1 whole-text copies for 200 drained keys"
-                    .to_owned()
-            )
+            "perf gate: pass, 200 Godot-typed keys, 0 drained keys"
+        );
+        c.typed_reads = 201;
+        c.drained_keys = 200;
+        c.drained_copies = 3;
+        assert_eq!(
+            c.gate(),
+            "perf gate: fail (201 get_text calls, 3 whole-text copies), 200 Godot-typed keys, \
+             200 drained keys"
         );
     }
 

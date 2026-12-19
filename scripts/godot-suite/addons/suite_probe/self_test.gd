@@ -59,6 +59,7 @@ func _tokens() -> void:
 	_check(C.tokens("<C-v>jj<S-Tab>", NAMES) == PackedStringArray(["<C-v>", "j", "j", "<S-Tab>"]), "modifier chords")
 	_check(C.tokens("a<b>c", NAMES) == PackedStringArray(["a", "<", "b", ">", "c"]), "<b> is typed literally")
 	_check(C.tokens("<confirm><now>x<snap:typed><wait:600><set:off><reopen>", NAMES) == PackedStringArray(["<confirm>", "<now>", "x", "<snap:typed>", "<wait:600>", "<set:off>", "<reopen>"]), "harness steps")
+	_check(C.tokens("a<same>b", NAMES) == PackedStringArray(["a", "<same>", "b"]), "the same-frame step")
 	_check(C.tokens("<E-Down>", {"<Down>": 1}) == PackedStringArray(["<E-Down>"]), "key repeat")
 	_check(C.types_plain_key(C.tokens("<Esc>u", NAMES)), "u types a plain key")
 	_check(not C.types_plain_key(C.tokens("<Esc><wait>", NAMES)), "no plain key")

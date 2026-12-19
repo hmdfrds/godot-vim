@@ -675,7 +675,9 @@ Godot-specific ex-commands, in addition to standard Vim commands.
 | `:panelmap` | | List all panel bindings and rejected config lines, and whether the panel preset is on |
 | `:panelmap preset` | | List the bindings `panelmap preset` adds |
 | `:panelmap {keys}` | | Explain how `{keys}` resolves in the script editor |
-| `:perf` | | Show keystroke performance stats |
+| `:perf` | | Show keystroke performance stats, with the whole-text reads per key Godot typed and the engine's whole-text copies per key it ran from a mapping, macro or repeat |
+| `:perf reset` | | Clear the stats and the counters |
+| `:perf gate` | | Check the counters since `:perf reset`: at most one whole-text read per key Godot typed, and no whole-text copy for keys the engine ran from a mapping |
 | `:vimdebug` | | Toggle debug annotations |
 | `:vimdebug trace [clear]` | | Print the last 512 keys to Output: each key's route, the mapping prefix it starts and who holds it, the version Godot was given it at, what the pull after it found, and the caret before and after; `clear` empties the list |
 | `:vimdebug engineinsert [on\|off]` | | `on` lets the engine type Insert mode, as 1.x did, and `off` gives it back to Godot, from the next Insert entry, for this editor run; with no argument, show the choice and its sources. The hidden Editor Setting `plugins/GodotVim/debug/engine_insert` (stored per Godot minor) sets it for later runs |

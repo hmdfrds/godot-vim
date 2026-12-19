@@ -422,7 +422,8 @@ func _run_keys() -> String:
 	while i < _toks.size():
 		var t := _toks[i]
 		var now_next := i + 1 < _toks.size() and _toks[i + 1] == "<now>"
-		if t == "<now>":
+		var same_next := i + 1 < _toks.size() and _toks[i + 1] == "<same>"
+		if t == "<now>" or t == "<same>":
 			pass
 		elif t.begins_with("<snap:"):
 			_snaps[t.substr(6, t.length() - 7)] = _snap()
@@ -459,7 +460,7 @@ func _run_keys() -> String:
 				await _frames(1 if r["frames"].size() > 1 else 2)
 				await _wait_frames(gap)
 		else:
-			await _press(t, not now_next)
+			await _press(t, not now_next and not same_next, same_next)
 		i += 1
 	return ""
 
@@ -734,7 +735,9 @@ func _send(ev: InputEvent) -> void:
 
 # Press, one frame, release, one frame and the gap, as from a keyboard.
 # Without the trailing wait the next step happens in the release's frame.
-func _press(tok: String, trailing: bool) -> void:
+# `at_once`: the release follows the press with no frame between, so the
+# next key goes out in the same frame (`<same>`).
+func _press(tok: String, trailing: bool, at_once := false) -> void:
 	var ev := _event(tok)
 	var mods: Array = _modifier_events(ev) if _case.get("modifier_events", false) else []
 	for m in mods:
@@ -744,7 +747,8 @@ func _press(tok: String, trailing: bool) -> void:
 		await _frames(1)
 	ev.pressed = true
 	_send(ev)
-	await _frames(1)
+	if not at_once:
+		await _frames(1)
 	var up := ev.duplicate() as InputEventKey
 	up.pressed = false
 	up.echo = false
