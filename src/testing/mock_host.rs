@@ -237,7 +237,12 @@ impl VimHost for MockHost {
     }
 
     fn providers(&self) -> Providers<'_> {
-        Providers::default().with_fold(&self.editor)
+        let providers = Providers::default().with_fold(&self.editor);
+        if self.editor.types_as_godot() {
+            providers.with_indent(&self.editor)
+        } else {
+            providers
+        }
     }
 
     fn apply_effects(&mut self, effects: &[Effect]) {
