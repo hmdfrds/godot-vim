@@ -727,10 +727,11 @@ impl Harness {
             };
             let mode = entry.engine().mode();
             let typed = crate::state::sync::NotedKey { key, class };
+            let popup = entry.host().port().popup_open();
             sync::note_host_key(
                 &mut entry,
                 mode.is_insert() || mode.is_replace(),
-                false,
+                popup,
                 Some(typed),
             );
             drop(entry);

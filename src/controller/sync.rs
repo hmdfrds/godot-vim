@@ -769,6 +769,10 @@ fn text_step<H: SyncHost>(
         EditClass::GodotRedo
     } else {
         match note {
+            // A mapping prefix Godot typed with its popup open: typing.
+            Some(n) if n.popup_open && n.typed.is_some() && session.engine().has_host_prefix() => {
+                EditClass::GodotTyping
+            }
             Some(n) if n.popup_open => EditClass::Completion,
             Some(n) if n.insert_like => EditClass::GodotTyping,
             Some(_) => EditClass::Other,

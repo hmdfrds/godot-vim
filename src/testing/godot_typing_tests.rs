@@ -315,6 +315,17 @@ fn moving_the_caret_away_keeps_the_prefix_as_typed() {
     assert_eq!(h.text(), "aj\nb");
 }
 
+/// `jk` typed with Godot's popup open runs the mapping.
+#[test]
+fn a_mapping_typed_under_godots_popup_runs() {
+    let mut h = Harness::godot_typing_with(JK, "a\nb");
+    h.type_keys("A");
+    h.editor_mut().popup_open = true;
+    h.type_keys("jk");
+    assert_eq!(h.text(), "a\nb");
+    assert_eq!(h.mode(), Mode::Normal);
+}
+
 /// A macro holds the keys, not the text the retract took back.
 #[test]
 fn a_macro_records_the_mapping_keys() {
