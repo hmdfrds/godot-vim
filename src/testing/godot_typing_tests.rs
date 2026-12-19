@@ -379,3 +379,25 @@ fn a_replayed_enter_in_a_pair_takes_the_indent_of_its_line() {
         "      f(\n        x\n    )\n        g(\n            x\n        )"
     );
 }
+
+/// A macro keeps a key typed over a Godot selection as the key: `@a` on a
+/// word of another length wraps that word, not the recorded text.
+#[test]
+fn a_macro_types_a_selected_key_over_its_selection() {
+    let mut h = Harness::godot_typing("foo bar\nbazz bar");
+    h.type_keys("qa0ea<S-Left><S-Left><S-Left>(<Esc>jq");
+    assert_eq!(h.text(), "(foo) bar\nbazz bar");
+    h.type_keys("0l@a");
+    assert_eq!(h.text(), "(foo) bar\nb(azz) bar");
+}
+
+/// Tab over a selection of two lines indents both, and a macro indents the
+/// two lines its selection covers again.
+#[test]
+fn tab_over_a_selection_is_replayed_over_as_many_lines() {
+    let mut h = Harness::godot_typing("a\nb\nc\nd");
+    h.type_keys("qaA<S-Down><Tab><Esc>jq");
+    assert_eq!(h.text(), "\ta\n\tb\nc\nd");
+    h.type_keys("@a");
+    assert_eq!(h.text(), "\ta\n\tb\n\tc\n\td");
+}

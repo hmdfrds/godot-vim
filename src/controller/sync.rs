@@ -890,8 +890,8 @@ fn changed_span(old: &str, new: &str) -> (usize, usize, usize) {
 
 /// The edit Godot made for a key it typed, recorded as if the engine had
 /// typed the key: `.` and a macro repeat it. Typed over a selection, the
-/// edit replaces the selection; when Godot did more (a pair wrapped around
-/// it) it is an external edit.
+/// edit replaces the selection, or reaches past it (Tab indenting the lines
+/// it covers) and is recorded over that selection.
 fn reconcile_typed<H: SyncHost>(
     session: &mut Entry<'_, H>,
     live: String,
@@ -903,11 +903,13 @@ fn reconcile_typed<H: SyncHost>(
     let (line, col) = session.host().port().caret();
     let live_index = LineIndex::new(&live);
     let caret_after = live_index.line_col_to_byte(&live, line, col);
-    let replaced = selection.and_then(|(origin, caret)| {
+    let selected = selection.map(|(origin, caret)| {
         let index = LineIndex::new(&old);
         let a = index.line_col_to_byte(&old, origin.0, origin.1);
         let b = index.line_col_to_byte(&old, caret.0, caret.1);
-        let (start, end) = (a.min(b), a.max(b));
+        (a.min(b), a.max(b))
+    });
+    let replaced = selected.and_then(|(start, end)| {
         let tail = old.len() - end;
         let fits = live.len() >= start + tail
             && live.as_bytes()[..start] == old.as_bytes()[..start]
@@ -924,13 +926,27 @@ fn reconcile_typed<H: SyncHost>(
         )
     };
     let engine = session.engine_mut();
-    match (selection, replaced) {
+    match (selected, replaced) {
         (Some(_), Some((start, end, inserted))) => {
             let _ = engine.reconcile_selected_edit(edit(start, end, &inserted), key);
         }
-        (Some(_), None) => {
-            reconcile(session, live, version, ExternalEditKind::Typed);
-            return;
+        // Tab or Shift+Tab over a selection indents the lines it covers,
+        // past its ends.
+        (Some((start, end)), None) => {
+            let (mut from, mut old_end, mut new_end) = changed_span(&old, &live);
+            while !old.is_char_boundary(from) {
+                from -= 1;
+            }
+            while !old.is_char_boundary(old_end) {
+                old_end += 1;
+                new_end += 1;
+            }
+            let selection = Range::new(Offset::new(start), Offset::new(end));
+            let _ = engine.reconcile_edit_over_selection(
+                edit(from, old_end, &live[from..new_end]),
+                key,
+                selection,
+            );
         }
         (None, _) => {
             let (start, old_end, new_end) = typed_span(&old, &live, caret_after);
