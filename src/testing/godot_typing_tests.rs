@@ -413,3 +413,32 @@ fn tab_over_a_selection_is_replayed_over_as_many_lines() {
     h.type_keys("@a");
     assert_eq!(h.text(), "\ta\n\tb\n\tc\n\td");
 }
+
+/// `:perf`'s gate over 200 keys Godot types, one frame each: the pull reads
+/// the text once per key, and no entry reads it again.
+#[test]
+fn typing_reads_the_text_at_most_once_per_key() {
+    let mut h = Harness::godot_typing("x");
+    h.type_keys("A");
+    crate::controller::perf::reset_counts();
+    h.type_keys(&"ab ".repeat(67)[..200]);
+    h.type_keys("<Esc>");
+    let counts = crate::controller::perf::counts();
+    assert_eq!(counts.typed_keys, 200);
+    assert!(counts.typed_reads <= counts.typed_keys, "{counts:?}");
+}
+
+/// A mapping completed in the frame of the keys Godot typed before it: the
+/// pull that takes them reads the text once, and the retract of the prefix
+/// is the engine's edit, not their cost.
+#[test]
+fn a_burst_that_completes_a_mapping_reads_once_per_typed_key() {
+    let mut h = Harness::godot_typing_with(JK, "x");
+    h.type_keys("A");
+    crate::controller::perf::reset_counts();
+    h.type_keys_fast("abc jk");
+    assert_eq!(h.mode(), Mode::Normal);
+    let counts = crate::controller::perf::counts();
+    assert_eq!(counts.typed_keys, 5);
+    assert!(counts.typed_reads <= counts.typed_keys, "{counts:?}");
+}

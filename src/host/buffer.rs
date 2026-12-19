@@ -140,7 +140,7 @@ pub(super) fn handle_jump_to_buffer(
                 if edit.instance_id() == instance_id {
                     tabs.set_current_tab(i);
                     // Convert the engine's byte offset to Godot's (line, column) pair.
-                    let text = edit.get_text().to_string();
+                    let text = crate::bridge::code_edit_ext::read_text(&edit).to_string();
                     let line_index = crate::bridge::codec::LineIndex::new(&text);
                     let pos = line_index.byte_to_line_col(&text, cursor_offset);
                     let mut ed = edit.clone();

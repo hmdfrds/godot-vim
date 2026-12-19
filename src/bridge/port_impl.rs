@@ -25,7 +25,7 @@ pub(crate) struct CodeEditPort<'a>(
 impl TextEditorPort for CodeEditPort<'_> {
     #[cfg(debug_assertions)]
     fn get_text(&self) -> String {
-        self.0.get_text().to_string()
+        crate::bridge::code_edit_ext::read_text(self.0).to_string()
     }
 
     fn get_line(&self, line: i32) -> String {

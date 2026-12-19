@@ -188,7 +188,13 @@ pub(super) fn process_cycle_impl(
     }
 
     // ── CORE: session.process_key(key) ──────────────────────────────
+    let (counts_before, copies_before) = (perf::counts(), session.whole_text_copies());
     let result = session.process_key(key);
+    let passes = perf::counts().passes - counts_before.passes;
+    count_drained(
+        passes.saturating_sub(1),
+        session.whole_text_copies() - copies_before,
+    );
     let consumed = result.consumed;
     cancel_popup_behind_a_hold(session, editor);
     if retracts {
@@ -324,9 +330,30 @@ fn handle_host_pending_ui_action(
                 ":perf reset",
             );
         }
+        PendingUiAction::PerfGate => {
+            let msg = match perf::counts().gate() {
+                Ok(()) => "perf gate: pass".to_owned(),
+                Err(failed) => format!("perf gate: fail: {failed}"),
+            };
+            crate::effects::messages::handle_show_message(
+                session.host_mut().state_mut().globals_mut(),
+                &msg,
+            );
+        }
         PendingUiAction::Vimdebug(cmd) => {
             handle_vimdebug_command(session, ctx, &cmd);
         }
+    }
+}
+
+/// `:perf`'s drained-key counters, for a call that ran `drained` keys from
+/// the typeahead and made `copies` whole-text copies.
+fn count_drained(drained: u64, copies: u64) {
+    if drained > 0 {
+        perf::count(|c| {
+            c.drained_keys += drained;
+            c.drained_copies += copies;
+        });
     }
 }
 
@@ -383,7 +410,12 @@ pub(super) fn resolve_mapping_timeout_impl(
     // Gap 2: Import mouse-added carets before processing.
     import_godot_carets_into_engine(session);
 
+    let copies_before = session.whole_text_copies();
     let drained = drain_timeout(session);
+    count_drained(
+        u64::from(drained),
+        session.whole_text_copies() - copies_before,
+    );
     ctx.transient.operations_this_cycle =
         ctx.transient.operations_this_cycle.saturating_add(drained);
 
@@ -635,7 +667,7 @@ fn apply_step_effect_to_host(
 ) {
     use vim_core::effects::Effect;
 
-    let text = editor.get_text().to_string();
+    let text = crate::bridge::code_edit_ext::read_text(editor).to_string();
     let li = crate::bridge::codec::LineIndex::new(&text);
     let doc = crate::bridge::codec::DocumentView::new(&text, &li);
 

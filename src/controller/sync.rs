@@ -171,6 +171,12 @@ pub(crate) struct Pulled {
 pub(crate) struct Entry<'a, H: SyncHost> {
     session: &'a mut VimSession<H>,
     nested: bool,
+    /// The whole-text reads the entry's pull made. Only they are the cost
+    /// of the Godot typing it took: a later read in the same entry belongs to
+    /// what the entry runs next (a mapping's retract of its prefix is an
+    /// engine edit, `GodotHost::apply_effects`), which at typing speed runs
+    /// in an entry of its own.
+    pull_reads: u64,
     /// What the entry's catch-up found.
     pub(crate) pulled: Pulled,
 }
@@ -201,6 +207,14 @@ impl<H: SyncHost> Drop for Entry<'_, H> {
         }
         self.session.host_mut().end_pass_undo();
         self.session.host_mut().host_sync().entry_open = false;
+        if self
+            .pulled
+            .edit
+            .is_some_and(|e| e.class == EditClass::GodotTyping)
+        {
+            let reads = self.pull_reads;
+            super::perf::count(|c| c.typed_reads += reads);
+        }
     }
 }
 
@@ -217,6 +231,7 @@ pub(crate) fn begin_entry<H: SyncHost>(
         return Entry {
             session,
             nested: true,
+            pull_reads: 0,
             pulled: Pulled::default(),
         };
     }
@@ -225,9 +240,12 @@ pub(crate) fn begin_entry<H: SyncHost>(
     let mut entry = Entry {
         session,
         nested: false,
+        pull_reads: 0,
         pulled: Pulled::default(),
     };
+    let reads = super::perf::counts().text_reads;
     entry.pulled = pull(&mut entry, reason);
+    entry.pull_reads = super::perf::counts().text_reads - reads;
     if let Some(edit) = entry.pulled.edit {
         if matches!(edit.class, EditClass::GodotUndo | EditClass::GodotRedo) {
             log::debug!(
@@ -649,6 +667,9 @@ pub(crate) fn note_host_key<H: SyncHost>(
     popup_open: bool,
     typed: Option<NotedKey>,
 ) {
+    if typed.is_some() {
+        super::perf::count(|c| c.typed_keys += 1);
+    }
     let version = session.host().agreed_version();
     let host = session.host_mut();
     let caret = host.port().caret();
@@ -1123,7 +1144,7 @@ impl SyncPort for Gd<CodeEdit> {
     }
 
     fn text(&self) -> String {
-        self.get_text().to_string()
+        crate::bridge::code_edit_ext::read_text(self).to_string()
     }
 
     fn caret(&self) -> (i32, i32) {

@@ -1137,7 +1137,8 @@ impl Port for GodotPort<'_> {
     }
 
     fn text(&self) -> Option<String> {
-        self.editor().map(|e| e.get_text().to_string())
+        self.editor()
+            .map(|e| crate::bridge::code_edit_ext::read_text(&e).to_string())
     }
 
     fn own_disk_text(&self) -> Option<String> {
@@ -1202,7 +1203,7 @@ impl Port for GodotPort<'_> {
         Some(Saved {
             saved: editor.get_version() == editor.get_saved_version(),
             label,
-            text: editor.get_text().to_string(),
+            text: crate::bridge::code_edit_ext::read_text(&editor).to_string(),
             file,
         })
     }

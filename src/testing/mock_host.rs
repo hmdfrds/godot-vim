@@ -272,6 +272,8 @@ impl VimHost for MockHost {
             &self.text_cache,
         );
         if has_text_mutation {
+            // Counted as `GodotHost::apply_effects` reads it.
+            crate::controller::perf::count(|c| c.text_reads += 1);
             self.text_cache = self.editor.get_text();
             self.line_index = LineIndex::new(&self.text_cache);
             self.generation += 1;
@@ -392,7 +394,9 @@ impl SyncPort for MockTextEdit {
         MockTextEdit::has_redo(self)
     }
 
+    /// Counted as `code_edit_ext::read_text` counts the CodeEdit's read.
     fn text(&self) -> String {
+        crate::controller::perf::count(|c| c.text_reads += 1);
         self.get_text()
     }
 

@@ -1207,7 +1207,7 @@ impl VimController {
     ) {
         let line = editor.get_caret_line();
         let col = editor.get_caret_column();
-        let text = editor.get_text().to_string();
+        let text = crate::bridge::code_edit_ext::read_text(editor).to_string();
         let line_index = crate::bridge::codec::LineIndex::new(&text);
         let offset = line_index.line_col_to_byte(&text, line, col);
         self.leave_buffer(editor_id, offset);
@@ -1625,7 +1625,7 @@ impl VimController {
             return sync::pull_text_set(session).edit.is_some();
         }
 
-        let new_text = editor.get_text().to_string();
+        let new_text = crate::bridge::code_edit_ext::read_text(editor).to_string();
         let old_text = session.host().text();
 
         if old_text == new_text {

@@ -63,6 +63,7 @@ pub(crate) enum PendingUiAction {
     PanelCommand(vim_core::VimString),
     PerfReport,
     PerfReset,
+    PerfGate,
     /// Start Code Complete Delay for the caret on `line`; the timer is a
     /// node on `GodotVimCore`.
     ArmCompletion {
@@ -246,6 +247,13 @@ impl VimHost for GodotHost {
         self.viewport
     }
 
+    /// The trait's `None`. vim-core asks only in `VimSession::build_context`,
+    /// once per engine pass, so `:perf` counts the passes here.
+    fn buffer_id(&self) -> Option<vim_core::primitives::BufferId> {
+        crate::controller::perf::count(|c| c.passes += 1);
+        None
+    }
+
     fn selection(&self) -> Option<SelectionRange> {
         let editor_id = self.editor.instance_id();
         self.state
@@ -332,7 +340,7 @@ impl VimHost for GodotHost {
 
         // Refresh text cache and cursor if text was mutated.
         if has_text_mutation {
-            *text_cache = editor.get_text().to_string();
+            *text_cache = crate::bridge::code_edit_ext::read_text(editor).to_string();
             *line_index = LineIndex::new(text_cache);
             *cached_version = editor.get_version();
         }
@@ -582,6 +590,13 @@ impl GodotHost {
                         message: None,
                     };
                 }
+                "perf gate" => {
+                    self.pending_ui_actions.push(PendingUiAction::PerfGate);
+                    return HostResult::Success {
+                        id: request.id(),
+                        message: None,
+                    };
+                }
                 "perf reset" => {
                     self.pending_ui_actions.push(PendingUiAction::PerfReset);
                     return HostResult::Success {
@@ -636,7 +651,7 @@ impl GodotHost {
     /// Create a new `GodotHost` wrapping the given `Gd<CodeEdit>`.
     #[must_use]
     pub(crate) fn new(editor: Gd<CodeEdit>) -> Self {
-        let text = editor.get_text().to_string();
+        let text = crate::bridge::code_edit_ext::read_text(&editor).to_string();
         let line_index = LineIndex::new(&text);
         let cursor_offset =
             line_index.line_col_to_byte(&text, editor.get_caret_line(), editor.get_caret_column());
@@ -787,7 +802,7 @@ impl GodotHost {
 
     /// Force a full text cache rebuild from the editor.
     pub(crate) fn invalidate_cache(&mut self) {
-        self.text_cache = self.editor.get_text().to_string();
+        self.text_cache = crate::bridge::code_edit_ext::read_text(&self.editor).to_string();
         self.line_index = LineIndex::new(&self.text_cache);
         self.cached_version = self.editor.get_version();
     }
