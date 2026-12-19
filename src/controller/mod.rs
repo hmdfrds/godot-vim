@@ -26,6 +26,7 @@ pub(crate) use process::left_to_normal;
 pub(crate) mod reconcile;
 pub(crate) mod route;
 pub(crate) mod sync;
+pub(crate) mod trace;
 pub(crate) mod typist;
 pub(crate) mod view;
 pub(crate) mod vimdebug;

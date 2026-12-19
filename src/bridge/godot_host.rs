@@ -567,6 +567,14 @@ impl GodotHost {
         // to execute after VimSession::process_key() returns.
         if let HostRequest::CustomExCommand { meta: _, command } = request {
             let cmd = command.as_str().trim();
+            if let Some((result, dump)) =
+                crate::controller::vimdebug::answer_host_command(&mut self.state, request.id(), cmd)
+            {
+                if let Some(dump) = dump {
+                    godot_print!("{dump}");
+                }
+                return result;
+            }
             match cmd {
                 "mappings" => {
                     self.pending_ui_actions
@@ -616,25 +624,6 @@ impl GodotHost {
                     return HostResult::Success {
                         id: request.id(),
                         message: None,
-                    };
-                }
-                cmd_str if crate::controller::typist::command_arg(cmd_str).is_some() => {
-                    let arg = crate::controller::typist::command_arg(cmd_str).unwrap_or_default();
-                    return match crate::controller::typist::command(&mut self.state, arg) {
-                        Ok(msg) => {
-                            crate::effects::messages::handle_show_message(
-                                self.state.globals_mut(),
-                                &msg,
-                            );
-                            HostResult::Success {
-                                id: request.id(),
-                                message: None,
-                            }
-                        }
-                        Err(error) => HostResult::Failure {
-                            id: request.id(),
-                            error: vim_core::VimString::from(error),
-                        },
                     };
                 }
                 cmd_str if cmd_str.starts_with("vimdebug") => {

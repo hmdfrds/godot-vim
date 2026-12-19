@@ -29,6 +29,7 @@ pub(crate) struct ShellState {
     /// Godot's indent as last written into the engine.
     synced_indent: Option<Indent>,
     typist: crate::controller::typist::TypistSwitch,
+    trace: crate::controller::trace::Trace,
 }
 
 impl Default for ShellState {
@@ -44,6 +45,7 @@ impl Default for ShellState {
             },
             synced_indent: None,
             typist: crate::controller::typist::TypistSwitch::default(),
+            trace: crate::controller::trace::Trace::default(),
         }
     }
 }
@@ -56,6 +58,11 @@ impl ShellState {
 
     pub(crate) fn typist_mut(&mut self) -> &mut crate::controller::typist::TypistSwitch {
         &mut self.typist
+    }
+
+    /// `:vimdebug trace`'s ring, kept across tab switches.
+    pub(crate) fn trace_mut(&mut self) -> &mut crate::controller::trace::Trace {
+        &mut self.trace
     }
 
     pub(crate) fn buffer(&mut self, id: InstanceId) -> &mut BufferState {

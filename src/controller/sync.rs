@@ -205,6 +205,13 @@ impl<H: SyncHost> Drop for Entry<'_, H> {
             saved_point_landing(self.session);
             end_compare(self.session);
             agree_view(self.session);
+            let pending = self.session.engine().has_pending_mapping();
+            let host = self.session.host_mut();
+            if let Some(view) = host.host_sync().agreed_view {
+                host.shell_state()
+                    .trace_mut()
+                    .entry_ended(view.caret, pending);
+            }
         }
         self.session.host_mut().end_pass_undo();
         self.session.host_mut().host_sync().entry_open = false;
@@ -615,6 +622,19 @@ fn pull<H: SyncHost>(session: &mut Entry<'_, H>, reason: Reason) -> Pulled {
     if edit.is_none() {
         noted_caret_step(session, note, agreed);
     }
+    if let Some(note) = note {
+        let caret = session.host().port().caret();
+        let result = match edit {
+            Some(e) => super::trace::PullResult::Edit(e.class),
+            None if caret == note.caret => super::trace::PullResult::Nothing,
+            None => super::trace::PullResult::Caret,
+        };
+        session
+            .host_mut()
+            .shell_state()
+            .trace_mut()
+            .pulled(note.seq, result, caret);
+    }
     // Godot's own saves keep its history, so a fence is a reload too.
     let reload =
         reason == Reason::Reload || edit.is_some_and(|e| e.class == EditClass::Reload || e.fenced);
@@ -680,6 +700,7 @@ pub(crate) fn note_host_key<H: SyncHost>(
     let sync = host.host_sync();
     sync.noted_keys += 1;
     let seq = sync.noted_keys;
+    host.shell_state().trace_mut().note(version, seq);
     host.sync_record().host_note = Some(HostNote {
         version,
         insert_like,

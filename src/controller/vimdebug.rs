@@ -12,6 +12,36 @@ use crate::types::MatchRange;
 
 const STEP_DESC_MAX_LEN: usize = 60;
 
+/// The `:vimdebug` subcommands that touch only the shell state
+/// (`engineinsert`, `trace`), answered by the host itself: the result, and
+/// a dump for the Output panel. `None` for any other command line.
+pub(crate) fn answer_host_command(
+    state: &mut crate::state::ShellState,
+    id: vim_core::execution::HostRequestId,
+    cmd: &str,
+) -> Option<(vim_core::execution::HostResult, Option<String>)> {
+    let rest = cmd.trim().strip_prefix("vimdebug ")?.trim_start();
+    let (word, arg) = rest.split_once(' ').unwrap_or((rest, ""));
+    let answer = match word {
+        "engineinsert" => super::typist::command(state, arg).map(|msg| (msg, None)),
+        "trace" => super::trace::command(state.trace_mut(), arg),
+        _ => return None,
+    };
+    Some(match answer {
+        Ok((msg, dump)) => {
+            crate::effects::messages::handle_show_message(state.globals_mut(), &msg);
+            (crate::host::host_success(id), dump)
+        }
+        Err(error) => (
+            vim_core::execution::HostResult::Failure {
+                id,
+                error: error.into(),
+            },
+            None,
+        ),
+    })
+}
+
 #[derive(Debug, Default)]
 pub(crate) struct VimdebugState {
     mode: VimdebugMode,

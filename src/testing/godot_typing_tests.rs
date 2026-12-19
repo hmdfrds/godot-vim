@@ -502,6 +502,54 @@ fn a_switch_during_ctrl_o_waits_for_the_session_to_end() {
     assert!(!h.engine().native_insert());
 }
 
+/// The first `n` lines of `:vimdebug trace`.
+fn traced(h: &mut Harness, n: usize) -> Vec<String> {
+    h.type_keys(":vimdebug trace<CR>");
+    let dump = h.trace_dump().unwrap_or_default();
+    dump.lines()
+        .skip(1)
+        .take(n)
+        .map(|l| l.trim().to_owned())
+        .collect()
+}
+
+/// `:vimdebug trace` for a mapping prefix Godot typed: `j` is typed and
+/// held aside, `k` takes it back.
+#[test]
+fn the_trace_shows_a_prefix_godot_typed() {
+    let mut h = Harness::godot_typing_with(JK, "ab");
+    h.type_keys(":vimdebug trace clear<CR>Ajk");
+    assert_eq!(h.text(), "ab");
+    assert_eq!(
+        traced(&mut h, 3),
+        [
+            "A engine, caret 0:0 -> 0:2",
+            "j godot types (typing), prefix typed by Godot, noted at v0, pull: GodotTyping, \
+             caret 0:2 -> 0:3",
+            "k engine, caret 0:3 -> 0:1",
+        ]
+    );
+}
+
+/// With extra carets the engine types, so it holds the prefix itself.
+#[test]
+fn the_trace_shows_a_prefix_the_engine_holds_with_extra_carets() {
+    let mut h = Harness::godot_typing_with(JK, "ab\ncd");
+    h.type_keys("A");
+    h.editor_mut().add_caret(1, 2);
+    h.shell_state_mut().trace_mut().clear();
+    h.type_keys("jk");
+    assert_eq!(h.text(), "ab\ncd");
+    assert_eq!(h.mode(), Mode::Normal);
+    assert_eq!(
+        traced(&mut h, 2),
+        [
+            "j engine, prefix held by the engine, caret 0:2 -> 0:2",
+            "k engine, caret 0:2 -> 0:1",
+        ]
+    );
+}
+
 /// A mapping completed in the frame of the keys Godot typed before it: the
 /// pull that takes them reads the text once, and the retract of the prefix
 /// is the engine's edit, not their cost.

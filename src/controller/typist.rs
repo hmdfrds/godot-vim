@@ -53,13 +53,6 @@ pub(crate) fn command(state: &mut crate::state::ShellState, arg: &str) -> Result
     })
 }
 
-/// The `engineinsert` argument of a `:vimdebug` command line, if it is one.
-pub(crate) fn command_arg(cmd: &str) -> Option<&str> {
-    let rest = cmd.trim().strip_prefix("vimdebug")?.trim_start();
-    let arg = rest.strip_prefix("engineinsert")?;
-    (arg.is_empty() || arg.starts_with(' ')).then_some(arg)
-}
-
 /// Outside an Insert session: not in an insert-like mode, and not in the
 /// Normal command of an Insert `<C-o>`, which returns to the same session.
 fn outside_insert<H: SyncHost>(session: &VimSession<H>) -> bool {

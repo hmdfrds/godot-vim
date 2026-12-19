@@ -120,6 +120,12 @@ pub(super) fn process_cycle_impl(
         route::Decision::Popup => route::KeyRoute::Engine,
     };
     let route = route::note_prefix(session.engine_mut(), &facts, route);
+    let caret = (editor.get_caret_line(), editor.get_caret_column());
+    session
+        .host_mut()
+        .shell_state()
+        .trace_mut()
+        .push(super::trace::record(&facts, route, caret));
     if matches!(route, route::KeyRoute::Godot | route::KeyRoute::Swallow) {
         // Godot acts on the key, or nothing does: the prefix stays as typed.
         session.engine_mut().commit_host_prefix();
@@ -157,7 +163,8 @@ pub(super) fn process_cycle_impl(
 
     // Capture pre-processing state for debug summary and IME lifecycle.
     let mode_before = session.engine().mode();
-    let cursor_before = (editor.get_caret_line(), editor.get_caret_column());
+    // Godot's caret has not moved since the route's record read it.
+    let cursor_before = caret;
     let total_start = std::time::Instant::now();
 
     // ── Pre-processing setup ────────────────────────────────────────
