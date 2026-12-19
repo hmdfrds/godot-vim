@@ -677,6 +677,7 @@ Godot-specific ex-commands, in addition to standard Vim commands.
 | `:panelmap {keys}` | | Explain how `{keys}` resolves in the script editor |
 | `:perf` | | Show keystroke performance stats |
 | `:vimdebug` | | Toggle debug annotations |
+| `:vimdebug engineinsert [on\|off]` | | `on` lets the engine type Insert mode, as 1.x did, and `off` gives it back to Godot, from the next Insert entry, for this editor run; with no argument, show the choice and its sources. The hidden Editor Setting `plugins/GodotVim/debug/engine_insert` (stored per Godot minor) sets it for later runs |
 | `gd` | | Go to the definition of the symbol under the cursor |
 | `K` | | Show Godot's documentation tooltip for the symbol under the cursor |
 

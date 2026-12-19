@@ -28,6 +28,7 @@ pub(crate) struct ShellState {
     cursor_style: CursorStyle,
     /// Godot's indent as last written into the engine.
     synced_indent: Option<Indent>,
+    typist: crate::controller::typist::TypistSwitch,
 }
 
 impl Default for ShellState {
@@ -42,11 +43,21 @@ impl Default for ShellState {
                 blink: false,
             },
             synced_indent: None,
+            typist: crate::controller::typist::TypistSwitch::default(),
         }
     }
 }
 
 impl ShellState {
+    /// Who types Insert mode, for the next Insert entry.
+    pub(crate) fn typist(&self) -> crate::controller::typist::TypistSwitch {
+        self.typist
+    }
+
+    pub(crate) fn typist_mut(&mut self) -> &mut crate::controller::typist::TypistSwitch {
+        &mut self.typist
+    }
+
     pub(crate) fn buffer(&mut self, id: InstanceId) -> &mut BufferState {
         self.buffers.entry(id).or_default()
     }

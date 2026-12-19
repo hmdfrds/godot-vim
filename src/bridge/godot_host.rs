@@ -618,6 +618,25 @@ impl GodotHost {
                         message: None,
                     };
                 }
+                cmd_str if crate::controller::typist::command_arg(cmd_str).is_some() => {
+                    let arg = crate::controller::typist::command_arg(cmd_str).unwrap_or_default();
+                    return match crate::controller::typist::command(&mut self.state, arg) {
+                        Ok(msg) => {
+                            crate::effects::messages::handle_show_message(
+                                self.state.globals_mut(),
+                                &msg,
+                            );
+                            HostResult::Success {
+                                id: request.id(),
+                                message: None,
+                            }
+                        }
+                        Err(error) => HostResult::Failure {
+                            id: request.id(),
+                            error: vim_core::VimString::from(error),
+                        },
+                    };
+                }
                 cmd_str if cmd_str.starts_with("vimdebug") => {
                     self.pending_ui_actions.push(PendingUiAction::Vimdebug(
                         vim_core::VimString::from(cmd_str),

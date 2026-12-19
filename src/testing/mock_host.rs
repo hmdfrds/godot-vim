@@ -366,6 +366,29 @@ impl VimHost for MockHost {
                 return RequestDisposition::Completed(crate::host::host_success(request.id()));
             }
         }
+        // As `GodotHost::handle_request` answers it.
+        if let HostRequest::CustomExCommand { command, .. } = request {
+            if let Some(arg) = crate::controller::typist::command_arg(command) {
+                return RequestDisposition::Completed(
+                    match crate::controller::typist::command(&mut self.state, arg) {
+                        Ok(msg) => {
+                            crate::effects::messages::handle_show_message(
+                                self.state.globals_mut(),
+                                &msg,
+                            );
+                            HostResult::Success {
+                                id: request.id(),
+                                message: None,
+                            }
+                        }
+                        Err(error) => HostResult::Failure {
+                            id: request.id(),
+                            error: error.into(),
+                        },
+                    },
+                );
+            }
+        }
         // A no-op in `host::dispatch` too: the command line is read from the engine.
         if matches!(request, HostRequest::SyncCommandLine { .. }) {
             return RequestDisposition::Completed(crate::host::host_success(request.id()));
@@ -1238,6 +1261,10 @@ impl Harness {
 
     pub(crate) fn engine(&self) -> &VimEngine {
         self.session.engine()
+    }
+
+    pub(crate) fn shell_state_mut(&mut self) -> &mut crate::state::ShellState {
+        &mut self.session.host_mut().state
     }
 
     pub(crate) fn engine_mut(&mut self) -> &mut VimEngine {
