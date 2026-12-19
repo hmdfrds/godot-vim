@@ -2,13 +2,11 @@
 # <godot>::<case>:log (problem lines), each with a reason after #.
 # scripts/godot-suite.sh fails when the failing set of the running Godot
 # changes in either direction. Rewrite one version's lines with --bless.
-4.5-stable::comp-replace-fast f1c72395   # Shift+Enter with no popup types a newline (Vim's <S-CR>); Godot before 4.7 binds Shift+Enter to nothing outside the popup
 4.5-stable::ctrl-o-dd c4b95cb2   # dd after Insert <C-o> keeps the cursor's column as with 'nostartofline' (vim-core's default, Neovim's), so it lands on r, the last character of bar, and Insert restarts past it (edit.c edit()): bary; Vim's default 'startofline' puts it on b: ybar
 4.5-stable::doc-k:log   # CanvasItem RID and ObjectDB instances leak at exit after K on 4.5; cause unknown
 4.5-stable::undo-ctrl-o ce915d1f   # each key typed after Insert <C-o>x is its own undo step, outside the Insert's undo group: u takes back the r only (afoobac), not bar (afoobc)
 4.5-stable::undo-insert-session 85cd9be1   # u after an append leaves the caret past the end of the line instead of on its last character
 4.5-stable::xp-shift-enter 950733fc   # needs 2.0.0: key route: Shift+Enter types a newline (Vim's <S-CR>); Godot before 4.7 binds Shift+Enter to nothing
-4.6.3-stable::comp-replace-fast f1c72395   # Shift+Enter with no popup types a newline (Vim's <S-CR>); Godot before 4.7 binds Shift+Enter to nothing outside the popup
 4.6.3-stable::ctrl-o-dd c4b95cb2   # dd after Insert <C-o> keeps the cursor's column as with 'nostartofline' (vim-core's default, Neovim's), so it lands on r, the last character of bar, and Insert restarts past it (edit.c edit()): bary; Vim's default 'startofline' puts it on b: ybar
 4.6.3-stable::undo-ctrl-o ce915d1f   # each key typed after Insert <C-o>x is its own undo step, outside the Insert's undo group: u takes back the r only (afoobac), not bar (afoobc)
 4.6.3-stable::undo-insert-session 85cd9be1   # u after an append leaves the caret past the end of the line instead of on its last character

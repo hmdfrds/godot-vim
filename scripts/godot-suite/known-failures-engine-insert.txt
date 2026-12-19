@@ -3,7 +3,6 @@
 # each with a reason after #. Same rules as known-failures.txt; rewrite
 # one version's lines with --profile engine-insert --bless.
 4.5-stable::ap-before-symbol 002f26b6   # the engine types Insert (1.x route): its auto-pair leaves ( unclosed before a symbol Godot closes it before: foo(x;
-4.5-stable::comp-replace-fast f1c72395   # Shift+Enter with no popup types a newline (Vim's <S-CR>); Godot before 4.7 binds Shift+Enter to nothing outside the popup
 4.5-stable::ctrl-o-dd c4b95cb2   # dd after Insert <C-o> keeps the cursor's column as with 'nostartofline' (vim-core's default, Neovim's), so it lands on r, the last character of bar, and Insert restarts past it (edit.c edit()): bary; Vim's default 'startofline' puts it on b: ybar
 4.5-stable::ctrlz-insert-session f82d3186   # the engine types Insert (1.x route): Godot's Ctrl+Z in Insert does not take back the Insert's typing (foo ba left)
 4.5-stable::ctrlz-typing 59b63568   # the engine types Insert (1.x route): Godot's Ctrl+Z in Insert does not take back the Insert's typing (foo ba left)
@@ -45,7 +44,6 @@
 4.5-stable::xv-dot-pair-dot ce4f8241   # the engine types Insert (1.x route): . replays ( before a dot without its closer: foo(.bar()
 4.5-stable::xv-macro-pair-dot ce4f8241   # the engine types Insert (1.x route): a macro replays ( before a dot without its closer: foo(.bar()
 4.6.3-stable::ap-before-symbol 002f26b6   # the engine types Insert (1.x route): its auto-pair leaves ( unclosed before a symbol Godot closes it before: foo(x;
-4.6.3-stable::comp-replace-fast f1c72395   # Shift+Enter with no popup types a newline (Vim's <S-CR>); Godot before 4.7 binds Shift+Enter to nothing outside the popup
 4.6.3-stable::comp-replace-no-stab ebdea036   # the engine types Insert (1.x route): Shift+Tab with the popup open goes to the engine, so the popup stays on its first row (Godot 4.6 and later, where Shift+Tab is no popup key)
 4.6.3-stable::ctrl-o-dd c4b95cb2   # dd after Insert <C-o> keeps the cursor's column as with 'nostartofline' (vim-core's default, Neovim's), so it lands on r, the last character of bar, and Insert restarts past it (edit.c edit()): bary; Vim's default 'startofline' puts it on b: ybar
 4.6.3-stable::ctrlz-insert-session f82d3186   # the engine types Insert (1.x route): Godot's Ctrl+Z in Insert does not take back the Insert's typing (foo ba left)
