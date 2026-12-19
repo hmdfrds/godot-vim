@@ -596,6 +596,11 @@ impl VimController {
             || (engine.key_hold().is_some() && !engine.has_host_prefix())
     }
 
+    /// The OS IME should be off now (see [`process::keeps_ime`]).
+    pub(crate) fn ime_unwanted(&self) -> bool {
+        !process::keeps_ime(self.engine().mode())
+    }
+
     /// The last routed key went to Godot to type.
     pub(crate) fn host_typed(&self) -> bool {
         self.ctx.host_typed.is_some()

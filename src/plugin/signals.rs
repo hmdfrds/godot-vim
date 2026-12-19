@@ -381,15 +381,16 @@ mod deferred_delivery_contract {
         }
     }
 
-    /// The watch on the attached editor never binds the plugin: its slot
-    /// is a Rust callable linked to the editor.
+    /// The watch on the attached editor never binds the plugin: its slots
+    /// (`code_completion_requested`, `draw`) are Rust callables linked to
+    /// the editor.
     #[test]
     fn the_editor_watches_never_bind_the_plugin() {
         let src = production(include_str!("editor_watch.rs"));
         assert!(!src.contains(".callable("), "a slot bound to the plugin");
         assert!(!src.contains("#[func]"));
         assert!(!src.contains("GodotVimCore"));
-        assert_eq!(src.matches("Callable::from_linked_fn(").count(), 1);
+        assert_eq!(src.matches("Callable::from_linked_fn(").count(), 2);
     }
 
     /// The set of deferred connections, pinned per file.
