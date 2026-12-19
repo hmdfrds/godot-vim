@@ -189,12 +189,10 @@ fn split_at_caret(
     })
 }
 
-/// Reconcile a one-caret completion accept.
-///
-/// As one diff, vim-core files the part after its insert cursor outside the
-/// insert and records unmatched deleted text as backspaces before the caret
-/// (external_edit.rs:146, 292-330). So the tail goes first, as a merging edit
-/// `.` skips and a macro records as `<Del>` keys, then an ordinary accept.
+/// Reconcile a one-caret completion accept as one edit from the caret it
+/// started from: the text after the caret that Godot removed (a replace,
+/// or a merge over matching text) is part of it, so `.` and a macro make
+/// the same accept again, deleting as much after the caret.
 pub(crate) fn reconcile_completion(
     engine: &mut VimEngine,
     before: &str,
@@ -205,30 +203,19 @@ pub(crate) fn reconcile_completion(
     let Some(split) = split_at_caret(before, after, caret_before, caret_after) else {
         return;
     };
-    if split.tail_end > split.caret {
-        let tail = &before[split.caret..split.tail_end];
-        let edit = ExternalEdit::new(
-            Range::new(Offset::new(split.caret), Offset::new(split.tail_end)),
-            "",
-            Offset::new(split.caret),
-            ExternalEditKind::HostNotified,
-        );
-        let _response = engine.apply_external_edit(edit);
-        engine.append_to_recording(&"<Del>".repeat(tail.chars().count()));
-    }
     let inserted = &after[split.start..split.inserted_end];
-    if split.start == split.caret && inserted.is_empty() {
+    if split.start == split.tail_end && inserted.is_empty() {
         return;
     }
     let edit = ExternalEdit::new(
-        Range::new(Offset::new(split.start), Offset::new(split.caret)),
+        Range::new(Offset::new(split.start), Offset::new(split.tail_end)),
         inserted,
         Offset::new(caret_after),
         ExternalEditKind::Completion,
     );
     // Response discarded: CodeEdit already applied the text change.
     let _response =
-        engine.apply_external_edit_with_recording(edit, &before[split.start..split.caret]);
+        engine.apply_external_edit_with_recording(edit, &before[split.start..split.tail_end]);
 }
 
 /// A contiguous edit region within a larger diff, representing one site
@@ -574,11 +561,10 @@ mod tests {
         let mut s = session_typed(start, 4, "ipri");
         accept(&mut s, "x = print_tree()", 7, 16);
         feed(&mut s, "<Esc>j04l.");
-        // vim-core repeats the inserted text but no forward deletion, as for
-        // a typed <Del>.
         assert_eq!(
             s.text(),
-            "x = print_tree()\nx = print_tree()value\nx = value\n"
+            "x = print_tree()\nx = print_tree()\nx = value\n",
+            ". deletes what the replace deleted after the caret"
         );
 
         let mut s = session_typed(start, 4, "qaipri");
@@ -590,10 +576,10 @@ mod tests {
     #[test]
     fn a_merge_accept_is_repeated_whole() {
         // `pri|nt_tree` + accept: Godot merges over the matching text.
-        let start = "x = nt_tree\nx = \n";
+        let start = "x = nt_tree\nx = nt_tree\n";
         let mut s = session_typed(start, 4, "ipri");
         accept(&mut s, "x = print_tree()", 7, 16);
-        feed(&mut s, "<Esc>jA<C-a><Esc>");
+        feed(&mut s, "<Esc>j04li<C-a><Esc>");
         assert_eq!(s.text(), "x = print_tree()\nx = print_tree()\n");
     }
 
