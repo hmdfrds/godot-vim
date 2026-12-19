@@ -283,6 +283,7 @@ impl GodotVimCore {
                 // Re-validate after resolution because the keystroke pipeline dispatches
                 // effects that could theoretically free the editor (tab-close race).
                 if let Some(controller) = &mut self.controller {
+                    controller.commit_host_prefix();
                     controller.resolve_mapping_timeout(&mut editor);
 
                     if !editor.is_instance_valid() {

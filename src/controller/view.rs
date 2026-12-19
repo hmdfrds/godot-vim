@@ -167,6 +167,18 @@ pub(crate) fn caret_step<H: SyncHost>(entry: &mut Entry<'_, H>, route: Route) ->
     if entry.engine().mode().is_command_line() {
         return false;
     }
+    if entry.engine().has_host_prefix() {
+        // The caret Godot moved by typing the prefix, which this entry's
+        // pull took: the mapping still waits.
+        let typed = entry
+            .pulled
+            .edit
+            .is_some_and(|e| e.class == super::sync::EditClass::GodotTyping);
+        if typed && !gesture.is_open() && entry.host().port().selection().is_none() {
+            return false;
+        }
+        entry.engine_mut().commit_host_prefix();
+    }
     resolve_prefix(entry);
     if gesture.is_open() {
         gesture_step(entry, gesture)

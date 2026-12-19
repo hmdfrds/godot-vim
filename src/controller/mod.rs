@@ -585,11 +585,13 @@ impl VimController {
     }
 
     /// A completion popup Godot opens now was not asked for: outside Insert
-    /// and Replace, or while the engine holds keys (a mapping prefix).
+    /// and Replace, or while the engine holds keys (a mapping prefix it
+    /// holds; one Godot typed is in the text, as in vanilla).
     pub(crate) fn popup_unwanted(&self) -> bool {
         let engine = self.engine();
         let mode = engine.mode();
-        !(mode.is_insert() || mode.is_replace()) || engine.key_hold().is_some()
+        !(mode.is_insert() || mode.is_replace())
+            || (engine.key_hold().is_some() && !engine.has_host_prefix())
     }
 
     /// The last routed key went to Godot to type.
@@ -1892,6 +1894,19 @@ impl VimController {
             );
         }
         outcome
+    }
+
+    /// The buffer is left: a mapping prefix Godot typed stays as typed,
+    /// once, after the pull took its edit. A no-op without one.
+    pub(crate) fn commit_host_prefix(&mut self) {
+        let ControllerPhase::Attached { ref mut session } = self.phase else {
+            return;
+        };
+        if !session.engine().has_host_prefix() {
+            return;
+        }
+        let mut entry = sync::begin_entry(session, sync::Reason::Timeout);
+        entry.engine_mut().commit_host_prefix();
     }
 
     /// Force-resolve a pending mapping after timeout, then drain expanded keys.

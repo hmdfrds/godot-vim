@@ -677,6 +677,30 @@ impl Harness {
         harness
     }
 
+    /// [`Self::godot_typing`] with `config` sourced, as a user vimrc.
+    pub(crate) fn godot_typing_with(config: &str, text: &str) -> Self {
+        let mut engine = VimEngine::new();
+        let _ = crate::config::source_text(&mut engine, config);
+        let mut harness = Self::with_engine(engine, text);
+        harness
+            .editor_mut()
+            .set_godot_types(crate::testing::mock_text_edit::GodotTypes::gdscript(
+                false, 4,
+            ));
+        harness
+    }
+
+    /// The buffer is left as `detach` leaves it: the prefix Godot typed is
+    /// kept, the mapping timeout runs, then the mode exits.
+    pub(crate) fn detach_like(&mut self) {
+        let mut entry = begin_entry(&mut self.session, Reason::Timeout);
+        entry.engine_mut().commit_host_prefix();
+        drop(entry);
+        self.finish_entry();
+        self.timeout();
+        self.escape_pipeline();
+    }
+
     /// Keys routed as `process_cycle` routes them: a key the engine leaves
     /// to Godot in Insert mode is noted and Godot types it, and the deferred
     /// `caret_changed` that follows runs before the next key.
@@ -695,7 +719,7 @@ impl Harness {
             let session = &mut self.session;
             session.host_mut().state.globals_mut().clear_message();
             let mut entry = begin_entry(session, Reason::Key);
-            let Some(class) = host_types(&entry, key) else {
+            let Some(class) = host_types(&mut entry, key) else {
                 run_key(&mut entry, key);
                 drop(entry);
                 self.finish_entry();
@@ -803,7 +827,11 @@ impl Harness {
         if entry.engine().has_pending_mapping()
             && !crate::controller::completion::continues_pending_mapping(entry.engine(), key)
         {
-            crate::controller::drain_timeout(&mut entry);
+            if entry.engine().has_host_prefix() {
+                entry.engine_mut().commit_host_prefix();
+            } else {
+                crate::controller::drain_timeout(&mut entry);
+            }
         }
         run_key(&mut entry, key);
         drop(entry);
@@ -1270,12 +1298,14 @@ impl Harness {
     }
 }
 
-/// The class of a key `process_cycle_impl` routes to Godot to type.
+/// The class of a key `process_cycle_impl` routes to Godot to type, with
+/// its mapping prefix resolved and noted as there.
 fn host_types(
-    entry: &Entry<'_, MockHost>,
+    entry: &mut Entry<'_, MockHost>,
     key: vim_core::keymap::KeyEvent,
 ) -> Option<crate::controller::route::HostKeyClass> {
     use crate::controller::route::{self, Decision, KeyRoute};
+    let claim = route::resolve_host_prefix(entry.engine_mut(), key);
     let host = entry.host();
     let mut facts = route::RouteFacts::read(
         entry.engine(),
@@ -1286,9 +1316,19 @@ fn host_types(
         Some((host.text(), host.cursor_offset())),
     );
     facts.extra_carets = host.editor.get_caret_count() > 1;
-    match route::route_key(&facts) {
-        Decision::Route(KeyRoute::HostTypes(class)) => Some(class),
-        _ => None,
+    if let Some(claim) = claim {
+        facts.claim = claim;
+    }
+    let Decision::Route(decided) = route::route_key(&facts) else {
+        return None;
+    };
+    match route::note_prefix(entry.engine_mut(), &facts, decided) {
+        KeyRoute::HostTypes(class) => Some(class),
+        KeyRoute::Godot | KeyRoute::Swallow => {
+            entry.engine_mut().commit_host_prefix();
+            None
+        }
+        KeyRoute::Engine => None,
     }
 }
 

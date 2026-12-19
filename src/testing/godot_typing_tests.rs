@@ -187,3 +187,149 @@ fn a_closer_typed_over_is_kept_by_a_macro() {
     h.type_keys("G@q");
     assert_eq!(h.text(), "s;\nvoid g() {\n\tx\n}\n\nvoid g() {\n\tx\n}");
 }
+
+const JK: &str = "inoremap jk <Esc>";
+
+/// `jk`: Godot types `j` at once, and `k` takes it back before the mapping
+/// runs, inside the Insert undo step.
+#[test]
+fn a_completed_mapping_takes_back_the_prefix_godot_typed() {
+    let mut h = Harness::godot_typing_with(JK, "abc\nd");
+    h.type_keys("Aj");
+    assert_eq!(h.text(), "abcj\nd", "Godot typed j at once");
+    assert!(h.engine().has_host_prefix());
+    h.type_keys("k");
+    assert_eq!(h.text(), "abc\nd");
+    assert_eq!(h.mode(), Mode::Normal);
+    h.type_keys("u");
+    assert_eq!(h.text(), "abc\nd");
+}
+
+/// Both keys in one frame: `k`'s pull takes the `j` first.
+#[test]
+fn a_prefix_in_the_frame_of_its_mapping_is_taken_back() {
+    let mut h = Harness::godot_typing_with(JK, "abc");
+    h.type_keys_fast("Axjk");
+    assert_eq!(h.text(), "abcx");
+    assert_eq!(h.mode(), Mode::Normal);
+    h.type_keys("u");
+    assert_eq!(h.text(), "abc", "one undo step, retract included");
+}
+
+/// `jx` breaks the mapping: both stay, typed once, and `.` repeats both.
+#[test]
+fn a_broken_mapping_keeps_the_prefix_as_typed() {
+    let mut h = Harness::godot_typing_with(JK, "a\nb");
+    h.type_keys("Ajx<Esc>");
+    assert_eq!(h.text(), "ajx\nb");
+    h.type_keys("j.");
+    assert_eq!(h.text(), "ajx\nbjx");
+}
+
+/// The mapping timer: the typed `j` stays, never typed a second time.
+#[test]
+fn a_timeout_keeps_the_prefix_typed_once() {
+    let mut h = Harness::godot_typing_with(JK, "a\nb");
+    h.type_keys("Aj");
+    h.timeout();
+    assert_eq!(h.text(), "aj\nb");
+    assert_eq!(h.mode(), Mode::Insert);
+    assert!(!h.engine().has_pending_mapping());
+    h.type_keys("<Esc>j.");
+    assert_eq!(h.text(), "aj\nbj");
+}
+
+/// Godot's undo of the typed `j` ends the prefix, and `.` makes only the
+/// `x` that followed.
+#[test]
+fn a_godot_undo_of_the_prefix_leaves_only_what_follows() {
+    let mut h = Harness::godot_typing_with(JK, "a\nb");
+    h.type_keys("Aj");
+    h.godot_undo();
+    assert_eq!(h.text(), "a\nb");
+    assert!(!h.engine().has_pending_mapping());
+    h.type_keys("x<Esc>j.");
+    assert_eq!(h.text(), "ax\nbx");
+}
+
+/// A popup key while the prefix waits keeps it as typed, once.
+#[test]
+fn a_popup_key_keeps_the_prefix_as_typed() {
+    let mut h = Harness::godot_typing_with(JK, "a\nb");
+    h.type_keys("Aj");
+    h.popup_key("<Esc>");
+    assert_eq!(h.text(), "aj\nb");
+    assert_eq!(h.mode(), Mode::Normal);
+}
+
+/// Leaving the buffer with the prefix waiting: one `j`.
+#[test]
+fn a_detach_keeps_the_prefix_typed_once() {
+    let mut h = Harness::godot_typing_with(JK, "a\nb");
+    h.type_keys_fast("Aj");
+    h.detach_like();
+    assert_eq!(h.text(), "aj\nb");
+    assert_eq!(h.mode(), Mode::Normal);
+}
+
+/// A completion Godot accepts while the prefix waits: the `j` stays as
+/// typed, once, before the completion's text, and `.` repeats both.
+#[test]
+fn a_completion_keeps_the_waiting_prefix_as_typed() {
+    let mut h = Harness::godot_typing_with(JK, "a\nb");
+    h.type_keys("Aj");
+    h.note_host_key(true, true);
+    h.godot_edit_notified(|e| e.insert_text_at_caret("ax"));
+    assert_eq!(h.text(), "ajax\nb");
+    assert!(!h.engine().has_pending_mapping());
+    h.type_keys("k<Esc>j.");
+    assert_eq!(h.text(), "ajaxk\nbjaxk");
+}
+
+/// A reload while the prefix waits ends it: the next `k` is typed.
+#[test]
+fn a_reload_ends_the_waiting_prefix() {
+    let mut h = Harness::godot_typing_with(JK, "a\nb");
+    h.type_keys("Aj");
+    h.reload("c\nd");
+    assert_eq!(h.text(), "c\nd");
+    assert!(!h.engine().has_pending_mapping());
+    h.type_keys("k");
+    assert_eq!(h.text(), "kc\nd");
+    assert_eq!(h.mode(), Mode::Insert);
+}
+
+/// A click away while the prefix waits keeps the `j` as typed, and the
+/// `k` after it is typed where the caret went.
+#[test]
+fn moving_the_caret_away_keeps_the_prefix_as_typed() {
+    let mut h = Harness::godot_typing_with(JK, "a\nb");
+    h.type_keys("Aj");
+    h.place_caret(1, 0);
+    h.caret_step(crate::controller::view::Route::Caret);
+    assert_eq!(h.text(), "aj\nb");
+    assert!(!h.engine().has_pending_mapping());
+    h.type_keys("k<Esc>");
+    assert_eq!(h.text(), "aj\nkb");
+    h.type_keys("u");
+    assert_eq!(h.text(), "aj\nb");
+}
+
+/// A macro holds the keys, not the text the retract took back.
+#[test]
+fn a_macro_records_the_mapping_keys() {
+    let mut h = Harness::godot_typing_with(JK, "a\nb");
+    h.type_keys("qaAxjkjq");
+    assert_eq!(h.text(), "ax\nb");
+    h.type_keys("@a");
+    assert_eq!(h.text(), "ax\nbx");
+    assert_eq!(h.mode(), Mode::Normal);
+}
+
+/// `jx` in a macro: each key recorded once, so the replay types `jx` once.
+#[test]
+fn a_macro_records_a_broken_prefix_once() {
+    let mut h = Harness::godot_typing_with(JK, "a\nb");
+    h.type_keys("qaAjx<Esc>jq@a");
+    assert_eq!(h.text(), "ajx\nbjx");
+}

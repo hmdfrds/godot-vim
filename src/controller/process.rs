@@ -92,11 +92,38 @@ pub(super) fn process_cycle_impl(
         facts.popup_spent = true;
         decision = route::route_key(&facts);
     }
+    // A prefix Godot typed waits: the key resolves it, after the pull.
+    let mut retracts = false;
+    if session.engine().has_host_prefix() {
+        let spent = facts.popup_spent;
+        let claim = route::resolve_host_prefix(session.engine_mut(), key);
+        facts = route_facts(session, ctx);
+        facts.popup = plan.facts.popup();
+        facts.popup_spent = spent;
+        if let Some(claim) = claim {
+            facts.claim = claim;
+            retracts = claim == vim_core::keymap::KeyClaim::Engine;
+        }
+        decision = route::route_key(&facts);
+        if decision == route::Decision::Popup {
+            // Kept as typed, the key is the popup's (1.9.0's flush).
+            if let Some(outcome) = popup_stage(session, ctx, key, editor, &plan) {
+                return outcome;
+            }
+            facts.popup_spent = true;
+            decision = route::route_key(&facts);
+        }
+    }
     ctx.key_notice = route::key_notice(&facts).map(|notice| (facts.key, facts.mode, notice));
     let route = match decision {
         route::Decision::Route(route) => route,
         route::Decision::Popup => route::KeyRoute::Engine,
     };
+    let route = route::note_prefix(session.engine_mut(), &facts, route);
+    if matches!(route, route::KeyRoute::Godot | route::KeyRoute::Swallow) {
+        // Godot acts on the key, or nothing does: the prefix stays as typed.
+        session.engine_mut().commit_host_prefix();
+    }
     match route {
         route::KeyRoute::Engine => {}
         route::KeyRoute::Godot | route::KeyRoute::HostTypes(_) => {
@@ -164,6 +191,9 @@ pub(super) fn process_cycle_impl(
     let result = session.process_key(key);
     let consumed = result.consumed;
     cancel_popup_behind_a_hold(session, editor);
+    if retracts {
+        cancel_popup_after_retract(editor);
+    }
 
     ctx.transient.operations_this_cycle = ctx.transient.operations_this_cycle.saturating_add(1);
 
@@ -466,6 +496,9 @@ fn popup_stage(
     if session.engine().has_pending_mapping() {
         if completion::continues_pending_mapping(session.engine(), key) {
             popup_key = false;
+        } else if session.engine().has_host_prefix() {
+            // Godot typed the prefix already: it stays, typed once.
+            session.engine_mut().commit_host_prefix();
         } else {
             resolve_mapping_timeout_impl(session, ctx, editor);
             let mode = session.engine().mode();
@@ -521,6 +554,16 @@ fn cancel_popup_behind_a_hold(session: &Entry<'_, GodotHost>, editor: &mut Gd<Co
     if hold.is_some_and(|h| h != vim_core::keymap::KeyHold::PendingMapping)
         && editor.completion_popup_open()
     {
+        editor.cancel_code_completion();
+    }
+}
+
+/// The mapping a prefix Godot typed completed has run: the popup Godot
+/// opened for the typed text goes, and so does the one its completion timer
+/// would still open for it.
+fn cancel_popup_after_retract(editor: &mut Gd<CodeEdit>) {
+    use crate::bridge::code_edit_ext::CodeEditExt;
+    if editor.completion_popup_open() {
         editor.cancel_code_completion();
     }
 }

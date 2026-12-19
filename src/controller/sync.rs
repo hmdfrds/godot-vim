@@ -823,6 +823,11 @@ fn text_step<H: SyncHost>(
     if class == EditClass::GodotTyping && insert_like {
         session.host_mut().host_sync().follow = true;
     }
+    if !matches!(class, EditClass::GodotTyping | EditClass::Other) {
+        // A mapping prefix Godot typed stays as typed, so the record holds
+        // it before the edit that undoes or replaces it.
+        session.engine_mut().commit_host_prefix();
+    }
     if fenced {
         fence(session, live, version);
     } else if let Some((key, selection)) = typed {

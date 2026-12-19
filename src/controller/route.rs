@@ -6,7 +6,9 @@
 //!
 //! 1. a key held by the engine (`key_hold`), except a pending mapping
 //!    prefix, goes to the engine, ahead of the popup: a held key is never a
-//!    popup key;
+//!    popup key; a key that types and starts a longer Insert mapping
+//!    (`KeyClaim::Prefix`, or the claim [`resolve_host_prefix`] gives while
+//!    one waits) is typed by Godot at once;
 //! 2. popup keys ([`Decision::Popup`]: the `editor.completion` overlay and
 //!    Godot's own popup actions; a pending prefix keeps its flush rule
 //!    there);
@@ -220,6 +222,9 @@ pub(crate) fn engine_key(facts: &RouteFacts) -> KeyEvent {
 pub(crate) enum Rule {
     Hold,
     Popup,
+    /// A key that types and starts a longer Insert mapping: Godot types it
+    /// at once and the engine may take it back.
+    Prefix,
     Mapping,
     Sethandler,
     Passthrough,
@@ -240,11 +245,12 @@ pub(crate) fn route_key(f: &RouteFacts) -> Decision {
 /// [`route_key`] and the step that decided it.
 pub(crate) fn decide(f: &RouteFacts) -> (Decision, Rule) {
     use Decision::{Popup, Route};
-    use KeyRoute::{Engine, Godot};
+    use KeyRoute::{Engine, Godot, HostTypes};
 
     let popup_stage = !f.popup_spent;
     match f.hold {
         Some(KeyHold::PendingMapping) if popup_stage && f.popup_key => return (Popup, Rule::Popup),
+        _ if types_prefix(f) => return (Route(HostTypes(HostKeyClass::Typing)), Rule::Prefix),
         Some(_) => return (Route(Engine), Rule::Hold),
         None => {}
     }
@@ -281,6 +287,47 @@ pub(crate) fn decide(f: &RouteFacts) -> (Decision, Rule) {
         return (Route(if to_godot { Godot } else { Engine }), Rule::Claim);
     }
     (Route(unclaimed(f)), Rule::Unclaimed)
+}
+
+/// A `KeyClaim::Prefix` key Godot can type now: one caret, Insert, host
+/// typing on. With extra carets the engine holds it, as before.
+fn types_prefix(f: &RouteFacts) -> bool {
+    f.claim == KeyClaim::Prefix && f.mode.is_insert() && f.native_insert && !f.extra_carets
+}
+
+/// A prefix Godot typed meets `facts.key`: the engine resolves it (vim-core
+/// `resolve_host_prefix`), which keeps it as typed unless the key completes
+/// or extends the mapping. `None` when no such prefix waits or it was kept
+/// as typed: the key's facts are then read again. Otherwise the claim the
+/// key gets, `Engine` (the engine takes the typed text back, then runs the
+/// mapping) or `Prefix` (Godot types it too).
+pub(crate) fn resolve_host_prefix(
+    engine: &mut vim_core::execution::VimEngine,
+    key: KeyEvent,
+) -> Option<KeyClaim> {
+    if !engine.has_host_prefix() {
+        return None;
+    }
+    let claim = engine.resolve_host_prefix(key);
+    engine.has_host_prefix().then_some(claim)
+}
+
+/// The route once decided: a prefix key Godot types is noted first, so the
+/// edit the next pull finds is held aside as the prefix's. A key the engine
+/// will not take as a prefix goes to it.
+pub(crate) fn note_prefix(
+    engine: &mut vim_core::execution::VimEngine,
+    facts: &RouteFacts,
+    route: KeyRoute,
+) -> KeyRoute {
+    if !matches!(route, KeyRoute::HostTypes(_)) || facts.claim != KeyClaim::Prefix {
+        return route;
+    }
+    if engine.note_host_prefix(facts.key) {
+        route
+    } else {
+        KeyRoute::Engine
+    }
 }
 
 /// Whether the engine keeps a key it was routed, even when it does nothing
@@ -859,6 +906,25 @@ mod tests {
             route_key(&left),
             Decision::Route(KeyRoute::HostTypes(HostKeyClass::Move))
         );
+    }
+
+    /// A key that types and starts a longer Insert mapping: Godot types it,
+    /// except with extra carets, where the engine holds it.
+    #[test]
+    fn a_mapping_prefix_is_typed_by_godot() {
+        let mut h = crate::testing::Harness::with_engine(engine_with("inoremap jk <Esc>"), "\n");
+        h.feed("i");
+        let mut f = facts(h.engine(), KeyEvent::char('j'));
+        assert_eq!(f.claim, KeyClaim::Prefix);
+        assert_eq!(
+            decide(&f),
+            (
+                Decision::Route(KeyRoute::HostTypes(HostKeyClass::Typing)),
+                Rule::Prefix
+            )
+        );
+        f.extra_carets = true;
+        assert_eq!(route_key(&f), ENGINE);
     }
 
     /// Godot's extra carets type through the engine, which takes them.
