@@ -32,6 +32,7 @@ cargo build --release --locked
 | `--notes` | the pins and their reasons per version, as Markdown for release notes |
 | `--corpus [--out DIR]` | record the vanilla typing corpus into `corpus/<godot>.jsonl` (or into DIR); see "Typing corpus" |
 | `--realtime` | drop `--fixed-fps 60`; a diagnostic, never for recording or CI |
+| `--profile engine-insert` | every case with the hidden setting `plugins/GodotVim/debug/engine_insert` on, so the engine types Insert mode as 1.x did; the pins are in `known-failures-engine-insert.txt`, and `--bless` rewrites that file. Not with `--record` or `--corpus` |
 
 Every local binary in turn:
 `for g in ~/.cache/godot-bins/Godot_v*; do ./scripts/godot-suite.sh --godot "$g"; done`.

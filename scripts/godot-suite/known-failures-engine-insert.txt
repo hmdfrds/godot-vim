@@ -1,0 +1,4 @@
+# Cases that fail with --profile engine-insert, where the engine types
+# Insert mode as 1.x did: <godot>::<case> <digest> or <godot>::<case>:log,
+# each with a reason after #. Same rules as known-failures.txt; rewrite
+# one version's lines with --profile engine-insert --bless.

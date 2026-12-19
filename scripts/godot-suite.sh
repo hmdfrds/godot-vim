@@ -24,6 +24,9 @@
 #   ... --corpus [--out DIR]                    record the vanilla typing
 #                                               corpus into corpus/
 #   ... --realtime                              without --fixed-fps; diagnostic
+#   ... --profile engine-insert                 every case with the engine
+#                                               typing Insert mode; pins in
+#                                               known-failures-engine-insert.txt
 #   ./scripts/godot-suite.sh --notes            the pins per Godot as Markdown
 #
 # GODOT=BIN works in place of --godot. HOME and the XDG directories point
@@ -39,7 +42,7 @@ PROBLEM_RE='^(ERROR|WARNING|SCRIPT ERROR|SHADER ERROR|UNKNOWN ERROR):|panicked a
 PORT_BASE=26005
 
 GODOT_BIN=${GODOT:-}; LIB=""; ADDON=""; ONLY=""; CASES="$SUITE/cases.jsonl"; CUSTOM=0
-JOBS=""; KEEP=""; RECORD=0; OUT=""; BLESS=0; PRINT=""; NOTES=0; REALTIME=0; CORPUS=0
+JOBS=""; KEEP=""; RECORD=0; OUT=""; BLESS=0; PRINT=""; NOTES=0; REALTIME=0; CORPUS=0; PROFILE=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --godot) GODOT_BIN="$2"; shift ;;
@@ -56,7 +59,8 @@ while [ $# -gt 0 ]; do
     --print) PRINT="$2"; shift ;;
     --notes) NOTES=1 ;;
     --realtime) REALTIME=1 ;;
-    -h|--help) sed -n '2,32p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    --profile) PROFILE="$2"; shift ;;
+    -h|--help) sed -n '2,35p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     *) echo "unknown argument: $1" >&2; exit 2 ;;
   esac
   shift
@@ -64,6 +68,15 @@ done
 
 die() { echo "$*" >&2; exit 2; }
 annotate() { [ -z "${GITHUB_ACTIONS:-}" ] || echo "::$1::$2"; }
+
+# A profile runs every case with extra editor settings, against its own pins.
+PROFILE_SETTINGS=""
+case "$PROFILE" in
+  "") ;;
+  engine-insert) PROFILE_SETTINGS="plugins/GodotVim/debug/engine_insert = true" ;;
+  *) die "unknown profile: $PROFILE" ;;
+esac
+[ -z "$PROFILE" ] || PINS="$SUITE/known-failures-$PROFILE.txt"
 
 if [ "$NOTES" = 1 ]; then
   echo "## Known differences per Godot version"
@@ -88,6 +101,7 @@ GODOT_BIN=$(realpath "$GODOT_BIN")
 [ "$CORPUS" = 0 ] || { [ "$RECORD" = 0 ] && [ "$BLESS" = 0 ] && [ -z "$ONLY" ] && [ "$CUSTOM" = 0 ] && [ -z "$PRINT" ] && [ "$REALTIME" = 0 ]; } \
   || die "--corpus runs alone: drop --record, --bless, --only, --cases, --print and --realtime"
 [ -z "$OUT" ] || [ "$RECORD" = 1 ] || [ "$CORPUS" = 1 ] || die "--out goes with --record or --corpus"
+[ -z "$PROFILE" ] || { [ "$RECORD" = 0 ] && [ "$CORPUS" = 0 ]; } || die "--profile changes godot-vim only: drop --record and --corpus"
 if { [ "$RECORD" = 1 ] || [ "$CORPUS" = 1 ]; } && [ -z "$OUT" ] && [ -n "${CI:-}" ]; then
   die "--record and --corpus write into the tree; on CI pass --out DIR"
 fi
@@ -351,6 +365,9 @@ run_case() {
       echo "SUITE: FAIL $id 00000000 [\"fixture $fx: $err\"]" > "$cd/log"; return
     fi
   fi
+  # Appended past merge_settings, which knows registered settings only: the
+  # resource section is the file's last.
+  [ -z "$PROFILE_SETTINGS" ] || printf '%s\n' "$PROFILE_SETTINGS" >> "$cd/config/godot/editor_settings-$MINOR.tres"
   guard "$cd/home" "$cd/config" "$cd/data" "$CACHE"
   t0=$(date +%s%N)
   genv "$cd" SUITE_MODE="$MODE" SUITE_CASE="$id" SUITE_CASES="$CASES" SUITE_VARIANT="$VARIANT" \
