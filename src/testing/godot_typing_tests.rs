@@ -357,6 +357,18 @@ fn dot_types_over_the_same_extent_a_selection_had() {
     assert_eq!(h.text(), "X X");
 }
 
+/// Godot's undo of the waiting `j`, the only change of the insert, leaves
+/// no `'.` mark: the session changed nothing.
+#[test]
+fn a_godot_undo_of_the_prefix_leaves_no_change_mark() {
+    let mut h = Harness::godot_typing_with(JK, "a\nb");
+    h.type_keys("jAj");
+    h.godot_undo();
+    assert_eq!(h.text(), "a\nb");
+    h.type_keys("<Esc>gg`.");
+    assert_eq!(h.caret(), (0, 0));
+}
+
 /// Enter Godot typed between a pair is `<CR>` in `.`: on a deeper line the
 /// middle and closer lines take that line's indents.
 #[test]

@@ -827,7 +827,10 @@ fn text_step<H: SyncHost>(
     if class == EditClass::GodotTyping && insert_like {
         session.host_mut().host_sync().follow = true;
     }
-    if !matches!(class, EditClass::GodotTyping | EditClass::Other) {
+    // Godot's undo in Insert is reported as typing, and vim-core drops a
+    // waiting prefix it takes back with nothing of it recorded.
+    let drops_prefix = class == EditClass::GodotUndo && insert_like;
+    if !matches!(class, EditClass::GodotTyping | EditClass::Other) && !drops_prefix {
         // A mapping prefix Godot typed stays as typed, so the record holds
         // it before the edit that undoes or replaces it.
         session.engine_mut().commit_host_prefix();
