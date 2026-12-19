@@ -748,7 +748,7 @@ mod godot_impl {
 
     impl<'a> EditorHost for GodotEditorHost<'a> {
         fn get_text(&self) -> String {
-            self.0.get_text().to_string()
+            crate::bridge::code_edit_ext::read_text(self.0).to_string()
         }
 
         fn current_script_path(&self) -> Option<String> {
@@ -787,7 +787,7 @@ mod godot_impl {
             let mut script =
                 attached_script(self.0).inspect_err(|e| log::debug!("file::save refused: {e}"))?;
 
-            let text = self.0.get_text();
+            let text = crate::bridge::code_edit_ext::read_text(self.0);
             script.set_source_code(&text);
 
             let save_path = match explicit_path {

@@ -45,6 +45,8 @@ pub(crate) const SHADER_PAIRS: &[(&str, &str)] = &[
 /// `GodotHost` with a `MockTextEdit` where the `Gd<CodeEdit>` was.
 struct MockHost {
     editor: MockTextEdit,
+    /// The Output dump of the last `:vimdebug trace`.
+    trace_dump: Option<String>,
     text_cache: String,
     line_index: LineIndex,
     /// Bumped whenever the text cache changes, for vim-core's drift gate.
@@ -55,6 +57,9 @@ struct MockHost {
     /// What `GodotHost` would `godot_warn!` about drift.
     drift_warnings: usize,
     cursor_offset: usize,
+    /// The caret count the engine last saw, as `BufferState` keeps it for
+    /// `GodotHost`.
+    caret_record: crate::state::buffer::BufferState,
     state: ShellState,
     clipboard: MockClipboard,
     scrolloff: i32,
@@ -88,11 +93,13 @@ impl MockHost {
             sync: HostSync::default(),
             drift_warnings: 0,
             cursor_offset: 0,
+            caret_record: crate::state::buffer::BufferState::default(),
             state: ShellState::default(),
             clipboard: MockClipboard::new(),
             scrolloff: 0,
             requests: Vec::new(),
             defer_files: false,
+            trace_dump: None,
             file_requests: Vec::new(),
             switched: false,
             inline_switches: 0,
@@ -212,7 +219,7 @@ impl Document for MockHost {
 impl VimHost for MockHost {
     fn capabilities(&self) -> HostCapabilitySet {
         HostCapabilitySet::FULL
-            .without(HostCapability::NativeInsert)
+            .with(HostCapability::HostTyping)
             .with(HostCapability::KeepHiddenTarget)
     }
 
@@ -237,7 +244,12 @@ impl VimHost for MockHost {
     }
 
     fn providers(&self) -> Providers<'_> {
-        Providers::default().with_fold(&self.editor)
+        let providers = Providers::default().with_fold(&self.editor);
+        if self.editor.types_as_godot() {
+            providers.with_indent(&self.editor)
+        } else {
+            providers
+        }
     }
 
     fn apply_effects(&mut self, effects: &[Effect]) {
@@ -267,6 +279,8 @@ impl VimHost for MockHost {
             &self.text_cache,
         );
         if has_text_mutation {
+            // Counted as `GodotHost::apply_effects` reads it.
+            crate::controller::perf::count(|c| c.text_reads += 1);
             self.text_cache = self.editor.get_text();
             self.line_index = LineIndex::new(&self.text_cache);
             self.generation += 1;
@@ -277,6 +291,53 @@ impl VimHost for MockHost {
             self.editor.get_caret_line(),
             self.editor.get_caret_column(),
         );
+        if self.sync.entry_open {
+            if let Some(target) = sync::cursor_target(effects) {
+                self.sync.cursor_written = Some(target);
+            }
+        }
+    }
+
+    /// `GodotHost::type_key`: the mock types a replayed key when it models
+    /// Godot's typing (`Harness::godot_typing`).
+    fn type_key(
+        &mut self,
+        request: &vim_core::execution::HostTypeRequest,
+    ) -> vim_core::execution::HostTypeOutcome {
+        use vim_core::execution::HostTypeOutcome;
+        let entry_open = self.sync.entry_open;
+        let Self {
+            editor,
+            pass_undo,
+            text_cache,
+            line_index,
+            ..
+        } = self;
+        let outcome = crate::bridge::host_typing::type_key(
+            editor,
+            true,
+            request,
+            |editor| {
+                if entry_open {
+                    pass_undo.open(editor);
+                }
+            },
+            &|line| line_index.line_col_to_byte(text_cache, line, 0),
+        );
+        if let HostTypeOutcome::Typed(edit) = &outcome {
+            let (start, end) = (edit.deleted().start().get(), edit.deleted().end().get());
+            let mut text = std::mem::take(&mut self.text_cache);
+            text.replace_range(start..end, edit.inserted().as_str());
+            assert_eq!(
+                text,
+                self.editor.get_text(),
+                "the typed edit spliced into the cache"
+            );
+            let version = self.editor.get_version();
+            self.adopt_text(text, version);
+            self.refresh_view();
+        }
+        outcome
     }
 
     fn record_internal_undo_node(&mut self, node_id: NodeId, text_before: &str) {
@@ -312,6 +373,17 @@ impl VimHost for MockHost {
                 return RequestDisposition::Completed(crate::host::host_success(request.id()));
             }
         }
+        // As `GodotHost::handle_request` answers it, with the dump kept.
+        if let HostRequest::CustomExCommand { command, .. } = request {
+            if let Some((result, dump)) = crate::controller::vimdebug::answer_host_command(
+                &mut self.state,
+                request.id(),
+                command,
+            ) {
+                self.trace_dump = dump;
+                return RequestDisposition::Completed(result);
+            }
+        }
         // A no-op in `host::dispatch` too: the command line is read from the engine.
         if matches!(request, HostRequest::SyncCommandLine { .. }) {
             return RequestDisposition::Completed(crate::host::host_success(request.id()));
@@ -340,7 +412,9 @@ impl SyncPort for MockTextEdit {
         MockTextEdit::has_redo(self)
     }
 
+    /// Counted as `code_edit_ext::read_text` counts the CodeEdit's read.
     fn text(&self) -> String {
+        crate::controller::perf::count(|c| c.text_reads += 1);
         self.get_text()
     }
 
@@ -390,6 +464,14 @@ impl SyncPort for MockTextEdit {
 
     fn indent(&self) -> crate::controller::indent::Indent {
         self.indent
+    }
+
+    fn popup_open(&self) -> bool {
+        self.popup_open
+    }
+
+    fn take_popup_opened(&mut self) -> bool {
+        std::mem::take(&mut self.popup_opened)
     }
 }
 
@@ -489,7 +571,6 @@ impl Harness {
 
     /// The same on `engine`, such as one a controller loaded configs into.
     pub(crate) fn with_engine(mut engine: VimEngine, text: &str) -> Self {
-        engine.set_shadow_execution(true);
         engine.set_host_owned_options(crate::controller::indent::host_owned());
         let opts = engine.options_mut();
         opts.set_undolevels(Some(crate::state::undo_store::DEFAULT_UNDOLEVELS));
@@ -581,7 +662,7 @@ impl Harness {
     pub(crate) fn escape_pipeline(&mut self) {
         let mut entry = begin_entry(&mut self.session, Reason::Escape);
         for _ in 0..5 {
-            if entry.engine().mode().is_normal() {
+            if crate::controller::left_to_normal(entry.engine()) {
                 break;
             }
             run_key(&mut entry, vim_core::keymap::KeyEvent::escape());
@@ -613,6 +694,116 @@ impl Harness {
                 pairs: engine_pairs.into(),
             }));
         harness
+    }
+
+    /// Godot types in Insert mode as the script editor does
+    /// (`GodotTypes::gdscript`, tabs).
+    pub(crate) fn godot_typing(text: &str) -> Self {
+        let mut harness = Self::new(text);
+        harness
+            .editor_mut()
+            .set_godot_types(crate::testing::mock_text_edit::GodotTypes::gdscript(
+                false, 4,
+            ));
+        harness
+    }
+
+    /// [`Self::godot_typing`] with `config` sourced, as a user vimrc.
+    pub(crate) fn godot_typing_with(config: &str, text: &str) -> Self {
+        let mut engine = VimEngine::new();
+        let _ = crate::config::source_text(&mut engine, config);
+        let mut harness = Self::with_engine(engine, text);
+        harness
+            .editor_mut()
+            .set_godot_types(crate::testing::mock_text_edit::GodotTypes::gdscript(
+                false, 4,
+            ));
+        harness
+    }
+
+    /// The buffer is left as `detach` leaves it: the prefix Godot typed is
+    /// kept, the mapping timeout runs, then the mode exits.
+    pub(crate) fn detach_like(&mut self) {
+        let mut entry = begin_entry(&mut self.session, Reason::Timeout);
+        entry.engine_mut().commit_host_prefix();
+        drop(entry);
+        self.finish_entry();
+        self.timeout();
+        self.escape_pipeline();
+    }
+
+    /// Keys routed as `process_cycle` routes them: a key the engine leaves
+    /// to Godot in Insert mode is noted and Godot types it, and the deferred
+    /// `caret_changed` that follows runs before the next key.
+    pub(crate) fn type_keys(&mut self, keys: &str) {
+        self.type_keys_with(keys, true);
+    }
+
+    /// [`Self::type_keys`] with every key in one frame: no `caret_changed`
+    /// runs between them, so each key's pull takes the key before it.
+    pub(crate) fn type_keys_fast(&mut self, keys: &str) {
+        self.type_keys_with(keys, false);
+    }
+
+    fn type_keys_with(&mut self, keys: &str, deferred: bool) {
+        for key in parse_keys_from_string(keys) {
+            let session = &mut self.session;
+            session.host_mut().state.globals_mut().clear_message();
+            let mut entry = begin_entry(session, Reason::Key);
+            let Some(class) = host_types(&mut entry, key) else {
+                run_key(&mut entry, key);
+                drop(entry);
+                self.finish_entry();
+                continue;
+            };
+            let mode = entry.engine().mode();
+            let typed = crate::state::sync::NotedKey { key, class };
+            let popup = entry.host().port().popup_open();
+            sync::note_host_key(
+                &mut entry,
+                mode.is_insert() || mode.is_replace(),
+                popup,
+                Some(typed),
+            );
+            drop(entry);
+            self.finish_entry();
+            godot_handles(self.editor_mut(), key);
+            if deferred && !sync::view_is_agreed(self.session.host_mut()) {
+                self.caret_step(Route::Caret);
+            }
+        }
+    }
+
+    /// The editor lost focus: `VimController::note_focus_lost`.
+    pub(crate) fn focus_lost(&mut self) {
+        sync::note_focus_lost(&mut self.session);
+    }
+
+    /// Read-backs that found Godot's caret elsewhere.
+    pub(crate) fn read_backs(&self) -> u64 {
+        self.session.host().sync.read_backs
+    }
+
+    /// One entry that writes the caret to each of `targets` (line, column),
+    /// then runs `end` with the entry still open, as a key's last effect.
+    pub(crate) fn caret_writes(
+        &mut self,
+        targets: &[(i32, i32)],
+        end: impl FnOnce(&mut MockTextEdit),
+    ) -> u64 {
+        let mut entry = begin_entry(&mut self.session, Reason::Key);
+        for &(line, col) in targets {
+            let text = entry.host().text().to_owned();
+            let offset = LineIndex::new(&text).line_col_to_byte(&text, line, col);
+            entry.host_mut().apply_effects(&[Effect::SetCursor {
+                offset: Offset::new(offset),
+            }]);
+        }
+        let mid_key = entry.host().sync.read_backs;
+        end(&mut entry.host_mut().editor);
+        drop(entry);
+        self.finish_entry();
+        mid_key
     }
 
     /// Feed keys in Vim notation, one engine pass per key. Fails on an
@@ -668,7 +859,11 @@ impl Harness {
         if entry.engine().has_pending_mapping()
             && !crate::controller::completion::continues_pending_mapping(entry.engine(), key)
         {
-            crate::controller::drain_timeout(&mut entry);
+            if entry.engine().has_host_prefix() {
+                entry.engine_mut().commit_host_prefix();
+            } else {
+                crate::controller::drain_timeout(&mut entry);
+            }
         }
         run_key(&mut entry, key);
         drop(entry);
@@ -694,7 +889,7 @@ impl Harness {
 
     /// `VimController::note_host_key`.
     pub(crate) fn note_host_key(&mut self, insert_like: bool, popup_open: bool) {
-        sync::note_host_key(&mut self.session, insert_like, popup_open);
+        sync::note_host_key(&mut self.session, insert_like, popup_open, None);
     }
 
     /// The mapping timer fired: `VimController::resolve_mapping_timeout`,
@@ -1067,6 +1262,15 @@ impl Harness {
         self.session.engine()
     }
 
+    /// What the last `:vimdebug trace` printed to Output.
+    pub(crate) fn trace_dump(&self) -> Option<&str> {
+        self.session.host().trace_dump.as_deref()
+    }
+
+    pub(crate) fn shell_state_mut(&mut self) -> &mut crate::state::ShellState {
+        &mut self.session.host_mut().state
+    }
+
     pub(crate) fn engine_mut(&mut self) -> &mut VimEngine {
         self.session.engine_mut()
     }
@@ -1135,10 +1339,167 @@ impl Harness {
     }
 }
 
+/// The class of a key `process_cycle_impl` routes to Godot to type, with
+/// its mapping prefix resolved and noted as there.
+fn host_types(
+    entry: &mut Entry<'_, MockHost>,
+    key: vim_core::keymap::KeyEvent,
+) -> Option<crate::controller::route::HostKeyClass> {
+    use crate::controller::route::{self, Decision, KeyRoute};
+    let claim = route::resolve_host_prefix(entry.engine_mut(), key);
+    let host = entry.host();
+    let mut facts = route::RouteFacts::read(
+        entry.engine(),
+        key,
+        &std::collections::HashSet::new(),
+        route::GodotFacts::default(),
+        true,
+        Some((host.text(), host.cursor_offset())),
+    );
+    facts.extra_carets = host.editor.get_caret_count() > 1;
+    if let Some(claim) = claim {
+        facts.claim = claim;
+    }
+    let Decision::Route(decided) = route::route_key(&facts) else {
+        return None;
+    };
+    let route = route::note_prefix(entry.engine_mut(), &facts, decided);
+    let caret = entry.host().port().caret();
+    entry
+        .host_mut()
+        .shell_state()
+        .trace_mut()
+        .push(crate::controller::trace::record(&facts, route, caret));
+    match route {
+        KeyRoute::HostTypes(class) => Some(class),
+        KeyRoute::Godot | KeyRoute::Swallow => {
+            entry.engine_mut().commit_host_prefix();
+            None
+        }
+        KeyRoute::Engine => None,
+    }
+}
+
+/// What Godot does with a key it is given in Insert mode: the mock's model
+/// of its typing, and its caret moves (Shift extends a selection).
+fn godot_handles(editor: &mut MockTextEdit, key: vim_core::keymap::KeyEvent) {
+    use crate::bridge::godot_rules::NewLine;
+    use vim_core::keymap::{Key, Modifiers};
+    let shift = key.modifiers().contains(Modifiers::SHIFT);
+    match key.key() {
+        Key::Enter => editor.godot_new_line(NewLine::Split),
+        Key::Home => editor.godot_home(),
+        Key::Delete => editor.godot_delete(),
+        Key::Backspace => editor.godot_backspace(),
+        Key::Tab if shift => editor.godot_unindent_lines(),
+        Key::Tab => editor.godot_do_indent(),
+        Key::Left | Key::Right | Key::Up | Key::Down | Key::End => {
+            let from = (editor.get_caret_line(), editor.get_caret_column());
+            let origin = SyncPort::selection(editor).map_or(from, |s| s.origin);
+            let len = |line: i32| codec::usize_to_i32(editor.get_line(line).chars().count());
+            let last = editor.get_line_count() - 1;
+            let to = match key.key() {
+                Key::Left if from.1 > 0 => (from.0, from.1 - 1),
+                Key::Left if from.0 > 0 => (from.0 - 1, len(from.0 - 1)),
+                Key::Right if from.1 < len(from.0) => (from.0, from.1 + 1),
+                Key::Right if from.0 < last => (from.0 + 1, 0),
+                Key::Up if from.0 > 0 => (from.0 - 1, from.1.min(len(from.0 - 1))),
+                Key::Down if from.0 < last => (from.0 + 1, from.1.min(len(from.0 + 1))),
+                Key::End => (from.0, len(from.0)),
+                _ => from,
+            };
+            if shift {
+                SyncPort::select(editor, origin, to);
+            } else {
+                SyncPort::deselect(editor);
+                SyncPort::set_caret(editor, to);
+            }
+        }
+        _ => {
+            if let Some(c) = key.as_char() {
+                editor.godot_type_char(c);
+            }
+        }
+    }
+}
+
+/// `process::import_godot_carets_into_engine` for the mock: carets added to
+/// or removed from the mock editor since the last key reach the engine.
+fn import_carets(entry: &mut Entry<'_, MockHost>) {
+    use crate::multi_cursor::sync::{compute_import_action, ImportAction};
+    use vim_core::execution::MultiCursorContext;
+    use vim_core::state::MultiCursorCommand;
+    let host = entry.host();
+    let last = host.caret_record.last_caret_count();
+    let action = compute_import_action(&host.editor, last, &host.line_index, &host.text_cache);
+    let (clear, offsets) = match action {
+        ImportAction::NoChange => return,
+        ImportAction::AddCursors(offsets) => (false, offsets),
+        ImportAction::FullResync(offsets) => (true, offsets),
+    };
+    let text = host.text_cache.clone();
+    let line_count = host.line_index.line_count();
+    let cursor = host.cursor_offset;
+    let count = codec::i32_to_usize(host.editor.get_caret_count());
+    let (engine, host) = entry.engine_and_host_mut();
+    engine.sync_primary_cursor(cursor);
+    let ctx = MultiCursorContext {
+        text: &text,
+        search_pattern: None,
+        line_count,
+    };
+    if clear {
+        let _ = engine.execute_multi_cursor(&MultiCursorCommand::ClearSecondary, &ctx);
+    }
+    for offset in offsets {
+        let _ =
+            engine.execute_multi_cursor(&MultiCursorCommand::AddCursor(Offset::new(offset)), &ctx);
+    }
+    host.caret_record.set_last_caret_count(count);
+}
+
+/// `process::sync_multi_cursors_to_godot` for the mock, carets only: the
+/// engine's carets written back after a key, the secondaries removed when
+/// the engine is down to one.
+fn write_back_carets(entry: &mut Entry<'_, MockHost>) {
+    let (engine, host) = entry.engine_and_host_mut();
+    let selections = engine.state().multi_cursor().selections();
+    let at = |offset: usize| {
+        let lc = host.line_index.byte_to_line_col(&host.text_cache, offset);
+        (
+            codec::i32_to_usize(lc.line),
+            codec::i32_to_usize(lc.col),
+            offset,
+        )
+    };
+    if selections.len() <= 1 {
+        if host.caret_record.last_caret_count() > 1 {
+            let (line, col, _) = at(selections.primary().head().get());
+            TextEditorPort::remove_secondary_carets(&mut host.editor);
+            host.editor.set_caret_line(codec::usize_to_i32(line));
+            host.editor.set_caret_column(codec::usize_to_i32(col));
+            host.caret_record.set_last_caret_count(1);
+        }
+        return;
+    }
+    let positions: Vec<_> = selections
+        .ranges()
+        .iter()
+        .map(|r| at(r.head().get()))
+        .collect();
+    crate::multi_cursor::sync::sync_cursors_to_editor(
+        &positions,
+        &mut host.editor,
+        &mut host.caret_record,
+    );
+}
+
 /// `process_cycle_impl`'s engine call, `:close` included.
 fn run_key(entry: &mut Entry<'_, MockHost>, key: vim_core::keymap::KeyEvent) {
     use vim_core::execution::host_api::{DeferredAction, WindowNavAction};
+    import_carets(entry);
     let result = entry.process_key(key);
+    write_back_carets(entry);
     for action in &result.deferred_actions {
         if matches!(action, DeferredAction::WindowNav(WindowNavAction::Close))
             && entry.host().defer_files

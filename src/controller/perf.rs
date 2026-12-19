@@ -107,6 +107,7 @@ impl PerfTracker {
     pub(crate) fn reset(&mut self) {
         self.count = 0;
         self.cursor = 0;
+        reset_counts();
     }
 
     /// `drift_nodes` is the attached editor's count (`HostSync`).
@@ -115,7 +116,7 @@ impl PerfTracker {
         let (p50, p95, p99, max) = self.percentiles();
         format!(
             ":perf ({} frames)\n  p50: {}\n  p95: {}\n  p99: {}\n  max: {}\n  budget: {}\n  \
-             begin_entry p50: {}\n  drift nodes: {}",
+             begin_entry p50: {}\n  drift nodes: {}\n{}",
             self.count,
             p50,
             p95,
@@ -123,7 +124,112 @@ impl PerfTracker {
             max,
             self.budget_us,
             self.begin_entry_p50(),
-            drift_nodes
+            drift_nodes,
+            counts().report()
+        )
+    }
+}
+
+/// The gate counters of `:perf`, since the last `:perf reset`.
+///
+/// Thread-local: Godot calls the plugin on its main thread only, and each
+/// test runs on its own thread.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct Counts {
+    /// Every read of a CodeEdit's whole text (`read_text`).
+    pub(crate) text_reads: u64,
+    /// Keys Godot typed in Insert mode, as noted.
+    pub(crate) typed_keys: u64,
+    /// Reads made by the pulls that took text Godot typed.
+    pub(crate) typed_reads: u64,
+    /// Keys the engine ran from its typeahead (mappings, macros, `.`) in a
+    /// pass of their own: a mapping's first key runs in the pass of the key
+    /// that completed it, so `Q` mapped to 200 keys drains 199.
+    pub(crate) drained_keys: u64,
+    /// The engine's own whole-text copies over the calls that drained keys.
+    pub(crate) drained_copies: u64,
+    /// Engine passes, one per context the session built, counted where it
+    /// asks the host's `buffer_id`: counts the keys a call drained.
+    pub(crate) passes: u64,
+}
+
+thread_local! {
+    static COUNTS: std::cell::Cell<Counts> = const { std::cell::Cell::new(Counts {
+        text_reads: 0,
+        typed_keys: 0,
+        typed_reads: 0,
+        drained_keys: 0,
+        drained_copies: 0,
+        passes: 0,
+    }) };
+}
+
+pub(crate) fn count(f: impl FnOnce(&mut Counts)) {
+    COUNTS.with(|c| {
+        let mut counts = c.get();
+        f(&mut counts);
+        c.set(counts);
+    });
+}
+
+#[must_use]
+pub(crate) fn counts() -> Counts {
+    COUNTS.with(std::cell::Cell::get)
+}
+
+pub(crate) fn reset_counts() {
+    COUNTS.with(|c| c.set(Counts::default()));
+}
+
+/// At most one whole-text read per Godot-typed key.
+const GET_TEXT_PER_TYPED_KEY: u64 = 1;
+
+impl Counts {
+    /// `:perf gate`'s line: each gate is checked over the keys of its kind
+    /// since `:perf reset`, and a window with no key of either kind fails.
+    #[must_use]
+    pub(crate) fn gate(&self) -> String {
+        let mut failed = Vec::new();
+        if self.typed_keys == 0 && self.drained_keys == 0 {
+            failed.push("no key".to_owned());
+        }
+        if self.typed_reads > self.typed_keys * GET_TEXT_PER_TYPED_KEY {
+            failed.push(format!("{} get_text calls", self.typed_reads));
+        }
+        if self.drained_copies > 0 {
+            failed.push(format!("{} whole-text copies", self.drained_copies));
+        }
+        let verdict = if failed.is_empty() {
+            "pass".to_owned()
+        } else {
+            format!("fail ({})", failed.join(", "))
+        };
+        format!(
+            "perf gate: {verdict}, {} Godot-typed keys, {} drained keys",
+            self.typed_keys, self.drained_keys
+        )
+    }
+
+    fn per(n: u64, d: u64) -> String {
+        n.saturating_mul(100).checked_div(d).map_or_else(
+            || "-".to_owned(),
+            |hundredths| format!("{}.{:02}", hundredths / 100, hundredths % 100),
+        )
+    }
+
+    #[must_use]
+    pub(crate) fn report(&self) -> String {
+        format!(
+            "  get_text per Godot-typed key: {} ({} reads, {} keys; {} reads in all)
+  \
+             whole-text copies per drained key: {} ({} copies, {} keys)",
+            Self::per(self.typed_reads, self.typed_keys),
+            self.typed_reads,
+            self.typed_keys,
+            self.text_reads,
+            Self::per(self.drained_copies, self.drained_keys),
+            self.drained_copies,
+            self.drained_keys,
         )
     }
 }
@@ -215,6 +321,56 @@ mod tests {
         let report = tracker.format_report(2);
         assert!(report.contains("\n  begin_entry p50: 12us"), "{report}");
         assert!(report.contains("\n  drift nodes: 2"), "{report}");
+    }
+
+    #[test]
+    fn the_gate_checks_each_kind_it_has_keys_of() {
+        let mut c = Counts::default();
+        assert_eq!(
+            c.gate(),
+            "perf gate: fail (no key), 0 Godot-typed keys, 0 drained keys"
+        );
+        c.typed_keys = 200;
+        c.typed_reads = 200;
+        assert_eq!(
+            c.gate(),
+            "perf gate: pass, 200 Godot-typed keys, 0 drained keys"
+        );
+        c.typed_reads = 201;
+        c.drained_keys = 200;
+        c.drained_copies = 3;
+        assert_eq!(
+            c.gate(),
+            "perf gate: fail (201 get_text calls, 3 whole-text copies), 200 Godot-typed keys, \
+             200 drained keys"
+        );
+    }
+
+    #[test]
+    fn the_report_divides_in_hundredths() {
+        let c = Counts {
+            text_reads: 410,
+            typed_keys: 200,
+            typed_reads: 201,
+            drained_keys: 0,
+            ..Counts::default()
+        };
+        let report = c.report();
+        assert!(
+            report.contains("per Godot-typed key: 1.00 (201 reads, 200 keys; 410 reads in all)"),
+            "{report}"
+        );
+        assert!(
+            report.contains("per drained key: - (0 copies, 0 keys)"),
+            "{report}"
+        );
+    }
+
+    #[test]
+    fn a_reset_clears_the_counters() {
+        count(|c| c.typed_keys += 3);
+        PerfTracker::new(1, us(1)).reset();
+        assert_eq!(counts(), Counts::default());
     }
 
     #[test]

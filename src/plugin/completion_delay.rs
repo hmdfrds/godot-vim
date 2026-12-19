@@ -89,7 +89,7 @@ impl GodotVimCore {
         };
         if editor.is_visible_in_tree() && !editor.has_ime_text() {
             log::debug!("completion_delay: fired, asking Godot for the popup");
-            editor.request_code_completion();
+            super::own_request(|| editor.request_code_completion());
         }
     }
 

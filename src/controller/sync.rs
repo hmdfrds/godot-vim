@@ -14,15 +14,18 @@ use godot::classes::CodeEdit;
 use godot::prelude::*;
 use vim_core::document::Document;
 use vim_core::effects::Effect;
-use vim_core::execution::{ExternalEditKind, MultiCursorContext, VimHost, VimSession};
-use vim_core::primitives::{Mode, NodeId, UndoCursorStrategy};
+use vim_core::execution::{
+    ExternalEdit, ExternalEditKind, HostCursorCause, MultiCursorContext, VimHost, VimSession,
+};
+use vim_core::keymap::KeyEvent;
+use vim_core::primitives::{Mode, NodeId, Offset, Range, UndoCursorStrategy};
 use vim_core::state::MultiCursorCommand;
 
 use super::indent::{self, Indent};
 use crate::bridge::code_edit_ext::CodeEditExt;
 use crate::bridge::codec::{self, LineIndex};
 use crate::bridge::godot_host::GodotHost;
-use crate::state::sync::{HostNote, HostSync, SavedPoint, SyncRecord};
+use crate::state::sync::{AgreedView, HostNote, HostSync, NotedKey, SavedPoint, SyncRecord};
 use crate::state::ShellState;
 
 /// Godot's `TextEdit::SelectionMode`.
@@ -65,6 +68,10 @@ pub(crate) trait SyncPort {
     fn tag_saved_version(&mut self);
     /// Godot's indent for this editor.
     fn indent(&self) -> Indent;
+    /// The completion popup is open.
+    fn popup_open(&self) -> bool;
+    /// A completion popup opened since the last call, maybe closed again.
+    fn take_popup_opened(&mut self) -> bool;
 }
 
 /// The host side of the agreement: `GodotHost`, and `MockHost` under test.
@@ -125,16 +132,17 @@ pub(crate) enum EditClass {
     Other,
 }
 
-/// The vim-core kind each class is recorded as. Godot typing is classified
-/// but recorded as today, so repeat and macros do not change yet.
-pub(crate) fn kind_for(class: EditClass) -> ExternalEditKind {
+/// The vim-core kind each class is recorded as. Godot's typing is typed;
+/// so is Godot's undo or redo inside Insert or Replace, which stays in the
+/// open undo group with no Vim undo break.
+pub(crate) fn kind_for(class: EditClass, insert_like: bool) -> ExternalEditKind {
     match class {
         EditClass::Completion => ExternalEditKind::Completion,
-        EditClass::GodotUndo
-        | EditClass::GodotRedo
-        | EditClass::GodotTyping
-        | EditClass::Reload
-        | EditClass::Other => ExternalEditKind::HostNotified,
+        EditClass::GodotTyping => ExternalEditKind::Typed,
+        EditClass::GodotUndo | EditClass::GodotRedo if insert_like => ExternalEditKind::Typed,
+        EditClass::GodotUndo | EditClass::GodotRedo | EditClass::Reload | EditClass::Other => {
+            ExternalEditKind::HostNotified
+        }
     }
 }
 
@@ -165,6 +173,12 @@ pub(crate) struct Pulled {
 pub(crate) struct Entry<'a, H: SyncHost> {
     session: &'a mut VimSession<H>,
     nested: bool,
+    /// The whole-text reads the entry's pull made. Only they are the cost
+    /// of the Godot typing it took: a later read in the same entry belongs to
+    /// what the entry runs next (a mapping's retract of its prefix is an
+    /// engine edit, `GodotHost::apply_effects`), which at typing speed runs
+    /// in an entry of its own.
+    pull_reads: u64,
     /// What the entry's catch-up found.
     pub(crate) pulled: Pulled,
 }
@@ -188,11 +202,29 @@ impl<H: SyncHost> Drop for Entry<'_, H> {
             return;
         }
         if !std::thread::panicking() {
+            super::typist::apply(self.session);
+            read_back(self.session);
             saved_point_landing(self.session);
             end_compare(self.session);
+            agree_view(self.session);
+            let pending = self.session.engine().has_pending_mapping();
+            let host = self.session.host_mut();
+            if let Some(view) = host.host_sync().agreed_view {
+                host.shell_state()
+                    .trace_mut()
+                    .entry_ended(view.caret, pending);
+            }
         }
         self.session.host_mut().end_pass_undo();
         self.session.host_mut().host_sync().entry_open = false;
+        if self
+            .pulled
+            .edit
+            .is_some_and(|e| e.class == EditClass::GodotTyping)
+        {
+            let reads = self.pull_reads;
+            super::perf::count(|c| c.typed_reads += reads);
+        }
     }
 }
 
@@ -209,16 +241,23 @@ pub(crate) fn begin_entry<H: SyncHost>(
         return Entry {
             session,
             nested: true,
+            pull_reads: 0,
             pulled: Pulled::default(),
         };
     }
     begin_compare(session);
+    session.host_mut().host_sync().cursor_written = None;
     let mut entry = Entry {
         session,
         nested: false,
+        pull_reads: 0,
         pulled: Pulled::default(),
     };
+    let reads = super::perf::counts().text_reads;
     entry.pulled = pull(&mut entry, reason);
+    entry.pull_reads = super::perf::counts().text_reads - reads;
+    // After an attach the session set the typist from the capabilities.
+    super::typist::apply(&mut entry);
     if let Some(edit) = entry.pulled.edit {
         if matches!(edit.class, EditClass::GodotUndo | EditClass::GodotRedo) {
             log::debug!(
@@ -249,6 +288,71 @@ pub(crate) fn begin_entry<H: SyncHost>(
     }
     entry.host_mut().snapshot_pass_start();
     entry
+}
+
+/// Where the last caret write of `effects` puts the caret.
+pub(crate) fn cursor_target(effects: &[Effect]) -> Option<usize> {
+    effects.iter().rev().find_map(|effect| match effect {
+        Effect::SetCursor { offset } => Some(offset.get()),
+        _ => None,
+    })
+}
+
+/// The entry ends: a caret the engine wrote that Godot put elsewhere (a
+/// clamp) reaches the engine as the host's own move. Once per entry, after
+/// the key's last effect, so a target inside a fold the key opens at its
+/// end is not read back while hidden.
+fn read_back<H: SyncHost>(session: &mut VimSession<H>) {
+    let Some(target) = session.host_mut().host_sync().cursor_written.take() else {
+        return;
+    };
+    let engine = session.engine();
+    let mode = engine.mode();
+    if !(mode.is_normal() || mode.is_insert() || mode.is_replace())
+        || engine.state().multi_cursor().is_active()
+        || engine.key_hold().is_some()
+    {
+        return;
+    }
+    let host = session.host_mut();
+    host.refresh_view();
+    let live = host.cursor_offset();
+    if live == target.min(host.text().len()) {
+        return;
+    }
+    host.host_sync().read_backs += 1;
+    log::debug!("read back: the caret is at {live}, not {target}");
+    let _ = session.apply_host_cursor(Offset::new(live), HostCursorCause::Other);
+}
+
+/// Godot's caret and selection as the entry leaves them, so the deferred
+/// `caret_changed` that finds them unchanged knows the move was godot-vim's.
+/// The popup flags hold only while the popup does: an entry that finds it
+/// closed clears them, so an edit after a popup that closed with nothing
+/// accepted is not taken for typing.
+fn agree_view<H: SyncHost>(session: &mut VimSession<H>) {
+    let host = session.host_mut();
+    let view = live_view(host.port());
+    let popup = host.port().popup_open();
+    if !popup {
+        host.port_mut().take_popup_opened();
+    }
+    let sync = host.host_sync();
+    sync.agreed_view = Some(view);
+    sync.popup_seen = popup;
+}
+
+fn live_view<P: SyncPort>(port: &P) -> AgreedView {
+    AgreedView {
+        caret: port.caret(),
+        selection: port.selection().map(|s| (s.origin, s.caret)),
+    }
+}
+
+/// Godot's caret and selection are where the last entry left them.
+pub(crate) fn view_is_agreed<H: SyncHost>(host: &mut H) -> bool {
+    let view = live_view(host.port());
+    host.host_sync().agreed_view == Some(view)
 }
 
 /// Answer a deferred host request only while the engine still waits for
@@ -497,6 +601,7 @@ fn pull<H: SyncHost>(session: &mut Entry<'_, H>, reason: Reason) -> Pulled {
     let version = host.port().version();
     let saved = host.port().saved_version();
     let record = host.sync_record();
+    let note = record.host_note.take();
     let self_tagged = std::mem::take(&mut record.self_tag_poke);
     let saved_before = record.saved_version.replace(saved);
     let saved_moved = saved_before.is_some_and(|s| s != saved);
@@ -518,10 +623,26 @@ fn pull<H: SyncHost>(session: &mut Entry<'_, H>, reason: Reason) -> Pulled {
         self_tagged,
     });
     let edit = if version != agreed || saved_moved {
-        text_step(session, reason, agreed, version)
+        text_step(session, reason, agreed, version, note)
     } else {
         None
     };
+    if edit.is_none() {
+        noted_caret_step(session, note, agreed);
+    }
+    if let Some(note) = note {
+        let caret = session.host().port().caret();
+        let result = match edit {
+            Some(e) => super::trace::PullResult::Edit(e.class),
+            None if caret == note.caret => super::trace::PullResult::Nothing,
+            None => super::trace::PullResult::Caret,
+        };
+        session
+            .host_mut()
+            .shell_state()
+            .trace_mut()
+            .pulled(note.seq, result, caret);
+    }
     // Godot's own saves keep its history, so a fence is a reload too.
     let reload =
         reason == Reason::Reload || edit.is_some_and(|e| e.class == EditClass::Reload || e.fenced);
@@ -570,17 +691,97 @@ pub(crate) fn pull_text_set<H: SyncHost>(session: &mut VimSession<H>) -> Pulled 
 }
 
 /// Note a key passed to Godot, which may edit the text before the next pull.
+/// `typed` is the key when Godot types it for Insert mode.
 pub(crate) fn note_host_key<H: SyncHost>(
     session: &mut VimSession<H>,
     insert_like: bool,
     popup_open: bool,
+    typed: Option<NotedKey>,
 ) {
+    if typed.is_some() {
+        super::perf::count(|c| c.typed_keys += 1);
+    }
     let version = session.host().agreed_version();
-    session.host_mut().sync_record().host_note = Some(HostNote {
+    let host = session.host_mut();
+    let caret = host.port().caret();
+    let selection = host.port().selection().map(|s| (s.origin, s.caret));
+    let sync = host.host_sync();
+    sync.noted_keys += 1;
+    let seq = sync.noted_keys;
+    host.shell_state().trace_mut().note(version, seq);
+    host.sync_record().host_note = Some(HostNote {
         version,
         insert_like,
         popup_open,
+        seq,
+        typed,
+        caret,
+        selection,
     });
+}
+
+/// An IME composition ran: its commit may come with no key noted.
+pub(crate) fn note_ime<H: SyncHost>(session: &mut VimSession<H>) {
+    session.host_mut().host_sync().ime_seen = true;
+}
+
+/// The editor lost focus.
+pub(crate) fn note_focus_lost<H: SyncHost>(session: &mut VimSession<H>) {
+    session.host_mut().host_sync().focus_lost = true;
+}
+
+/// A key Godot typed moved the caret and left the text alone (an arrow, a
+/// closer typed over): the engine follows it as that key.
+fn noted_caret_step<H: SyncHost>(session: &mut Entry<'_, H>, note: Option<HostNote>, agreed: u32) {
+    let Some((typed, n_caret)) = note
+        .filter(|n| n.version == agreed)
+        .and_then(|n| n.typed.map(|t| (t, n.caret)))
+    else {
+        return;
+    };
+    let mode = session.engine().mode();
+    if !(mode.is_insert() || mode.is_replace()) {
+        return;
+    }
+    log::debug!("pull: {:?} {} moved the caret", typed.class, typed.key);
+    session.host_mut().host_sync().follow = true;
+    if mode.is_insert() && typed.key.as_char().is_some() {
+        // A character typed over a closer: a typed edit that changed no
+        // text, so `.` and a macro being recorded keep the key.
+        let host = session.host_mut();
+        let text = host.text().to_owned();
+        let from = LineIndex::new(&text).line_col_to_byte(&text, n_caret.0, n_caret.1);
+        host.refresh_view();
+        let to = session.host().cursor_offset();
+        if from != to {
+            let edit = ExternalEdit::new(
+                Range::new(Offset::new(from), Offset::new(from)),
+                "",
+                Offset::new(to),
+                ExternalEditKind::Typed,
+            );
+            let _ = session.engine_mut().reconcile_typed_edit(edit, typed.key);
+            return;
+        }
+    }
+    follow_host_caret(session, HostCursorCause::Key(typed.key));
+}
+
+/// The engine follows Godot's caret, and Godot's selection stays: the
+/// effects' dispatch clears it, and Insert keeps it for the key that types
+/// over it.
+pub(crate) fn follow_host_caret<H: SyncHost>(session: &mut VimSession<H>, cause: HostCursorCause) {
+    let host = session.host_mut();
+    host.refresh_view();
+    let at = host.cursor_offset();
+    let kept = host.port().selection();
+    let _ = session.apply_host_cursor(Offset::new(at), cause);
+    if let Some(kept) = kept {
+        let port = session.host_mut().port_mut();
+        if port.caret() == kept.caret && port.selection().is_none() {
+            port.select(kept.origin, kept.caret);
+        }
+    }
 }
 
 fn text_step<H: SyncHost>(
@@ -588,11 +789,15 @@ fn text_step<H: SyncHost>(
     reason: Reason,
     agreed: u32,
     version: u32,
+    note: Option<HostNote>,
 ) -> Option<Edited> {
     let host = session.host_mut();
     let live = host.port().text();
+    let flags = {
+        let sync = host.host_sync();
+        sync.ime_seen || sync.focus_lost || sync.popup_seen
+    };
     let record = host.sync_record();
-    let note = record.host_note.take();
     // A poke whose change was already pulled (attach, `:e!`) never
     // classifies a later change.
     let poke = record.text_set_poke.take().filter(|p| *p > agreed);
@@ -603,6 +808,12 @@ fn text_step<H: SyncHost>(
         host.set_agreed_version(version);
         return None;
     }
+    let flags = host.port_mut().take_popup_opened() || flags;
+    let sync = host.host_sync();
+    sync.ime_seen = false;
+    sync.focus_lost = false;
+    sync.popup_seen = false;
+    let note = note.filter(|n| n.version == agreed);
 
     let class = if reason == Reason::Reload || poke.is_some() {
         EditClass::Reload
@@ -611,10 +822,18 @@ fn text_step<H: SyncHost>(
     } else if version > agreed && version <= max {
         EditClass::GodotRedo
     } else {
-        match note.filter(|n| n.version == agreed) {
+        match note {
+            // A mapping prefix Godot typed with its popup open: typing.
+            Some(n) if n.popup_open && n.typed.is_some() && session.engine().has_host_prefix() => {
+                EditClass::GodotTyping
+            }
             Some(n) if n.popup_open => EditClass::Completion,
             Some(n) if n.insert_like => EditClass::GodotTyping,
-            _ => EditClass::Other,
+            Some(_) => EditClass::Other,
+            None if flags && typing_mode(session) && at_caret(session, &live) => {
+                EditClass::GodotTyping
+            }
+            None => EditClass::Other,
         }
     };
 
@@ -655,10 +874,27 @@ fn text_step<H: SyncHost>(
         .then(|| super::view::visual_before_edit(session))
         .flatten();
     let old = session.host().text().to_owned();
+    let insert_like = mode.is_insert() || mode.is_replace();
+    let typed = note
+        .and_then(|n| n.typed.map(|t| (t, n.selection)))
+        .filter(|_| class == EditClass::GodotTyping);
+    if class == EditClass::GodotTyping && insert_like {
+        session.host_mut().host_sync().follow = true;
+    }
+    // Godot's undo in Insert is reported as typing, and vim-core drops a
+    // waiting prefix it takes back with nothing of it recorded.
+    let drops_prefix = class == EditClass::GodotUndo && insert_like;
+    if !matches!(class, EditClass::GodotTyping | EditClass::Other) && !drops_prefix {
+        // A mapping prefix Godot typed stays as typed, so the record holds
+        // it before the edit that undoes or replaces it.
+        session.engine_mut().commit_host_prefix();
+    }
     if fenced {
         fence(session, live, version);
+    } else if let Some((key, selection)) = typed {
+        reconcile_typed(session, live, version, key.key, selection);
     } else {
-        reconcile(session, live, version, kind_for(class));
+        reconcile(session, live, version, kind_for(class, insert_like));
     }
     if let Some((selection, caret)) = restored {
         if !left_visual && session.engine().mode().is_visual_or_select() {
@@ -675,6 +911,136 @@ fn text_step<H: SyncHost>(
         new_version: version,
         fenced,
     })
+}
+
+/// Insert or Replace, one caret: where an unnoted edit can be typing.
+fn typing_mode<H: SyncHost>(session: &Entry<'_, H>) -> bool {
+    let mode = session.engine().mode();
+    (mode.is_insert() || mode.is_replace()) && !session.engine().state().multi_cursor().is_active()
+}
+
+/// The edit from the agreed text to `live` touches the agreed caret.
+fn at_caret<H: SyncHost>(session: &Entry<'_, H>, live: &str) -> bool {
+    let old = session.host().text();
+    let caret = session.host().cursor_offset();
+    let (start, old_end, _) = changed_span(old, live);
+    start <= caret && caret <= old_end
+}
+
+/// The changed bytes: start, end in `old`, end in `new`.
+fn changed_span(old: &str, new: &str) -> (usize, usize, usize) {
+    let prefix = old
+        .bytes()
+        .zip(new.bytes())
+        .take_while(|(a, b)| a == b)
+        .count();
+    let room = old.len().min(new.len()) - prefix;
+    let suffix = old
+        .bytes()
+        .rev()
+        .zip(new.bytes().rev())
+        .take(room)
+        .take_while(|(a, b)| a == b)
+        .count();
+    (prefix, old.len() - suffix, new.len() - suffix)
+}
+
+/// The edit Godot made for a key it typed, recorded as if the engine had
+/// typed the key: `.` and a macro repeat it. Typed over a selection, the
+/// edit replaces the selection, or reaches past it (Tab indenting the lines
+/// it covers) and is recorded over that selection.
+fn reconcile_typed<H: SyncHost>(
+    session: &mut Entry<'_, H>,
+    live: String,
+    version: u32,
+    key: KeyEvent,
+    selection: Option<((i32, i32), (i32, i32))>,
+) {
+    let old = session.host().text().to_owned();
+    let (line, col) = session.host().port().caret();
+    let live_index = LineIndex::new(&live);
+    let caret_after = live_index.line_col_to_byte(&live, line, col);
+    let selected = selection.map(|(origin, caret)| {
+        let index = LineIndex::new(&old);
+        let a = index.line_col_to_byte(&old, origin.0, origin.1);
+        let b = index.line_col_to_byte(&old, caret.0, caret.1);
+        (a.min(b), a.max(b))
+    });
+    let replaced = selected.and_then(|(start, end)| {
+        let tail = old.len() - end;
+        let fits = live.len() >= start + tail
+            && live.as_bytes()[..start] == old.as_bytes()[..start]
+            && live.as_bytes()[live.len() - tail..] == old.as_bytes()[end..]
+            && live.is_char_boundary(live.len() - tail);
+        fits.then(|| (start, end, live[start..live.len() - tail].to_owned()))
+    });
+    let edit = |start: usize, end: usize, inserted: &str| {
+        ExternalEdit::new(
+            Range::new(Offset::new(start), Offset::new(end)),
+            inserted,
+            Offset::new(caret_after),
+            ExternalEditKind::Typed,
+        )
+    };
+    let engine = session.engine_mut();
+    match (selected, replaced) {
+        (Some(_), Some((start, end, inserted))) => {
+            let _ = engine.reconcile_selected_edit(edit(start, end, &inserted), key);
+        }
+        // Tab or Shift+Tab over a selection indents the lines it covers,
+        // past its ends.
+        (Some((start, end)), None) => {
+            let (mut from, mut old_end, mut new_end) = changed_span(&old, &live);
+            while !old.is_char_boundary(from) {
+                from -= 1;
+            }
+            while !old.is_char_boundary(old_end) {
+                old_end += 1;
+                new_end += 1;
+            }
+            let selection = Range::new(Offset::new(start), Offset::new(end));
+            let _ = engine.reconcile_edit_over_selection(
+                edit(from, old_end, &live[from..new_end]),
+                key,
+                selection,
+            );
+        }
+        (None, _) => {
+            let (start, old_end, new_end) = typed_span(&old, &live, caret_after);
+            let _ = engine.reconcile_typed_edit(edit(start, old_end, &live[start..new_end]), key);
+        }
+    }
+    // The host made the edit: the effects that are left describe it again.
+    session.host_mut().adopt_text(live, version);
+    sync_undo_nodes_after_external_edit(session, &old);
+    collapse_carets(session);
+}
+
+/// The changed span, placed to end at the caret Godot left: a key types
+/// before the caret, and Backspace deletes before it. Start, end in `old`,
+/// end in `new`.
+fn typed_span(old: &str, new: &str, caret_after: usize) -> (usize, usize, usize) {
+    let caret_after = caret_after.min(new.len());
+    let mut suffix = old
+        .bytes()
+        .rev()
+        .zip(new.bytes().rev())
+        .take(new.len() - caret_after)
+        .take_while(|(a, b)| a == b)
+        .count();
+    while !old.is_char_boundary(old.len() - suffix) {
+        suffix -= 1;
+    }
+    let mut prefix = old
+        .bytes()
+        .zip(new.bytes())
+        .take(caret_after.min(old.len() - suffix).min(new.len() - suffix))
+        .take_while(|(a, b)| a == b)
+        .count();
+    while !old.is_char_boundary(prefix) {
+        prefix -= 1;
+    }
+    (prefix, old.len() - suffix, new.len() - suffix)
 }
 
 /// Record the change as one external edit.
@@ -811,7 +1177,7 @@ impl SyncPort for Gd<CodeEdit> {
     }
 
     fn text(&self) -> String {
-        self.get_text().to_string()
+        crate::bridge::code_edit_ext::read_text(self).to_string()
     }
 
     fn caret(&self) -> (i32, i32) {
@@ -875,6 +1241,14 @@ impl SyncPort for Gd<CodeEdit> {
             shiftwidth: self.safe_indent_size(),
             tabstop: self.safe_tab_size(),
         }
+    }
+
+    fn popup_open(&self) -> bool {
+        self.get_code_completion_selected_index() >= 0
+    }
+
+    fn take_popup_opened(&mut self) -> bool {
+        crate::plugin::take_let_through()
     }
 }
 

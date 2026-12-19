@@ -13,9 +13,11 @@
 
 mod android;
 mod attach;
-mod caret_reconcile;
 mod completion_delay;
 mod discovery;
+mod editor_watch;
+pub(crate) use editor_watch::own_request;
+pub(crate) use editor_watch::take_let_through;
 mod file_ops;
 mod floating;
 mod input;
@@ -116,9 +118,6 @@ pub struct GodotVimCore {
     override_notice: crate::settings::overrides::OverrideNotice,
     /// Lazily created on first `:mappings` invocation.
     mapping_dialog: Option<Gd<crate::ui::mapping_dialog::MappingDialog>>,
-    /// Tracks whether a pending `caret_changed` signal was caused by the
-    /// Vim engine (suppress) or an external source like a mouse click (process).
-    caret_reconciler: caret_reconcile::CaretReconciler,
     pending_tooltip: Option<PendingTooltip>,
     tracked_windows: Vec<TrackedWindow>,
     /// True while the engine is actively processing a keystroke.
@@ -209,7 +208,6 @@ impl INode for GodotVimCore {
             settings: None,
             override_notice: crate::settings::overrides::OverrideNotice::default(),
             mapping_dialog: None,
-            caret_reconciler: caret_reconcile::CaretReconciler::new(),
             pending_tooltip: None,
             tracked_windows: Vec::new(),
             processing_key: false,
@@ -963,6 +961,9 @@ impl GodotVimCore {
     /// unless a press gave the focus back before this deferred call.
     #[func]
     fn on_editor_focus_exited(&mut self) {
+        if let Some(controller) = &mut self.controller {
+            controller.note_focus_lost();
+        }
         if self
             .attached_editor
             .as_ref()
@@ -1037,8 +1038,6 @@ impl GodotVimCore {
                 let mode_before = controller.mode();
                 if controller.pull_signal() {
                     log::debug!("on_text_changed: reconciled external text change");
-                    self.caret_reconciler
-                        .expect_vim_move(editor.get_caret_line(), editor.get_caret_column());
                     // Godot's undo leaves Visual, and Visual follows other edits:
                     // the bar and the overlays show it now, not at the next key.
                     let mode = controller.mode();
@@ -1549,9 +1548,8 @@ impl GodotVimCore {
         // plugin state left to explain it. This is the `panic_guard` recovery
         // path the design names explicitly.
         panic_guard("recover:sequence", || self.clear_pending_sequence(), ());
-        // Always reset — trivially infallible, must happen regardless of
-        // whether recovery itself panicked.
-        self.caret_reconciler.reset();
+        // Always reset: must happen regardless of whether recovery itself
+        // panicked.
         self.processing_key = false;
         // Clear pending tooltip directly rather than via cancel_pending_tooltip()
         // because set_process(false) is safe here (poll_pending_tooltip won't

@@ -167,6 +167,18 @@ pub(crate) fn caret_step<H: SyncHost>(entry: &mut Entry<'_, H>, route: Route) ->
     if entry.engine().mode().is_command_line() {
         return false;
     }
+    if entry.engine().has_host_prefix() {
+        // The caret Godot moved by typing the prefix, which this entry's
+        // pull took: the mapping still waits.
+        let typed = entry
+            .pulled
+            .edit
+            .is_some_and(|e| e.class == super::sync::EditClass::GodotTyping);
+        if typed && !gesture.is_open() && entry.host().port().selection().is_none() {
+            return false;
+        }
+        entry.engine_mut().commit_host_prefix();
+    }
     resolve_prefix(entry);
     if gesture.is_open() {
         gesture_step(entry, gesture)
@@ -284,12 +296,8 @@ fn host_step<H: SyncHost>(entry: &mut Entry<'_, H>) -> bool {
         };
     }
     match selection {
-        // Insert keeps 1.10's behaviour: a selection enters Visual.
-        Some(selection) if mode.is_insert() || mode.is_replace() => {
-            let extents = visual_extents(entry.host().text(), &selection, None);
-            enter_visual(entry, extents);
-            true
-        }
+        // Insert keeps it for the key that types over it.
+        Some(_) if mode.is_insert() || mode.is_replace() => adopt_caret(entry),
         Some(selection) => keep_host_selection(entry, selection),
         None => adopt_caret(entry),
     }
@@ -562,19 +570,21 @@ fn keep_host_selection<H: SyncHost>(entry: &mut Entry<'_, H>, selection: GodotSe
 
 /// Take Godot's caret as a Normal move: clamped off the end of the line
 /// (Vim's cursor sits on a character in Normal) and with `curswant` set
-/// from its screen column, so `j` keeps the column across tabs. Reports no
-/// change: a view update would also drop Godot's extra carets.
+/// from its screen column, so `j` keeps the column across tabs. In Insert
+/// and Replace the engine follows it as Vim follows an arrow key. Reports
+/// no change: a view update would also drop Godot's extra carets.
 fn adopt_caret<H: SyncHost>(entry: &mut Entry<'_, H>) -> bool {
     let mode = entry.engine().mode();
     let (line, col) = entry.host().port().caret();
-    if !(mode.is_insert() || mode.is_replace()) {
-        let text = entry.host().text();
-        let len = codec::usize_to_i32(
-            LineIndex::new(text).line_char_count(text, codec::i32_to_usize(line)),
-        );
-        if len > 0 && col >= len {
-            entry.host_mut().port_mut().set_caret((line, len - 1));
-        }
+    if mode.is_insert() || mode.is_replace() {
+        super::sync::follow_host_caret(entry, vim_core::execution::HostCursorCause::Other);
+        return false;
+    }
+    let text = entry.host().text();
+    let len =
+        codec::usize_to_i32(LineIndex::new(text).line_char_count(text, codec::i32_to_usize(line)));
+    if len > 0 && col >= len {
+        entry.host_mut().port_mut().set_caret((line, len - 1));
     }
     entry.host_mut().refresh_view();
     set_curswant(entry);

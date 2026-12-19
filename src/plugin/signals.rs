@@ -104,12 +104,12 @@ mod deferred_delivery_contract {
     //! gdext's generated varcall glue, which only a running Godot invokes.
     //! Scanning source instead follows the precedent in `config::sandbox`.
     //!
-    //! Known limit: both scans stop at `src/plugin/`, which is sound only
-    //! while `connect_deferred` (`pub(super)`) is the single route to a
-    //! deferred connection. A raw `connect_flags(.., ConnectFlags::DEFERRED)`
-    //! written elsewhere is invisible here. Today no `#[func]` outside
-    //! `plugin/mod.rs` takes a `Gd<T>` at all, so that gap cannot currently
-    //! reproduce the bug.
+    //! Known limit: the `#[func]` and helper scans stop at `src/plugin/`,
+    //! which is sound only while `connect_deferred` (`pub(super)`) is the
+    //! single route to a deferred connection. A raw connection anywhere in
+    //! `src`, `connect_flags(.., ConnectFlags::DEFERRED)` included, is
+    //! pinned per file by `raw_connection_sites_are_pinned`. Today no
+    //! `#[func]` outside `plugin/mod.rs` takes a `Gd<T>` at all.
 
     /// May take `Gd<T>` because the argument is `RefCounted`. Godot copies
     /// every deferred argument into the queue as a `Variant`, and a `Variant`
@@ -137,13 +137,13 @@ mod deferred_delivery_contract {
     const PLUGIN_FILES: &[(&str, &str, usize)] = &[
         ("android.rs", include_str!("android.rs"), 0),
         ("attach.rs", include_str!("attach.rs"), 8),
-        ("caret_reconcile.rs", include_str!("caret_reconcile.rs"), 0),
         (
             "completion_delay.rs",
             include_str!("completion_delay.rs"),
             0,
         ),
         ("discovery.rs", include_str!("discovery.rs"), 0),
+        ("editor_watch.rs", include_str!("editor_watch.rs"), 0),
         ("file_ops.rs", include_str!("file_ops.rs"), 0),
         ("floating.rs", include_str!("floating.rs"), 1),
         ("input.rs", include_str!("input.rs"), 0),
@@ -161,17 +161,16 @@ mod deferred_delivery_contract {
         ("source_cmd.rs", include_str!("source_cmd.rs"), 0),
     ];
 
-    /// Production source only, cut at the first column-0 `#[cfg(test)]`.
+    /// Production source only: the test modules cut out, and code after
+    /// them kept (`testing::source_scan`).
     ///
     /// Required, not cosmetic: this module lives in `signals.rs` and scans
     /// `signals.rs`, so without the cut its own prose about deferred
-    /// connections would be counted as deferred connections. Column-0
-    /// specifically, because `processing_guard.rs` has an indented
-    /// `#[cfg(test)]` on a test-only method partway through its production
-    /// code, and cutting there would silently drop the rest of the file.
-    fn production(src: &str) -> &str {
-        src.split_once("\n#[cfg(test)]")
-            .map_or(src, |(head, _)| head)
+    /// connections would be counted as deferred connections. A test-only
+    /// method that is not a module, such as `processing_guard.rs` has,
+    /// stays.
+    fn production(src: &str) -> String {
+        crate::testing::source_scan::production(src)
     }
 
     /// `(name, first `Gd<..>` in the signature)` for every `#[func]` that
@@ -270,7 +269,7 @@ mod deferred_delivery_contract {
     /// handler being tightened back to a typed parameter.
     #[test]
     fn every_func_taking_a_godot_object_has_a_recorded_reason() {
-        let (mut found, parsed) = funcs_taking_gd(production(include_str!("mod.rs")));
+        let (mut found, parsed) = funcs_taking_gd(&production(include_str!("mod.rs")));
         assert!(
             parsed >= 20,
             "scanner parsed only {parsed} #[func] blocks in plugin/mod.rs, so it has stopped \
@@ -293,6 +292,106 @@ mod deferred_delivery_contract {
         );
     }
 
+    /// The immediate connections, pinned per file: the allowlist. An
+    /// immediate slot on the plugin runs inside Godot's call, where a key
+    /// may already hold the plugin and the bind fails, so a new one must
+    /// say why it cannot be deferred or a Rust callable.
+    const IMMEDIATE_SITES: &[(&str, usize)] = &[
+        ("android.rs", 2),
+        ("attach.rs", 2),
+        ("completion_delay.rs", 1),
+        ("floating.rs", 6),
+        ("lifecycle.rs", 5),
+        ("mod.rs", 3),
+        ("signals.rs", 1),
+    ];
+
+    #[test]
+    fn immediate_connection_sites_are_pinned() {
+        for (name, src, _) in PLUGIN_FILES {
+            let actual = production(src).matches("connect_immediate(").count();
+            let allowed = IMMEDIATE_SITES
+                .iter()
+                .find(|(n, _)| n == name)
+                .map_or(0, |(_, count)| *count);
+            assert_eq!(
+                actual, allowed,
+                "{name} now has {actual} `connect_immediate(` occurrences, not {allowed}. A \
+                 slot on the plugin that runs inside an edit or a key fails to bind while \
+                 the plugin is held: use a Rust callable that never binds it (editor_watch.rs)."
+            );
+        }
+    }
+
+    /// Every other way to connect, pinned per file, so a plugin slot cannot
+    /// reach a signal past the two helpers counted above: `.connect(`,
+    /// `connect_flags(`, `connect_ex(`, Godot's own `"connect"` through
+    /// `call`, a typed `.signals()` handle and `Callable::from_object_method`.
+    const RAW_CONNECT_SHAPES: &[&str] = &[
+        ".connect(",
+        "connect_flags(",
+        "connect_ex(",
+        "\"connect\"",
+        ".signals()",
+        "from_object_method(",
+    ];
+    /// Every file under `src`, by its path from `src`: a helper anywhere in
+    /// the crate can be handed a plugin callable.
+    const RAW_CONNECT_SITES: &[(&str, usize)] = &[
+        // A Rust callable linked to the editor, which never binds the
+        // plugin (`the_editor_watches_never_bind_the_plugin`).
+        ("plugin/editor_watch.rs", 1),
+        // A one-shot `process_frame` slot on its own runner object.
+        ("plugin/file_ops.rs", 3),
+        // The bodies of `connect_deferred` and `connect_immediate`.
+        ("plugin/signals.rs", 2),
+        // Slots on the explorer's own prompt.
+        ("navigation/filesystem_explorer.rs", 2),
+        // Slots on the line-number gutter, the dialog and the debugger
+        // themselves, never on the plugin.
+        ("ui/line_numbers.rs", 3),
+        ("ui/mapping_dialog.rs", 11),
+        ("ui/operator_debugger.rs", 1),
+    ];
+
+    fn raw_connections(src: &str) -> usize {
+        RAW_CONNECT_SHAPES
+            .iter()
+            .map(|shape| src.matches(shape).count())
+            .sum()
+    }
+
+    #[test]
+    fn raw_connection_sites_are_pinned() {
+        let sources = crate::testing::source_scan::crate_production_sources();
+        assert!(sources.iter().any(|(n, _)| n == "plugin/signals.rs"));
+        for (name, src) in &sources {
+            let actual = raw_connections(src);
+            let allowed = RAW_CONNECT_SITES
+                .iter()
+                .find(|(n, _)| n == name)
+                .map_or(0, |(_, count)| *count);
+            assert_eq!(
+                actual, allowed,
+                "{name} now has {actual} raw connections, not {allowed}. Connect a plugin \
+                 slot through connect_deferred or connect_immediate, whose sites are pinned, \
+                 or watch the editor with a Rust callable (editor_watch.rs). A slot on an \
+                 object of its own goes in RAW_CONNECT_SITES with the reason."
+            );
+        }
+    }
+
+    /// The watch on the attached editor never binds the plugin: its slot
+    /// is a Rust callable linked to the editor.
+    #[test]
+    fn the_editor_watches_never_bind_the_plugin() {
+        let src = production(include_str!("editor_watch.rs"));
+        assert!(!src.contains(".callable("), "a slot bound to the plugin");
+        assert!(!src.contains("#[func]"));
+        assert!(!src.contains("GodotVimCore"));
+        assert_eq!(src.matches("Callable::from_linked_fn(").count(), 1);
+    }
+
     /// The set of deferred connections, pinned per file.
     ///
     /// This is the only assertion that catches the other half of the rule:
@@ -303,7 +402,8 @@ mod deferred_delivery_contract {
     /// passes; per-file narrows that to one file.
     #[test]
     fn deferred_connection_sites_are_pinned() {
-        let mut modules: Vec<&str> = production(include_str!("mod.rs"))
+        let mod_rs = production(include_str!("mod.rs"));
+        let mut modules: Vec<&str> = mod_rs
             .lines()
             .filter_map(|l| l.strip_prefix("mod ")?.strip_suffix(';'))
             .collect();

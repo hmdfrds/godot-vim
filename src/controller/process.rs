@@ -48,6 +48,7 @@ pub(super) fn process_cycle_impl(
 ) -> PipelineOutcome {
     ctx.transient.operations_this_cycle = 0;
     ctx.key_notice = None;
+    ctx.host_typed = None;
 
     // Messages are one-shot: displayed after the producing keystroke,
     // cleared on the next. Mirrors vim-core's clear_transient().
@@ -58,14 +59,21 @@ pub(super) fn process_cycle_impl(
         return PipelineOutcome::VimdebugStep;
     }
 
+    let extra_carets = editor.get_caret_count() > 1;
     let route_facts = |session: &Entry<'_, GodotHost>, ctx: &ControllerContext| {
-        route::RouteFacts::read(
+        use vim_core::document::Document;
+        use vim_core::execution::VimHost;
+        let host = session.host();
+        let mut facts = route::RouteFacts::read(
             session.engine(),
             key,
             &ctx.passthrough_keys,
             godot,
             ctx.vim_keys_priority,
-        )
+            Some((host.text(), host.cursor_offset())),
+        );
+        facts.extra_carets = extra_carets;
+        facts
     };
     let mut facts = route_facts(session, ctx);
     facts.popup = plan.facts.popup();
@@ -84,11 +92,44 @@ pub(super) fn process_cycle_impl(
         facts.popup_spent = true;
         decision = route::route_key(&facts);
     }
+    // A prefix Godot typed waits: the key resolves it, after the pull.
+    let mut retracts = false;
+    if session.engine().has_host_prefix() {
+        let spent = facts.popup_spent;
+        let claim = route::resolve_host_prefix(session.engine_mut(), key);
+        facts = route_facts(session, ctx);
+        facts.popup = plan.facts.popup();
+        facts.popup_spent = spent;
+        if let Some(claim) = claim {
+            facts.claim = claim;
+            retracts = claim == vim_core::keymap::KeyClaim::Engine;
+        }
+        decision = route::route_key(&facts);
+        if decision == route::Decision::Popup {
+            // Kept as typed, the key is the popup's (1.9.0's flush).
+            if let Some(outcome) = popup_stage(session, ctx, key, editor, &plan) {
+                return outcome;
+            }
+            facts.popup_spent = true;
+            decision = route::route_key(&facts);
+        }
+    }
     ctx.key_notice = route::key_notice(&facts).map(|notice| (facts.key, facts.mode, notice));
     let route = match decision {
         route::Decision::Route(route) => route,
         route::Decision::Popup => route::KeyRoute::Engine,
     };
+    let route = route::note_prefix(session.engine_mut(), &facts, route);
+    let caret = (editor.get_caret_line(), editor.get_caret_column());
+    session
+        .host_mut()
+        .shell_state()
+        .trace_mut()
+        .push(super::trace::record(&facts, route, caret));
+    if matches!(route, route::KeyRoute::Godot | route::KeyRoute::Swallow) {
+        // Godot acts on the key, or nothing does: the prefix stays as typed.
+        session.engine_mut().commit_host_prefix();
+    }
     match route {
         route::KeyRoute::Engine => {}
         route::KeyRoute::Godot | route::KeyRoute::HostTypes(_) => {
@@ -97,6 +138,15 @@ pub(super) fn process_cycle_impl(
                 key,
                 session.engine().mode()
             );
+            if let route::KeyRoute::HostTypes(class) = route {
+                ctx.host_typed = Some(class);
+                if route::host_key_outlives_popup(key) {
+                    use crate::bridge::code_edit_ext::CodeEditExt;
+                    if editor.completion_popup_open() {
+                        editor.cancel_code_completion();
+                    }
+                }
+            }
             return PipelineOutcome::Passthrough;
         }
         route::KeyRoute::Swallow => {
@@ -113,7 +163,8 @@ pub(super) fn process_cycle_impl(
 
     // Capture pre-processing state for debug summary and IME lifecycle.
     let mode_before = session.engine().mode();
-    let cursor_before = (editor.get_caret_line(), editor.get_caret_column());
+    // Godot's caret has not moved since the route's record read it.
+    let cursor_before = caret;
     let total_start = std::time::Instant::now();
 
     // ── Pre-processing setup ────────────────────────────────────────
@@ -144,9 +195,18 @@ pub(super) fn process_cycle_impl(
     }
 
     // ── CORE: session.process_key(key) ──────────────────────────────
+    let (counts_before, copies_before) = (perf::counts(), session.whole_text_copies());
     let result = session.process_key(key);
+    let passes = perf::counts().passes - counts_before.passes;
+    count_drained(
+        passes.saturating_sub(1),
+        session.whole_text_copies() - copies_before,
+    );
     let consumed = result.consumed;
     cancel_popup_behind_a_hold(session, editor);
+    if retracts {
+        cancel_popup_after_retract(editor);
+    }
 
     ctx.transient.operations_this_cycle = ctx.transient.operations_this_cycle.saturating_add(1);
 
@@ -277,9 +337,27 @@ fn handle_host_pending_ui_action(
                 ":perf reset",
             );
         }
+        PendingUiAction::PerfGate => {
+            let msg = perf::counts().gate();
+            crate::effects::messages::handle_show_message(
+                session.host_mut().state_mut().globals_mut(),
+                &msg,
+            );
+        }
         PendingUiAction::Vimdebug(cmd) => {
             handle_vimdebug_command(session, ctx, &cmd);
         }
+    }
+}
+
+/// `:perf`'s drained-key counters, for a call that ran `drained` keys from
+/// the typeahead and made `copies` whole-text copies.
+fn count_drained(drained: u64, copies: u64) {
+    if drained > 0 {
+        perf::count(|c| {
+            c.drained_keys += drained;
+            c.drained_copies += copies;
+        });
     }
 }
 
@@ -336,7 +414,12 @@ pub(super) fn resolve_mapping_timeout_impl(
     // Gap 2: Import mouse-added carets before processing.
     import_godot_carets_into_engine(session);
 
+    let copies_before = session.whole_text_copies();
     let drained = drain_timeout(session);
+    count_drained(
+        u64::from(drained),
+        session.whole_text_copies() - copies_before,
+    );
     ctx.transient.operations_this_cycle =
         ctx.transient.operations_this_cycle.saturating_add(drained);
 
@@ -449,6 +532,9 @@ fn popup_stage(
     if session.engine().has_pending_mapping() {
         if completion::continues_pending_mapping(session.engine(), key) {
             popup_key = false;
+        } else if session.engine().has_host_prefix() {
+            // Godot typed the prefix already: it stays, typed once.
+            session.engine_mut().commit_host_prefix();
         } else {
             resolve_mapping_timeout_impl(session, ctx, editor);
             let mode = session.engine().mode();
@@ -504,6 +590,16 @@ fn cancel_popup_behind_a_hold(session: &Entry<'_, GodotHost>, editor: &mut Gd<Co
     if hold.is_some_and(|h| h != vim_core::keymap::KeyHold::PendingMapping)
         && editor.completion_popup_open()
     {
+        editor.cancel_code_completion();
+    }
+}
+
+/// The mapping a prefix Godot typed completed has run: the popup Godot
+/// opened for the typed text goes, and so does the one its completion timer
+/// would still open for it.
+fn cancel_popup_after_retract(editor: &mut Gd<CodeEdit>) {
+    use crate::bridge::code_edit_ext::CodeEditExt;
+    if editor.completion_popup_open() {
         editor.cancel_code_completion();
     }
 }
@@ -575,7 +671,7 @@ fn apply_step_effect_to_host(
 ) {
     use vim_core::effects::Effect;
 
-    let text = editor.get_text().to_string();
+    let text = crate::bridge::code_edit_ext::read_text(editor).to_string();
     let li = crate::bridge::codec::LineIndex::new(&text);
     let doc = crate::bridge::codec::DocumentView::new(&text, &li);
 
@@ -892,6 +988,13 @@ pub(crate) fn finish_engine_pass(
     session
         .host_mut()
         .follow_completion(mode.is_insert() || mode.is_replace(), typed);
+}
+
+/// Normal mode with nothing left to leave: the Insert an Insert `<C-o>`
+/// returns to is still pending in Normal (its command may wait for a save),
+/// and Esc ends it (normal.c `nv_esc()` clears `restart_edit`).
+pub(crate) fn left_to_normal(engine: &vim_core::execution::VimEngine) -> bool {
+    engine.mode().is_normal() && engine.state().return_to().is_none()
 }
 
 /// The host's undo bookkeeping at the end of an engine entry, balanced by

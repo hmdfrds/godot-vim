@@ -72,6 +72,8 @@ impl GodotVimCore {
         // `set_input_as_handled()` window, letting keystrokes leak to Godot.
         let gui_callable = self.base().callable("handle_gui_input");
         connect_immediate(&mut editor, SIG_GUI_INPUT, &gui_callable);
+        super::editor_watch::attach(&mut editor);
+        self.sync_completion_watch();
 
         // caret_changed fires mid-edit, so DEFERRED avoids re-entrancy into
         // the Vim engine while text mutations are in progress.
@@ -148,7 +150,7 @@ impl GodotVimCore {
         if let Some(controller) = &mut self.controller {
             let snap = controller.ui_snapshot(new_id);
             EngineOutcome::with_snapshot(snap, crate::controller::PipelineOutcome::Passthrough)
-                .apply_ui_update(&mut self.ui, &mut editor, &mut self.caret_reconciler);
+                .apply_ui_update(&mut self.ui, &mut editor);
         }
 
         // Scrollbar instances are stable across attach/detach -- Godot does not
@@ -197,10 +199,6 @@ impl GodotVimCore {
 
                 self.cancel_pending_tooltip();
 
-                // Reset so outstanding expectations from this editor don't suppress
-                // legitimate caret_changed events on the next editor.
-                self.caret_reconciler.reset();
-
                 // Discard any unconsumed yank highlight so it doesn't flash on the
                 // next editor's first ui_snapshot(). Matches the substitute_preview
                 // pattern (cleared via pipeline exit / force_cleanup).
@@ -238,6 +236,7 @@ impl GodotVimCore {
 
                 let gui_callable = self.base().callable("handle_gui_input");
                 safe_disconnect(&mut editor, SIG_GUI_INPUT, &gui_callable);
+                super::editor_watch::detach();
 
                 let caret_callable = self.base().callable("on_caret_changed");
                 safe_disconnect(&mut editor, SIG_CARET_CHANGED, &caret_callable);
@@ -284,6 +283,7 @@ impl GodotVimCore {
                 // Re-validate after resolution because the keystroke pipeline dispatches
                 // effects that could theoretically free the editor (tab-close race).
                 if let Some(controller) = &mut self.controller {
+                    controller.commit_host_prefix();
                     controller.resolve_mapping_timeout(&mut editor);
 
                     if !editor.is_instance_valid() {

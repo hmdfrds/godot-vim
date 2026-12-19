@@ -58,7 +58,9 @@ pub(crate) trait TypingPort {
     /// Godot can type into it now: focused, editable, no composition open,
     /// one caret.
     fn can_type(&self) -> bool;
-    fn text(&self) -> String;
+    fn line_count(&self) -> i32;
+    /// Line `line`, without its line break.
+    fn line(&self, line: i32) -> String;
     /// Caret line and column, in chars.
     fn caret(&self) -> (i32, i32);
     /// Select from `origin` to the caret at `caret`.
@@ -74,12 +76,18 @@ pub(crate) trait TypingPort {
 
 /// Type `request` through `port`. `ready` is whether the key that runs the
 /// engine is the CodeEdit's own (`KeyStage::GuiInput`); `before` runs once
-/// Godot will type, before it does.
+/// Godot will type, before it does. `line_start` is the byte offset of a
+/// line's start in the text before the key.
+///
+/// Only the lines the key can change are read: the caret's and the
+/// selection's, one more on each side (Backspace at column 0 joins the line
+/// above), never the whole document.
 pub(crate) fn type_key<P: TypingPort + ?Sized>(
     port: &mut P,
     ready: bool,
     request: &HostTypeRequest,
     before: impl FnOnce(&mut P),
+    line_start: &dyn Fn(i32) -> usize,
 ) -> HostTypeOutcome {
     let Some(stroke) = Stroke::of(request.key()) else {
         return HostTypeOutcome::Unsupported;
@@ -87,11 +95,18 @@ pub(crate) fn type_key<P: TypingPort + ?Sized>(
     if !ready || !port.can_type() {
         return HostTypeOutcome::Unsupported;
     }
-    let text_before = port.text();
+    let caret = port.caret();
+    let origin = match request {
+        HostTypeRequest::Selected { other_end, .. } => Some(move_chars(port, caret, *other_end)),
+        _ => None,
+    };
+    let count_before = port.line_count();
+    let low = origin.map_or(caret.0, |o| o.0.min(caret.0));
+    let high = origin.map_or(caret.0, |o| o.0.max(caret.0));
+    let mut span = ((low - 1).max(0), (high + 1).min(count_before - 1));
+    let mut text_before = span_text(port, span.0, span.1);
     before(port);
-    if let HostTypeRequest::Selected { other_end, .. } = request {
-        let caret = port.caret();
-        let origin = move_chars(&text_before, caret, *other_end);
+    if let Some(origin) = origin {
         port.select(origin, caret);
     }
     let handled = match stroke {
@@ -113,10 +128,50 @@ pub(crate) fn type_key<P: TypingPort + ?Sized>(
     if !handled {
         return HostTypeOutcome::Rejected;
     }
-    let text_after = port.text();
+    let grown = port.line_count() - count_before;
     let (line, col) = port.caret();
-    let caret_after = byte_of(&text_after, line, col);
-    HostTypeOutcome::Typed(edit_between(&text_before, &text_after, caret_after))
+    let mut last_after = span.1 + grown;
+    // The caret left the lines read: the lines between are unchanged, so
+    // they read the same before and after.
+    if line < span.0 {
+        let above = span_text(port, line, span.0 - 1);
+        text_before = format!("{above}\n{text_before}");
+        span.0 = line;
+    }
+    if line > last_after {
+        let below = span_text(port, last_after + 1, line);
+        text_before = format!("{text_before}\n{below}");
+        last_after = line;
+    }
+    let text_after = span_text(port, span.0, last_after);
+    let caret_after = byte_of(&text_after, line - span.0, col);
+    let edit = edit_between(&text_before, &text_after, caret_after);
+    HostTypeOutcome::Typed(shifted(&edit, line_start(span.0)))
+}
+
+/// Lines `first..=last` joined by line breaks.
+fn span_text<P: TypingPort + ?Sized>(port: &P, first: i32, last: i32) -> String {
+    let mut text = String::new();
+    for line in first..=last {
+        if line > first {
+            text.push('\n');
+        }
+        text.push_str(&port.line(line));
+    }
+    text
+}
+
+/// `edit` with its offsets moved `by` bytes on.
+fn shifted(edit: &ExternalEdit, by: usize) -> ExternalEdit {
+    ExternalEdit::new(
+        Range::new(
+            Offset::new(edit.deleted().start().get() + by),
+            Offset::new(edit.deleted().end().get() + by),
+        ),
+        edit.inserted().as_str(),
+        Offset::new(edit.caret_after().get() + by),
+        ExternalEditKind::Typed,
+    )
 }
 
 /// The one edit that turns `before` into `after`, at char boundaries.
@@ -143,6 +198,12 @@ pub(crate) fn edit_between(before: &str, after: &str, caret_after: usize) -> Ext
     )
 }
 
+/// Byte offset of the start of `line` in `text`.
+#[cfg(test)]
+pub(crate) fn line_start(text: &str, line: i32) -> usize {
+    byte_of(text, line, 0)
+}
+
 /// Byte offset of char column `col` on `line`, clamped as Godot clamps.
 fn byte_of(text: &str, line: i32, col: i32) -> usize {
     let line = usize::try_from(line).unwrap_or(0);
@@ -162,23 +223,42 @@ fn byte_of(text: &str, line: i32, col: i32) -> usize {
             .map_or(line_text.len(), |(i, _)| i)
 }
 
-/// The position `end` chars from `caret` in `text`, line breaks counted.
-fn move_chars(text: &str, caret: (i32, i32), end: SelectionEnd) -> (i32, i32) {
-    let at = text[..byte_of(text, caret.0, caret.1)].chars().count();
-    let target = match end {
-        SelectionEnd::Before(n) => at.saturating_sub(n as usize),
-        SelectionEnd::After(n) => (at + n as usize).min(text.chars().count()),
-    };
-    let (mut line, mut col) = (0, 0);
-    for c in text.chars().take(target) {
-        if c == '\n' {
-            line += 1;
-            col = 0;
-        } else {
-            col += 1;
+/// The position `end` chars from `caret`, line breaks counted, read line
+/// by line from the caret's.
+fn move_chars<P: TypingPort + ?Sized>(
+    port: &P,
+    caret: (i32, i32),
+    end: SelectionEnd,
+) -> (i32, i32) {
+    let len = |line: i32| i32::try_from(port.line(line).chars().count()).unwrap_or(i32::MAX);
+    let (mut line, mut col) = (caret.0, caret.1.min(len(caret.0)));
+    match end {
+        SelectionEnd::Before(n) => {
+            let mut n = i32::try_from(n).unwrap_or(i32::MAX);
+            while n > col && line > 0 {
+                n -= col + 1;
+                line -= 1;
+                col = len(line);
+            }
+            (line, (col - n).max(0))
+        }
+        SelectionEnd::After(n) => {
+            let mut n = i32::try_from(n).unwrap_or(i32::MAX);
+            let last = port.line_count() - 1;
+            loop {
+                let room = len(line) - col;
+                if n <= room {
+                    return (line, col + n);
+                }
+                if line >= last {
+                    return (line, len(line));
+                }
+                n -= room + 1;
+                line += 1;
+                col = 0;
+            }
         }
     }
-    (line, col)
 }
 
 /// The attached CodeEdit as a [`TypingPort`].
@@ -195,8 +275,12 @@ impl TypingPort for CodeEditTyping<'_> {
             && editor.get_viewport().is_some()
     }
 
-    fn text(&self) -> String {
-        self.0.get_text().to_string()
+    fn line_count(&self) -> i32 {
+        self.0.get_line_count()
+    }
+
+    fn line(&self, line: i32) -> String {
+        self.0.get_line(line).to_string()
     }
 
     fn caret(&self) -> (i32, i32) {
@@ -253,6 +337,7 @@ mod tests {
         ready: bool,
         handles: bool,
         calls: Vec<&'static str>,
+        reads: std::cell::Cell<usize>,
     }
 
     impl FakeEditor {
@@ -264,10 +349,11 @@ mod tests {
                 ready: true,
                 handles: true,
                 calls: Vec::new(),
+                reads: std::cell::Cell::new(0),
             }
         }
 
-        fn line(&mut self) -> &mut String {
+        fn cur(&mut self) -> &mut String {
             &mut self.lines[self.caret.0 as usize]
         }
 
@@ -278,12 +364,16 @@ mod tests {
                 .map_or(line.len(), |(i, _)| i)
         }
 
+        fn text(&self) -> String {
+            self.lines.join("\n")
+        }
+
         fn take_selection(&mut self) {
             if let Some(origin) = self.selection.take() {
                 assert_eq!(origin.0, self.caret.0, "one-line selections only");
                 let (from, to) = (origin.1.min(self.caret.1), origin.1.max(self.caret.1));
                 let (a, b) = (self.byte(from), self.byte(to));
-                self.line().replace_range(a..b, "");
+                self.cur().replace_range(a..b, "");
                 self.caret.1 = from;
             }
         }
@@ -293,8 +383,12 @@ mod tests {
         fn can_type(&self) -> bool {
             self.ready
         }
-        fn text(&self) -> String {
-            self.lines.join("\n")
+        fn line_count(&self) -> i32 {
+            self.lines.len() as i32
+        }
+        fn line(&self, line: i32) -> String {
+            self.reads.set(self.reads.get() + 1);
+            self.lines[line as usize].clone()
         }
         fn caret(&self) -> (i32, i32) {
             self.caret
@@ -315,7 +409,7 @@ mod tests {
             } else {
                 c.to_string()
             };
-            self.line().insert_str(at, &typed);
+            self.cur().insert_str(at, &typed);
             self.caret.1 += 1;
             true
         }
@@ -330,15 +424,15 @@ mod tests {
                 return;
             }
             let (a, b) = (self.byte(col - 1), self.byte(col));
-            let pair = self.line()[a..].starts_with("()");
+            let pair = self.cur()[a..].starts_with("()");
             let end = if pair { b + 1 } else { b };
-            self.line().replace_range(a..end, "");
+            self.cur().replace_range(a..end, "");
             self.caret.1 -= 1;
         }
         fn indent(&mut self) {
             self.calls.push("indent");
             let at = self.byte(self.caret.1);
-            self.line().insert(at, '\t');
+            self.cur().insert(at, '\t');
             self.caret.1 += 1;
         }
         fn unindent(&mut self) {
@@ -347,6 +441,17 @@ mod tests {
         fn accept(&mut self) {
             self.calls.push("accept");
         }
+    }
+
+    /// `type_key` with the line starts of the text before the key.
+    fn type_in(
+        ed: &mut FakeEditor,
+        ready: bool,
+        request: &HostTypeRequest,
+        before: impl FnOnce(&mut FakeEditor),
+    ) -> HostTypeOutcome {
+        let text = ed.text();
+        type_key(ed, ready, request, before, &|line| line_start(&text, line))
     }
 
     fn typed(edit: HostTypeOutcome) -> (usize, usize, String, usize) {
@@ -369,7 +474,7 @@ mod tests {
     fn a_char_is_typed_with_godots_own_pair() {
         let mut ed = FakeEditor::new("\tprint", (0, 6));
         let mut opened = 0;
-        let outcome = type_key(&mut ed, true, &key('('), |_| opened += 1);
+        let outcome = type_in(&mut ed, true, &key('('), |_| opened += 1);
         assert_eq!(typed(outcome), (6, 6, "()".into(), 7));
         assert_eq!(ed.text(), "\tprint()");
         assert_eq!(opened, 1);
@@ -380,7 +485,7 @@ mod tests {
     fn backspace_is_godots_backspace() {
         let mut ed = FakeEditor::new("\tfoo()", (0, 5));
         let request = HostTypeRequest::Key(KeyEvent::new(Key::Backspace, Modifiers::NONE));
-        let outcome = type_key(&mut ed, true, &request, |_| {});
+        let outcome = type_in(&mut ed, true, &request, |_| {});
         assert_eq!(typed(outcome), (4, 6, String::new(), 4));
         assert_eq!(ed.text(), "\tfoo");
         assert_eq!(ed.calls, ["backspace", "accept"]);
@@ -391,11 +496,11 @@ mod tests {
         let mut ed = FakeEditor::new("ab", (0, 2));
         let tab = HostTypeRequest::Key(KeyEvent::new(Key::Tab, Modifiers::NONE));
         assert_eq!(
-            typed(type_key(&mut ed, true, &tab, |_| {})),
+            typed(type_in(&mut ed, true, &tab, |_| {})),
             (2, 2, "\t".into(), 3)
         );
         let stab = HostTypeRequest::Key(KeyEvent::new(Key::Tab, Modifiers::SHIFT));
-        let _ = type_key(&mut ed, true, &stab, |_| {});
+        let _ = type_in(&mut ed, true, &stab, |_| {});
         assert_eq!(ed.calls.last(), Some(&"accept"));
         assert!(ed.calls.contains(&"unindent"));
     }
@@ -408,7 +513,7 @@ mod tests {
             key: KeyEvent::char('x'),
         };
         assert_eq!(
-            typed(type_key(&mut ed, true, &request, |_| {})),
+            typed(type_in(&mut ed, true, &request, |_| {})),
             (4, 7, "x".into(), 5)
         );
         assert_eq!(ed.text(), "foo x");
@@ -423,7 +528,7 @@ mod tests {
             let mut ed = FakeEditor::new("x", (0, 1));
             ed.ready = can_type;
             let mut opened = false;
-            let outcome = type_key(&mut ed, ready, &key('('), |_| opened = true);
+            let outcome = type_in(&mut ed, ready, &key('('), |_| opened = true);
             assert_eq!(outcome, HostTypeOutcome::Unsupported);
             assert!(!opened);
             assert!(ed.calls.is_empty());
@@ -432,7 +537,7 @@ mod tests {
         let mut ed = FakeEditor::new("x", (0, 1));
         let enter = HostTypeRequest::Key(KeyEvent::enter());
         assert_eq!(
-            type_key(&mut ed, true, &enter, |_| {}),
+            type_in(&mut ed, true, &enter, |_| {}),
             HostTypeOutcome::Unsupported
         );
     }
@@ -444,7 +549,7 @@ mod tests {
         let mut ed = FakeEditor::new("x", (0, 1));
         ed.handles = false;
         assert_eq!(
-            type_key(&mut ed, true, &key('a'), |_| {}),
+            type_in(&mut ed, true, &key('a'), |_| {}),
             HostTypeOutcome::Rejected
         );
         assert_eq!(ed.calls, ["push", "accept"]);
@@ -463,13 +568,61 @@ mod tests {
         assert_eq!(edit.inserted().as_str(), "\t");
     }
 
+    /// A key deep in a long script reads the lines around the caret only,
+    /// and its edit is at the document's offsets.
+    #[test]
+    fn a_key_reads_only_the_lines_it_can_change() {
+        let text: Vec<String> = (0..200).map(|i| format!("line {i}")).collect();
+        let text = text.join("\n");
+        let mut ed = FakeEditor::new(&text, (100, 4));
+        let at = line_start(&text, 100) + 4;
+        assert_eq!(
+            typed(type_in(&mut ed, true, &key('x'), |_| {})),
+            (at, at, "x".into(), at + 1)
+        );
+        assert!(ed.reads.get() <= 8, "{} lines read", ed.reads.get());
+        let mut ed = FakeEditor::new(&text, (100, 4));
+        let request = HostTypeRequest::Selected {
+            other_end: SelectionEnd::Before(2),
+            key: KeyEvent::char('y'),
+        };
+        let start = line_start(&text, 100) + 2;
+        assert_eq!(
+            typed(type_in(&mut ed, true, &request, |_| {})),
+            (start, start + 2, "y".into(), start + 1)
+        );
+        assert_eq!(
+            move_chars(&ed, (100, 4), SelectionEnd::Before(6)),
+            (99, 6),
+            "an end in the line above"
+        );
+    }
+
     #[test]
     fn a_selection_end_counts_line_breaks() {
         assert_eq!(
-            move_chars("ab\ncd", (1, 1), SelectionEnd::Before(3)),
+            move_chars(
+                &FakeEditor::new("ab\ncd", (0, 0)),
+                (1, 1),
+                SelectionEnd::Before(3)
+            ),
             (0, 1)
         );
-        assert_eq!(move_chars("ab\ncd", (0, 1), SelectionEnd::After(3)), (1, 1));
-        assert_eq!(move_chars("ab", (0, 1), SelectionEnd::After(9)), (0, 2));
+        assert_eq!(
+            move_chars(
+                &FakeEditor::new("ab\ncd", (0, 0)),
+                (0, 1),
+                SelectionEnd::After(3)
+            ),
+            (1, 1)
+        );
+        assert_eq!(
+            move_chars(
+                &FakeEditor::new("ab", (0, 0)),
+                (0, 1),
+                SelectionEnd::After(9)
+            ),
+            (0, 2)
+        );
     }
 }

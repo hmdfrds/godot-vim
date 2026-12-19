@@ -23,8 +23,9 @@ pub(crate) struct CodeEditPort<'a>(
 // No comments on individual methods — see `port.rs` for the trait-level docs.
 
 impl TextEditorPort for CodeEditPort<'_> {
+    #[cfg(debug_assertions)]
     fn get_text(&self) -> String {
-        self.0.get_text().to_string()
+        crate::bridge::code_edit_ext::read_text(self.0).to_string()
     }
 
     fn get_line(&self, line: i32) -> String {
@@ -296,7 +297,7 @@ impl IdeCapable for CodeEditPort<'_> {
     }
 
     fn request_code_completion(&mut self, force: bool) {
-        self.0.request_code_completion_ex().force(force).done();
+        crate::plugin::own_request(|| self.0.request_code_completion_ex().force(force).done());
     }
 
     fn arm_code_completion(&mut self) {

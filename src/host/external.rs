@@ -218,7 +218,7 @@ pub(super) fn handle_reindent(
     );
 
     // Convert the engine's byte range to a Godot line number.
-    let full_text = editor.get_text().to_string();
+    let full_text = crate::bridge::code_edit_ext::read_text(editor).to_string();
     let mut start_byte = range.start().get().min(full_text.len());
     // Snap to UTF-8 char boundary to avoid panic on multi-byte characters.
     while start_byte > 0 && !full_text.is_char_boundary(start_byte) {

@@ -69,7 +69,7 @@ impl CompletionOps for CompletionPort<'_> {
     }
 
     fn request(&mut self, force: bool) {
-        self.editor.request_code_completion_ex().force(force).done();
+        crate::plugin::own_request(|| self.editor.request_code_completion_ex().force(force).done());
     }
 
     fn select(&mut self, index: i32) {
@@ -186,7 +186,7 @@ fn confirm_and_reconcile_completion(
     editor: &mut Gd<CodeEdit>,
     replace: bool,
 ) {
-    let before_text = editor.get_text().to_string();
+    let before_text = crate::bridge::code_edit_ext::read_text(editor).to_string();
     let single_caret = editor.get_caret_count() == 1;
     let caret_before = bridge::codec::LineIndex::new(&before_text).line_col_to_byte(
         &before_text,
@@ -202,7 +202,7 @@ fn confirm_and_reconcile_completion(
     // host.text() reflects post-completion state for undo node sync.
     session.host_mut().invalidate_cache();
 
-    let after_text = editor.get_text().to_string();
+    let after_text = crate::bridge::code_edit_ext::read_text(editor).to_string();
     let after_index = bridge::codec::LineIndex::new(&after_text);
     let after_byte = after_index.line_col_to_byte(
         &after_text,

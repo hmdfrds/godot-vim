@@ -32,6 +32,7 @@ cargo build --release --locked
 | `--notes` | the pins and their reasons per version, as Markdown for release notes |
 | `--corpus [--out DIR]` | record the vanilla typing corpus into `corpus/<godot>.jsonl` (or into DIR); see "Typing corpus" |
 | `--realtime` | drop `--fixed-fps 60`; a diagnostic, never for recording or CI |
+| `--profile engine-insert` | every case with the hidden setting `plugins/GodotVim/debug/engine_insert` on, so the engine types Insert mode as 1.x did; the pins are in `known-failures-engine-insert.txt`, and `--bless` rewrites that file. Not with `--record` or `--corpus` |
 
 Every local binary in turn:
 `for g in ~/.cache/godot-bins/Godot_v*; do ./scripts/godot-suite.sh --godot "$g"; done`.
@@ -122,8 +123,10 @@ Harness steps, none of them a Vim key name:
 | `<snap:NAME>` | take a snapshot |
 | `<confirm>` | `CodeEdit.confirm_code_completion()`, as a click on a popup row |
 | `<now>` | the next key goes out in the same frame as the step before it |
+| `<same>` | the key before it is pressed and released at once, and the next key goes out in the same frame: `a<same>b<same>c` reaches Godot as one frame, so no deferred signal runs between the keys |
 | `<set:NAME>` | apply `sets[NAME]`, wait 90 frames, then notify every node of the change, as the Settings dialog does; `plugins/GodotVim/enabled` off and on runs godot-vim's disable and enable |
 | `<reopen>` | open `main.gd` again, as a double click in the FileSystem dock does, and wait for godot-vim to attach; later steps and snapshots use that tab (`gd` cases only) |
+| `<away>` | switch the script editor to `res://two.gd` (fixture `save-two`) and focus it, so godot-vim detaches from `main.gd`; `<reopen>` comes back (`gd` cases only) |
 | `<E-key>` | the key as a key-repeat event |
 | `<undo>`, `<redo>` | `CodeEdit.undo()`, `redo()`, as Edit > Undo and the context menu call them |
 | `<reloadclear>` | `main.gd`'s text on disk into the CodeEdit with `set_text`, then `clear_undo_history()` and `tag_saved_version()` in the same frame, as Godot opens a shader or text file (`text_shader_editor.cpp` `set_edited_code`) |

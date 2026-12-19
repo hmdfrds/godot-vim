@@ -63,6 +63,7 @@ pub(crate) enum PendingUiAction {
     PanelCommand(vim_core::VimString),
     PerfReport,
     PerfReset,
+    PerfGate,
     /// Start Code Complete Delay for the caret on `line`; the timer is a
     /// node on `GodotVimCore`.
     ArmCompletion {
@@ -234,7 +235,7 @@ impl Document for GodotHost {
 impl VimHost for GodotHost {
     fn capabilities(&self) -> HostCapabilitySet {
         HostCapabilitySet::FULL
-            .without(HostCapability::NativeInsert)
+            .with(HostCapability::HostTyping)
             .with(HostCapability::KeepHiddenTarget)
     }
 
@@ -244,6 +245,13 @@ impl VimHost for GodotHost {
 
     fn viewport(&self) -> ViewportInfo {
         self.viewport
+    }
+
+    /// The trait's `None`. vim-core asks only in `VimSession::build_context`,
+    /// once per engine pass, so `:perf` counts the passes here.
+    fn buffer_id(&self) -> Option<vim_core::primitives::BufferId> {
+        crate::controller::perf::count(|c| c.passes += 1);
+        None
     }
 
     fn selection(&self) -> Option<SelectionRange> {
@@ -332,7 +340,7 @@ impl VimHost for GodotHost {
 
         // Refresh text cache and cursor if text was mutated.
         if has_text_mutation {
-            *text_cache = editor.get_text().to_string();
+            *text_cache = crate::bridge::code_edit_ext::read_text(editor).to_string();
             *line_index = LineIndex::new(text_cache);
             *cached_version = editor.get_version();
         }
@@ -343,6 +351,11 @@ impl VimHost for GodotHost {
             editor.get_caret_line(),
             editor.get_caret_column(),
         );
+        if sync.entry_open {
+            if let Some(target) = crate::controller::sync::cursor_target(effects) {
+                sync.cursor_written = Some(target);
+            }
+        }
     }
 
     /// Godot types the replayed key, inside the pass's undo step.
@@ -353,10 +366,15 @@ impl VimHost for GodotHost {
         );
         let ready = self.key_stage == Some(super::host_typing::KeyStage::GuiInput);
         let entry_open = self.sync.entry_open;
+        if self.cached_version != self.editor.get_version() {
+            self.invalidate_cache();
+        }
         let Self {
             editor,
             pending_ui_actions,
             pass_undo,
+            text_cache,
+            line_index,
             ..
         } = self;
         let outcome = super::host_typing::type_key(
@@ -368,10 +386,23 @@ impl VimHost for GodotHost {
                     pass_undo.open(&mut CodeEditPort(typing.0, pending_ui_actions));
                 }
             },
+            &|line| line_index.line_col_to_byte(text_cache, line, 0),
         );
-        if !matches!(outcome, HostTypeOutcome::Unsupported) {
-            self.invalidate_cache();
-            self.refresh_from_editor();
+        match &outcome {
+            HostTypeOutcome::Typed(edit) => {
+                // The cache takes the edit: no whole-text read per typed key.
+                let (start, end) = (edit.deleted().start().get(), edit.deleted().end().get());
+                let mut text = std::mem::take(&mut self.text_cache);
+                text.replace_range(start..end, edit.inserted().as_str());
+                let version = self.editor.get_version();
+                self.adopt_text_cache(text, version);
+                self.refresh_from_editor();
+            }
+            HostTypeOutcome::Rejected => {
+                self.invalidate_cache();
+                self.refresh_from_editor();
+            }
+            _ => {}
         }
         outcome
     }
@@ -536,6 +567,14 @@ impl GodotHost {
         // to execute after VimSession::process_key() returns.
         if let HostRequest::CustomExCommand { meta: _, command } = request {
             let cmd = command.as_str().trim();
+            if let Some((result, dump)) =
+                crate::controller::vimdebug::answer_host_command(&mut self.state, request.id(), cmd)
+            {
+                if let Some(dump) = dump {
+                    godot_print!("{dump}");
+                }
+                return result;
+            }
             match cmd {
                 "mappings" => {
                     self.pending_ui_actions
@@ -554,6 +593,13 @@ impl GodotHost {
                 }
                 "perf" => {
                     self.pending_ui_actions.push(PendingUiAction::PerfReport);
+                    return HostResult::Success {
+                        id: request.id(),
+                        message: None,
+                    };
+                }
+                "perf gate" => {
+                    self.pending_ui_actions.push(PendingUiAction::PerfGate);
                     return HostResult::Success {
                         id: request.id(),
                         message: None,
@@ -613,7 +659,7 @@ impl GodotHost {
     /// Create a new `GodotHost` wrapping the given `Gd<CodeEdit>`.
     #[must_use]
     pub(crate) fn new(editor: Gd<CodeEdit>) -> Self {
-        let text = editor.get_text().to_string();
+        let text = crate::bridge::code_edit_ext::read_text(&editor).to_string();
         let line_index = LineIndex::new(&text);
         let cursor_offset =
             line_index.line_col_to_byte(&text, editor.get_caret_line(), editor.get_caret_column());
@@ -764,7 +810,7 @@ impl GodotHost {
 
     /// Force a full text cache rebuild from the editor.
     pub(crate) fn invalidate_cache(&mut self) {
-        self.text_cache = self.editor.get_text().to_string();
+        self.text_cache = crate::bridge::code_edit_ext::read_text(&self.editor).to_string();
         self.line_index = LineIndex::new(&self.text_cache);
         self.cached_version = self.editor.get_version();
     }

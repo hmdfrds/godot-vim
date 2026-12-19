@@ -3,102 +3,19 @@
 # scripts/godot-suite.sh fails when the failing set of the running Godot
 # changes in either direction. Rewrite one version's lines with --bless.
 4.5-stable::comp-replace-fast f1c72395   # Shift+Enter with no popup types a newline (Vim's <S-CR>); Godot before 4.7 binds Shift+Enter to nothing outside the popup
-4.5-stable::ctrl-o-dd e088c1d5   # after Insert <C-o>dd the caret keeps its old column instead of the one dd leaves, so y lands mid-line: bayr, not ybar
-4.5-stable::ctrlz-insert-session f82d3186   # Ctrl+Z after an Insert session undoes its last character, not the session that u undoes
-4.5-stable::ctrlz-typing 59b63568   # Ctrl+Z in Insert undoes the last typed character; Godot undoes the whole typing run
-4.5-stable::ctrlz-typing-fast 59b63568   # Ctrl+Z in Insert undoes the last typed character; Godot undoes the whole typing run
+4.5-stable::ctrl-o-dd c4b95cb2   # dd after Insert <C-o> keeps the cursor's column as with 'nostartofline' (vim-core's default, Neovim's), so it lands on r, the last character of bar, and Insert restarts past it (edit.c edit()): bary; Vim's default 'startofline' puts it on b: ybar
 4.5-stable::doc-k:log   # CanvasItem RID and ObjectDB instances leak at exit after K on 4.5; cause unknown
-4.5-stable::dot-pair 2fd8f90d   # . after i( with Auto Brace Complete on repeats the ( without the closer Godot added
-4.5-stable::j-dot-cbs 88a92e9d   # . replays the typed keys since vim-core 0.11.0-rc.2, and <C-BS> is typed by neither the engine nor Godot in a replay, so the repeat leaves in the word Ctrl+Backspace took out; passes once keys Godot types are recorded as the edit they made
-4.5-stable::j-macro-cbs 88a92e9d   # needs 2.0.0: insert record: the macro replays the text typed before Ctrl+Backspace, not what Ctrl+Backspace left
-4.5-stable::j-macro-pair-comment 31313dd7   # needs 2.0.0: godot typing: ( typed and replayed in a comment gets a closer; Godot adds none in comments
-4.5-stable::pair-before-dot 7e878991   # ( typed right before .bar() gets no closer; Godot adds one
-4.5-stable::pair-docstring cd00a60f   # three double quotes give four quotes; Godot closes the docstring with three more
-4.5-stable::pair-in-comment 9ea60441   # ( typed in a comment gets a closer; Godot adds none in comments
-4.5-stable::undo-ctrl-o b5632be3   # vim-core types the text after Insert <C-o>x outside any undo group: u leaves afoobarc, not afoobc
+4.5-stable::undo-ctrl-o ce915d1f   # each key typed after Insert <C-o>x is its own undo step, outside the Insert's undo group: u takes back the r only (afoobac), not bar (afoobc)
 4.5-stable::undo-insert-session 85cd9be1   # u after an append leaves the caret past the end of the line instead of on its last character
-4.5-stable::x-ctrlz-insert 24640941   # needs 2.0.0: godot typing: Ctrl+Z in Insert undoes the last typed character, not the typing run as Godot does
-4.5-stable::x-ctrlz-insert-session-fast f82d3186   # needs 2.0.0: godot typing: Ctrl+Z after an Insert session undoes its last character, not the session that u undoes
-4.5-stable::x-docstring-bs 1df1e35c   # needs 2.0.0: godot typing: Backspace after three double quotes leaves two quotes; in Godot it removes all of them
-4.5-stable::x-docstring-skip 59b54584   # needs 2.0.0: godot typing: four double quotes stay four; Godot closes the docstring with three more and types the fourth over one
-4.5-stable::x-dot-pair-fast 2fd8f90d   # needs 2.0.0: insert record: . after i( with Auto Brace Complete on repeats the ( without the closer Godot added
-4.5-stable::x-pair-in-string 2e81778a   # needs 2.0.0: godot typing: ( typed in a string gets no closer; Godot adds one
-4.5-stable::x-quote-in-string 9c6696a3   # needs 2.0.0: godot typing: ' typed in a double-quoted string gets a closer; Godot adds none there
-4.5-stable::x-undo-enter 9d34dfb2   # needs 2.0.0: godot typing: Ctrl+Z in Insert undoes the last typed character; Godot undoes the last typing run
 4.5-stable::xp-shift-enter 950733fc   # needs 2.0.0: key route: Shift+Enter types a newline (Vim's <S-CR>); Godot before 4.7 binds Shift+Enter to nothing
-4.5-stable::xv-dot-pair-dot ce4f8241   # needs 2.0.0: godot typing: ( typed and repeated right before .bar() gets no closer; Godot adds one
-4.5-stable::xv-macro-pair-dot ce4f8241   # needs 2.0.0: godot typing: ( typed and replayed right before .bar() gets no closer; Godot adds one
 4.6.3-stable::comp-replace-fast f1c72395   # Shift+Enter with no popup types a newline (Vim's <S-CR>); Godot before 4.7 binds Shift+Enter to nothing outside the popup
-4.6.3-stable::comp-replace-no-stab ebdea036   # after Shift+Tab dedents the line with the popup open, godot-vim opens the popup again at its first row; Godot keeps the highlighted row
-4.6.3-stable::ctrl-o-dd e088c1d5   # after Insert <C-o>dd the caret keeps its old column instead of the one dd leaves, so y lands mid-line: bayr, not ybar
-4.6.3-stable::ctrlz-insert-session f82d3186   # Ctrl+Z after an Insert session undoes its last character, not the session that u undoes
-4.6.3-stable::ctrlz-typing 59b63568   # Ctrl+Z in Insert undoes the last typed character; Godot undoes the whole typing run
-4.6.3-stable::ctrlz-typing-fast 59b63568   # Ctrl+Z in Insert undoes the last typed character; Godot undoes the whole typing run
-4.6.3-stable::dot-pair 2fd8f90d   # . after i( with Auto Brace Complete on repeats the ( without the closer Godot added
-4.6.3-stable::j-dot-cbs 88a92e9d   # . replays the typed keys since vim-core 0.11.0-rc.2, and <C-BS> is typed by neither the engine nor Godot in a replay, so the repeat leaves in the word Ctrl+Backspace took out; passes once keys Godot types are recorded as the edit they made
-4.6.3-stable::j-macro-cbs 88a92e9d   # needs 2.0.0: insert record: the macro replays the text typed before Ctrl+Backspace, not what Ctrl+Backspace left
-4.6.3-stable::j-macro-pair-comment 31313dd7   # needs 2.0.0: godot typing: ( typed and replayed in a comment gets a closer; Godot adds none in comments
-4.6.3-stable::pair-before-dot 7e878991   # ( typed right before .bar() gets no closer; Godot adds one
-4.6.3-stable::pair-docstring cd00a60f   # three double quotes give four quotes; Godot closes the docstring with three more
-4.6.3-stable::pair-in-comment 9ea60441   # ( typed in a comment gets a closer; Godot adds none in comments
-4.6.3-stable::undo-ctrl-o b5632be3   # vim-core types the text after Insert <C-o>x outside any undo group: u leaves afoobarc, not afoobc
+4.6.3-stable::ctrl-o-dd c4b95cb2   # dd after Insert <C-o> keeps the cursor's column as with 'nostartofline' (vim-core's default, Neovim's), so it lands on r, the last character of bar, and Insert restarts past it (edit.c edit()): bary; Vim's default 'startofline' puts it on b: ybar
+4.6.3-stable::undo-ctrl-o ce915d1f   # each key typed after Insert <C-o>x is its own undo step, outside the Insert's undo group: u takes back the r only (afoobac), not bar (afoobc)
 4.6.3-stable::undo-insert-session 85cd9be1   # u after an append leaves the caret past the end of the line instead of on its last character
-4.6.3-stable::x-ctrlz-insert 24640941   # needs 2.0.0: godot typing: Ctrl+Z in Insert undoes the last typed character, not the typing run as Godot does
-4.6.3-stable::x-ctrlz-insert-session-fast f82d3186   # needs 2.0.0: godot typing: Ctrl+Z after an Insert session undoes its last character, not the session that u undoes
-4.6.3-stable::x-docstring-bs 1df1e35c   # needs 2.0.0: godot typing: Backspace after three double quotes leaves two quotes; in Godot it removes all of them
-4.6.3-stable::x-docstring-skip 59b54584   # needs 2.0.0: godot typing: four double quotes stay four; Godot closes the docstring with three more and types the fourth over one
-4.6.3-stable::x-dot-pair-fast 2fd8f90d   # needs 2.0.0: insert record: . after i( with Auto Brace Complete on repeats the ( without the closer Godot added
-4.6.3-stable::x-pair-in-string 2e81778a   # needs 2.0.0: godot typing: ( typed in a string gets no closer; Godot adds one
-4.6.3-stable::x-quote-in-string 9c6696a3   # needs 2.0.0: godot typing: ' typed in a double-quoted string gets a closer; Godot adds none there
-4.6.3-stable::x-undo-enter 9d34dfb2   # needs 2.0.0: godot typing: Ctrl+Z in Insert undoes the last typed character; Godot undoes the last typing run
 4.6.3-stable::xp-shift-enter 950733fc   # needs 2.0.0: key route: Shift+Enter types a newline (Vim's <S-CR>); Godot before 4.7 binds Shift+Enter to nothing
-4.6.3-stable::xv-dot-pair-dot ce4f8241   # needs 2.0.0: godot typing: ( typed and repeated right before .bar() gets no closer; Godot adds one
-4.6.3-stable::xv-macro-pair-dot ce4f8241   # needs 2.0.0: godot typing: ( typed and replayed right before .bar() gets no closer; Godot adds one
-4.7.2-stable::comp-replace-no-stab ebdea036   # after Shift+Tab dedents the line with the popup open, godot-vim opens the popup again at its first row; Godot keeps the highlighted row
-4.7.2-stable::ctrl-o-dd e088c1d5   # after Insert <C-o>dd the caret keeps its old column instead of the one dd leaves, so y lands mid-line: bayr, not ybar
-4.7.2-stable::ctrlz-insert-session f82d3186   # Ctrl+Z after an Insert session undoes its last character, not the session that u undoes
-4.7.2-stable::ctrlz-typing 59b63568   # Ctrl+Z in Insert undoes the last typed character; Godot undoes the whole typing run
-4.7.2-stable::ctrlz-typing-fast 59b63568   # Ctrl+Z in Insert undoes the last typed character; Godot undoes the whole typing run
-4.7.2-stable::dot-pair 2fd8f90d   # . after i( with Auto Brace Complete on repeats the ( without the closer Godot added
-4.7.2-stable::j-dot-cbs 88a92e9d   # . replays the typed keys since vim-core 0.11.0-rc.2, and <C-BS> is typed by neither the engine nor Godot in a replay, so the repeat leaves in the word Ctrl+Backspace took out; passes once keys Godot types are recorded as the edit they made
-4.7.2-stable::j-macro-cbs 88a92e9d   # needs 2.0.0: insert record: the macro replays the text typed before Ctrl+Backspace, not what Ctrl+Backspace left
-4.7.2-stable::j-macro-pair-comment 31313dd7   # needs 2.0.0: godot typing: ( typed and replayed in a comment gets a closer; Godot adds none in comments
-4.7.2-stable::pair-before-dot 7e878991   # ( typed right before .bar() gets no closer; Godot adds one
-4.7.2-stable::pair-docstring cd00a60f   # three double quotes give four quotes; Godot closes the docstring with three more
-4.7.2-stable::pair-in-comment 9ea60441   # ( typed in a comment gets a closer; Godot adds none in comments
-4.7.2-stable::undo-ctrl-o b5632be3   # vim-core types the text after Insert <C-o>x outside any undo group: u leaves afoobarc, not afoobc
+4.7.2-stable::ctrl-o-dd c4b95cb2   # dd after Insert <C-o> keeps the cursor's column as with 'nostartofline' (vim-core's default, Neovim's), so it lands on r, the last character of bar, and Insert restarts past it (edit.c edit()): bary; Vim's default 'startofline' puts it on b: ybar
+4.7.2-stable::undo-ctrl-o ce915d1f   # each key typed after Insert <C-o>x is its own undo step, outside the Insert's undo group: u takes back the r only (afoobac), not bar (afoobc)
 4.7.2-stable::undo-insert-session 85cd9be1   # u after an append leaves the caret past the end of the line instead of on its last character
-4.7.2-stable::x-ctrlz-insert 24640941   # needs 2.0.0: godot typing: Ctrl+Z in Insert undoes the last typed character, not the typing run as Godot does
-4.7.2-stable::x-ctrlz-insert-session-fast f82d3186   # needs 2.0.0: godot typing: Ctrl+Z after an Insert session undoes its last character, not the session that u undoes
-4.7.2-stable::x-docstring-bs 1df1e35c   # needs 2.0.0: godot typing: Backspace after three double quotes leaves two quotes; in Godot it removes all of them
-4.7.2-stable::x-docstring-skip 59b54584   # needs 2.0.0: godot typing: four double quotes stay four; Godot closes the docstring with three more and types the fourth over one
-4.7.2-stable::x-dot-pair-fast 2fd8f90d   # needs 2.0.0: insert record: . after i( with Auto Brace Complete on repeats the ( without the closer Godot added
-4.7.2-stable::x-pair-in-string 2e81778a   # needs 2.0.0: godot typing: ( typed in a string gets no closer; Godot adds one
-4.7.2-stable::x-quote-in-string 9c6696a3   # needs 2.0.0: godot typing: ' typed in a double-quoted string gets a closer; Godot adds none there
-4.7.2-stable::x-undo-enter 9d34dfb2   # needs 2.0.0: godot typing: Ctrl+Z in Insert undoes the last typed character; Godot undoes the last typing run
-4.7.2-stable::xv-dot-pair-dot ce4f8241   # needs 2.0.0: godot typing: ( typed and repeated right before .bar() gets no closer; Godot adds one
-4.7.2-stable::xv-macro-pair-dot ce4f8241   # needs 2.0.0: godot typing: ( typed and replayed right before .bar() gets no closer; Godot adds one
-4.8-rc1::comp-replace-no-stab ebdea036   # after Shift+Tab dedents the line with the popup open, godot-vim opens the popup again; Godot 4.8 closes it once the caret moved past its last filter
-4.8-rc1::ctrl-o-dd e088c1d5   # after Insert <C-o>dd the caret keeps its old column instead of the one dd leaves, so y lands mid-line: bayr, not ybar
-4.8-rc1::ctrlz-insert-session f82d3186   # Ctrl+Z after an Insert session undoes its last character, not the session that u undoes
-4.8-rc1::ctrlz-typing 2bae2777   # Ctrl+Z in Insert undoes the last typed character; Godot undoes the whole typing run
-4.8-rc1::ctrlz-typing-fast 2bae2777   # Ctrl+Z in Insert undoes the last typed character; Godot undoes the whole typing run
-4.8-rc1::dot-pair 2fd8f90d   # . after i( with Auto Brace Complete on repeats the ( without the closer Godot added
-4.8-rc1::j-dot-cbs 88a92e9d   # . replays the typed keys since vim-core 0.11.0-rc.2, and <C-BS> is typed by neither the engine nor Godot in a replay, so the repeat leaves in the word Ctrl+Backspace took out; passes once keys Godot types are recorded as the edit they made
-4.8-rc1::j-macro-cbs 88a92e9d   # needs 2.0.0: insert record: the macro replays the text typed before Ctrl+Backspace, not what Ctrl+Backspace left
-4.8-rc1::j-macro-pair-comment 31313dd7   # needs 2.0.0: godot typing: ( typed and replayed in a comment gets a closer; Godot adds none in comments
-4.8-rc1::pair-before-dot 7e878991   # ( typed right before .bar() gets no closer; Godot adds one
-4.8-rc1::pair-docstring cd00a60f   # three double quotes give four quotes; Godot closes the docstring with three more
-4.8-rc1::pair-in-comment 9ea60441   # ( typed in a comment gets a closer; Godot adds none in comments
-4.8-rc1::undo-ctrl-o b5632be3   # vim-core types the text after Insert <C-o>x outside any undo group: u leaves afoobarc, not afoobc
+4.8-rc1::ctrl-o-dd c4b95cb2   # dd after Insert <C-o> keeps the cursor's column as with 'nostartofline' (vim-core's default, Neovim's), so it lands on r, the last character of bar, and Insert restarts past it (edit.c edit()): bary; Vim's default 'startofline' puts it on b: ybar
+4.8-rc1::undo-ctrl-o ce915d1f   # each key typed after Insert <C-o>x is its own undo step, outside the Insert's undo group: u takes back the r only (afoobac), not bar (afoobc)
 4.8-rc1::undo-insert-session 85cd9be1   # u after an append leaves the caret past the end of the line instead of on its last character
-4.8-rc1::x-ctrlz-insert 24640941   # needs 2.0.0: godot typing: Ctrl+Z in Insert undoes the last typed character, not the typing run as Godot does
-4.8-rc1::x-ctrlz-insert-session-fast f82d3186   # needs 2.0.0: godot typing: Ctrl+Z after an Insert session undoes its last character, not the session that u undoes
-4.8-rc1::x-docstring-bs 1df1e35c   # needs 2.0.0: godot typing: Backspace after three double quotes leaves two quotes; in Godot it removes all of them
-4.8-rc1::x-docstring-skip 59b54584   # needs 2.0.0: godot typing: four double quotes stay four; Godot closes the docstring with three more and types the fourth over one
-4.8-rc1::x-dot-pair-fast 2fd8f90d   # needs 2.0.0: insert record: . after i( with Auto Brace Complete on repeats the ( without the closer Godot added
-4.8-rc1::x-pair-in-string 2e81778a   # needs 2.0.0: godot typing: ( typed in a string gets no closer; Godot adds one
-4.8-rc1::x-quote-in-string 9c6696a3   # needs 2.0.0: godot typing: ' typed in a double-quoted string gets a closer; Godot adds none there
-4.8-rc1::x-undo-enter 9704d5e5   # needs 2.0.0: godot typing: Ctrl+Z in Insert undoes the last typed character; Godot undoes the last typing run
-4.8-rc1::xv-dot-pair-dot ce4f8241   # needs 2.0.0: godot typing: ( typed and repeated right before .bar() gets no closer; Godot adds one
-4.8-rc1::xv-macro-pair-dot ce4f8241   # needs 2.0.0: godot typing: ( typed and replayed right before .bar() gets no closer; Godot adds one

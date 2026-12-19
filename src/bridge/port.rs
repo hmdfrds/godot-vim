@@ -21,6 +21,8 @@ use crate::types::CharLineCol;
 /// `Gd<CodeEdit>` (e.g. `get_line_count`, `has_selection`) are intentionally
 /// omitted to keep the mock surface small.
 pub(crate) trait TextEditorPort {
+    /// The mirror check after an edit batch.
+    #[cfg(debug_assertions)]
     fn get_text(&self) -> String;
     fn get_line(&self, line: i32) -> String;
 

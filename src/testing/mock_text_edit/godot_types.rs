@@ -279,6 +279,11 @@ impl MockTextEdit {
         self
     }
 
+    /// [`Self::with_godot_types`] on a mock in place.
+    pub(crate) fn set_godot_types(&mut self, types: GodotTypes) {
+        self.godot_types = Some(types);
+    }
+
     fn types(&self) -> &GodotTypes {
         self.godot_types
             .as_ref()
@@ -672,8 +677,12 @@ impl TypingPort for MockTextEdit {
         self.godot_types.is_some() && self.carets.len() == 1
     }
 
-    fn text(&self) -> String {
-        self.get_text()
+    fn line_count(&self) -> i32 {
+        self.lines.len() as i32
+    }
+
+    fn line(&self, line: i32) -> String {
+        self.lines[line as usize].clone()
     }
 
     fn caret(&self) -> (i32, i32) {
@@ -689,6 +698,12 @@ impl TypingPort for MockTextEdit {
     }
 
     fn push_char(&mut self, c: char) -> bool {
+        if let Some(left) = &mut self.pushes_handled {
+            if *left == 0 {
+                return false;
+            }
+            *left -= 1;
+        }
         self.godot_type_char(c);
         true
     }
@@ -706,6 +721,106 @@ impl TypingPort for MockTextEdit {
     }
 
     fn accept(&mut self) {}
+}
+
+/// `OwnedGodotIndentProvider` on the mock: Enter, `o` and `O` the engine
+/// types get Godot's rules, read from the rule text as production does.
+impl vim_core::document::IndentProvider for MockTextEdit {
+    fn indent_for_new_line(
+        &self,
+        line: vim_core::primitives::LineNumber,
+    ) -> vim_core::document::IndentResult {
+        let number = usize::from(line);
+        let text = self.lines.get(number).cloned().unwrap_or_default();
+        let indent = if number < self.lines.len() {
+            self.rule_new_line(&text, number, 0, true, NewLine::Below)
+                .indent
+        } else {
+            String::new()
+        };
+        vim_core::document::IndentResult::Simple {
+            indent: vim_core::VimString::from(indent.as_str()),
+            append: None,
+        }
+    }
+
+    fn split_line(
+        &self,
+        at: vim_core::document::RuleText<'_>,
+    ) -> Option<vim_core::document::IndentResult> {
+        let (text, number, col, host_equal) = self.rule_line(&at);
+        let result = self.rule_new_line(text, number, col, host_equal, NewLine::Split);
+        Some(match result.closing {
+            Some(closing) => vim_core::document::IndentResult::IndentOutdent {
+                indent: vim_core::VimString::from(result.indent.as_str()),
+                append: None,
+                closing_indent: vim_core::VimString::from(closing.as_str()),
+            },
+            None => vim_core::document::IndentResult::Simple {
+                indent: vim_core::VimString::from(result.indent.as_str()),
+                append: None,
+            },
+        })
+    }
+
+    fn indent_for_line_above(
+        &self,
+        at: vim_core::document::RuleText<'_>,
+    ) -> Option<vim_core::document::IndentResult> {
+        let (text, number, col, host_equal) = self.rule_line(&at);
+        let result = self.rule_new_line(text, number, col, host_equal, NewLine::Above);
+        Some(vim_core::document::IndentResult::Simple {
+            indent: vim_core::VimString::from(result.indent.as_str()),
+            append: None,
+        })
+    }
+}
+
+impl MockTextEdit {
+    /// The cursor's line in `at`: text, number, char column, and whether
+    /// the mock's line equals it (`RuleLine::of`).
+    fn rule_line<'a>(
+        &self,
+        at: &vim_core::document::RuleText<'a>,
+    ) -> (&'a str, usize, usize, bool) {
+        let cursor = at.cursor.min(at.text.len());
+        let start = at.text[..cursor].rfind('\n').map_or(0, |i| i + 1);
+        let end = at.text[cursor..]
+            .find('\n')
+            .map_or(at.text.len(), |i| cursor + i);
+        let text = &at.text[start..end];
+        let number = at.text[..start].matches('\n').count();
+        let host_equal =
+            end <= at.host_equal_before && self.lines.get(number).is_some_and(|l| l == text);
+        (
+            text,
+            number,
+            at.text[start..cursor].chars().count(),
+            host_equal,
+        )
+    }
+
+    fn rule_new_line(
+        &self,
+        text: &str,
+        number: usize,
+        col: usize,
+        host_equal: bool,
+        at: NewLine,
+    ) -> godot_rules::NewLineIndent {
+        let in_comment = |c: Option<usize>| host_equal && self.is_in_comment(number as i32, c);
+        let close_key = |open: char| {
+            self.types()
+                .close_key(&[open])
+                .map(|close| close.iter().collect::<String>())
+        };
+        godot_rules::new_line(text, col, at, &self.types().rules, &in_comment, &close_key)
+    }
+
+    /// Whether the mock types as Godot, so its rules are the indent provider.
+    pub(crate) fn types_as_godot(&self) -> bool {
+        self.godot_types.is_some()
+    }
 }
 
 #[cfg(test)]

@@ -45,13 +45,6 @@ impl PipelineOutcome {
         )
     }
 
-    pub(crate) fn may_have_moved_cursor(&self) -> bool {
-        // CompletionConsumed always moves the cursor (replaces prefix with
-        // full word). The deferred caret_changed must expect cursor movement
-        // so it isn't falsely treated as an external edit (Fix 4C).
-        matches!(self, Self::CompletionConsumed | Self::EngineConsumed(_))
-    }
-
     pub(crate) fn log_label(&self) -> &'static str {
         match self {
             Self::VimdebugStep => "vimdebug-step",
@@ -139,11 +132,9 @@ mod tests {
             outcome_for(Disposition::Ignore).is_none(),
             "Ignore must go on to the route, not claim the key"
         );
-        // The two obligations the mapping carries downstream: a deferred key
-        // must NOT be marked handled (CodeEdit still needs the event), and a
-        // consumed completion always moved the cursor (Fix 4C).
+        // A deferred key must NOT be marked handled: CodeEdit still needs
+        // the event.
         assert!(!PipelineOutcome::CompletionDeferred.should_mark_handled());
-        assert!(PipelineOutcome::CompletionConsumed.may_have_moved_cursor());
     }
 
     #[test]
@@ -155,17 +146,6 @@ mod tests {
         assert!(PipelineOutcome::Swallowed.should_mark_handled());
         assert!(PipelineOutcome::EngineConsumed(dummy_result()).should_mark_handled());
         assert!(!PipelineOutcome::EngineIgnored(dummy_result()).should_mark_handled());
-    }
-
-    #[test]
-    fn may_have_moved_cursor_truth_table() {
-        assert!(!PipelineOutcome::VimdebugStep.may_have_moved_cursor());
-        assert!(PipelineOutcome::CompletionConsumed.may_have_moved_cursor());
-        assert!(!PipelineOutcome::CompletionDeferred.may_have_moved_cursor());
-        assert!(!PipelineOutcome::Passthrough.may_have_moved_cursor());
-        assert!(!PipelineOutcome::Swallowed.may_have_moved_cursor());
-        assert!(PipelineOutcome::EngineConsumed(dummy_result()).may_have_moved_cursor());
-        assert!(!PipelineOutcome::EngineIgnored(dummy_result()).may_have_moved_cursor());
     }
 
     #[test]

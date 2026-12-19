@@ -42,6 +42,7 @@ pub(crate) fn read_all(settings: &EditorSettings) -> SettingsSnapshot {
             defaults::VIM_KEYS_PRIORITY,
         ),
         back_as_escape: read_bool(settings, keys::BACK_AS_ESCAPE, defaults::BACK_AS_ESCAPE),
+        engine_insert: read_bool(settings, keys::ENGINE_INSERT, false),
         code_complete_enabled: read_bool(
             settings,
             keys::CODE_COMPLETE_ENABLED,

@@ -156,10 +156,14 @@ pub(crate) struct MockTextEdit {
     /// Completion popup calls, in order, and what the popup and caret are on.
     pub(crate) completion_log: Vec<String>,
     pub(crate) popup_open: bool,
+    /// Godot's popup opened since the pull last asked, as the watch sees.
+    pub(crate) popup_opened: bool,
     pub(crate) popup_paths: bool,
     pub(crate) in_string: bool,
     /// `Input.is_mouse_button_pressed(LEFT)`.
     pub(crate) left_button_held: bool,
+    /// Pushes Godot handles before it leaves one unhandled; `None`, all.
+    pub(crate) pushes_handled: Option<usize>,
     /// Godot's indent for this editor: Tabs, size 4, as Godot's defaults.
     pub(crate) indent: crate::controller::indent::Indent,
     /// Godot's `selection_mode`: `select` and `deselect` leave it alone.
@@ -169,6 +173,10 @@ pub(crate) struct MockTextEdit {
 }
 
 impl MockTextEdit {
+    pub(crate) fn get_text(&self) -> String {
+        self.lines.join("\n")
+    }
+
     /// Lines are split on `\n`. An empty string produces a single empty line
     /// (matching Godot's invariant that a document always has at least one line).
     pub(crate) fn new(text: &str) -> Self {
@@ -203,9 +211,11 @@ impl MockTextEdit {
             wrap_width: 0,
             completion_log: Vec::new(),
             popup_open: false,
+            popup_opened: false,
             popup_paths: false,
             in_string: false,
             left_button_held: false,
+            pushes_handled: None,
             indent: crate::controller::indent::Indent {
                 expandtab: false,
                 shiftwidth: 4,
@@ -446,7 +456,7 @@ impl MockTextEdit {
 
         // Godot pads with spaces when inserting past the end of a line.
         let current_line = &self.lines[line_idx];
-        let current_len = current_line.len();
+        let current_len = current_line.chars().count();
         let padded_line = if col > current_len {
             let mut s = current_line.clone();
             s.extend(std::iter::repeat_n(' ', col - current_len));
@@ -455,8 +465,9 @@ impl MockTextEdit {
             current_line.clone()
         };
 
-        let pre = &padded_line[..col];
-        let post = &padded_line[col..];
+        let at = byte_at(&padded_line, col);
+        let pre = &padded_line[..at];
+        let post = &padded_line[at..];
 
         let mut new_lines: Vec<String> = Vec::with_capacity(substrings.len());
         for (i, &substr) in substrings.iter().enumerate() {
@@ -477,7 +488,8 @@ impl MockTextEdit {
         }
 
         let end_line = p_line + (substrings.len() as i32 - 1);
-        let end_col = self.lines[end_line as usize].len() as i32 - post.len() as i32;
+        let end_col =
+            self.lines[end_line as usize].chars().count() as i32 - post.chars().count() as i32;
 
         (end_line, end_col)
     }
@@ -495,8 +507,10 @@ impl MockTextEdit {
         debug_assert!(to_col >= 0, "negative to_col: {}", to_col);
         let removed = self.base_get_text(from_line, from_col, to_line, to_col);
 
-        let pre = self.lines[from_line as usize][..from_col as usize].to_string();
-        let post = self.lines[to_line as usize][to_col as usize..].to_string();
+        let from = &self.lines[from_line as usize];
+        let pre = from[..byte_at(from, from_col as usize)].to_string();
+        let to = &self.lines[to_line as usize];
+        let post = to[byte_at(to, to_col as usize)..].to_string();
 
         if to_line > from_line {
             self.lines
@@ -514,17 +528,19 @@ impl MockTextEdit {
         debug_assert!(to_line >= 0, "negative to_line: {}", to_line);
         debug_assert!(to_col >= 0, "negative to_col: {}", to_col);
         if from_line == to_line {
-            return self.lines[from_line as usize][from_col as usize..to_col as usize].to_string();
+            let line = &self.lines[from_line as usize];
+            return line[byte_at(line, from_col as usize)..byte_at(line, to_col as usize)]
+                .to_string();
         }
 
         let mut result = String::new();
         for line in from_line..=to_line {
             let line_text = &self.lines[line as usize];
             if line == from_line {
-                result.push_str(&line_text[from_col as usize..]);
+                result.push_str(&line_text[byte_at(line_text, from_col as usize)..]);
             } else if line == to_line {
                 result.push('\n');
-                result.push_str(&line_text[..to_col as usize]);
+                result.push_str(&line_text[..byte_at(line_text, to_col as usize)]);
             } else {
                 result.push('\n');
                 result.push_str(line_text);
@@ -706,6 +722,7 @@ impl MockTextEdit {
 impl TextEditorPort for MockTextEdit {
     // ── Text content ────────────────────────────────────────────────────
 
+    #[cfg(debug_assertions)]
     fn get_text(&self) -> String {
         self.lines.join("\n")
     }
@@ -1461,6 +1478,11 @@ impl MockTextEdit {
 // ─── Internal unit tests ────────────────────────────────────────────────────
 // Tests for private methods (base_insert_text, base_remove_text, caret offset)
 // that cannot be reached from bridge_tests/ which only sees pub(crate) API.
+
+/// The byte offset of char column `col` in `line`, its length past the end.
+fn byte_at(line: &str, col: usize) -> usize {
+    line.char_indices().nth(col).map_or(line.len(), |(b, _)| b)
+}
 
 #[cfg(test)]
 mod tests {

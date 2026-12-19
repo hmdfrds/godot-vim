@@ -6,7 +6,9 @@
 //!
 //! 1. a key held by the engine (`key_hold`), except a pending mapping
 //!    prefix, goes to the engine, ahead of the popup: a held key is never a
-//!    popup key;
+//!    popup key; a key that types and starts a longer Insert mapping
+//!    (`KeyClaim::Prefix`, or the claim [`resolve_host_prefix`] gives while
+//!    one waits) is typed by Godot at once;
 //! 2. popup keys ([`Decision::Popup`]: the `editor.completion` overlay and
 //!    Godot's own popup actions; a pending prefix keeps its flush rule
 //!    there);
@@ -106,24 +108,33 @@ pub(crate) struct RouteFacts {
     pub(crate) vim_keys_priority: bool,
     /// The engine leaves Insert typing to the host.
     pub(crate) native_insert: bool,
+    /// Godot has more than one caret.
+    pub(crate) extra_carets: bool,
 }
 
 impl RouteFacts {
-    /// The engine's half of the facts, read inside the entry.
+    /// The engine's half of the facts, read inside the entry. `doc` is the
+    /// text and the caret's byte offset, so a key that completes an
+    /// abbreviation or breaks the line at `'textwidth'` is the engine's.
     pub(crate) fn read(
         engine: &vim_core::execution::VimEngine,
         key: KeyEvent,
         passthrough_keys: &std::collections::HashSet<KeyEvent>,
         godot: GodotFacts,
         vim_keys_priority: bool,
+        doc: Option<(&str, usize)>,
     ) -> Self {
         let mode = engine.mode();
         let normalized = super::process::normalize_key_for_mapping(key);
+        let claim = match doc {
+            Some((text, cursor)) => engine.claim_key_at(key, text, cursor),
+            None => engine.claim_key(key),
+        };
         Self {
             key,
             mode,
             hold: engine.key_hold(),
-            claim: engine.claim_key(key),
+            claim,
             explicit: engine.handler_for_key(key),
             passthrough: passthrough_keys.contains(&key) || passthrough_keys.contains(&normalized),
             maps: engine.could_start_mapping(normalized),
@@ -134,6 +145,7 @@ impl RouteFacts {
             godot,
             vim_keys_priority,
             native_insert: engine.native_insert(),
+            extra_carets: false,
         }
     }
 
@@ -182,6 +194,19 @@ pub(crate) fn is_shift_enter(key: KeyEvent) -> bool {
     key.key() == Key::Enter && key.modifiers() == Modifiers::SHIFT
 }
 
+/// A key Godot types with its popup open that leaves the popup on the old
+/// word: before 4.8 CodeEdit refilters only for printable keys, Left and
+/// Right (code_edit.cpp `gui_input`), so Enter or Tab typed past a popup
+/// that does not take them keeps it open for the next line. Shift+Tab
+/// dedents on the same line, and Godot keeps the popup there.
+pub(crate) fn host_key_outlives_popup(key: KeyEvent) -> bool {
+    match key.key() {
+        Key::Enter => (key.modifiers() & !Modifiers::SHIFT).is_empty(),
+        Key::Tab => key.modifiers().is_empty(),
+        _ => false,
+    }
+}
+
 /// The key the engine gets for a route to it: Shift+Enter in Insert with
 /// no popup is `<CR>`.
 pub(crate) fn engine_key(facts: &RouteFacts) -> KeyEvent {
@@ -197,6 +222,9 @@ pub(crate) fn engine_key(facts: &RouteFacts) -> KeyEvent {
 pub(crate) enum Rule {
     Hold,
     Popup,
+    /// A key that types and starts a longer Insert mapping: Godot types it
+    /// at once and the engine may take it back.
+    Prefix,
     Mapping,
     Sethandler,
     Passthrough,
@@ -217,11 +245,12 @@ pub(crate) fn route_key(f: &RouteFacts) -> Decision {
 /// [`route_key`] and the step that decided it.
 pub(crate) fn decide(f: &RouteFacts) -> (Decision, Rule) {
     use Decision::{Popup, Route};
-    use KeyRoute::{Engine, Godot};
+    use KeyRoute::{Engine, Godot, HostTypes};
 
     let popup_stage = !f.popup_spent;
     match f.hold {
         Some(KeyHold::PendingMapping) if popup_stage && f.popup_key => return (Popup, Rule::Popup),
+        _ if types_prefix(f) => return (Route(HostTypes(HostKeyClass::Typing)), Rule::Prefix),
         Some(_) => return (Route(Engine), Rule::Hold),
         None => {}
     }
@@ -258,6 +287,47 @@ pub(crate) fn decide(f: &RouteFacts) -> (Decision, Rule) {
         return (Route(if to_godot { Godot } else { Engine }), Rule::Claim);
     }
     (Route(unclaimed(f)), Rule::Unclaimed)
+}
+
+/// A `KeyClaim::Prefix` key Godot can type now: one caret, Insert, host
+/// typing on. With extra carets the engine holds it, as before.
+fn types_prefix(f: &RouteFacts) -> bool {
+    f.claim == KeyClaim::Prefix && f.mode.is_insert() && f.native_insert && !f.extra_carets
+}
+
+/// A prefix Godot typed meets `facts.key`: the engine resolves it (vim-core
+/// `resolve_host_prefix`), which keeps it as typed unless the key completes
+/// or extends the mapping. `None` when no such prefix waits or it was kept
+/// as typed: the key's facts are then read again. Otherwise the claim the
+/// key gets, `Engine` (the engine takes the typed text back, then runs the
+/// mapping) or `Prefix` (Godot types it too).
+pub(crate) fn resolve_host_prefix(
+    engine: &mut vim_core::execution::VimEngine,
+    key: KeyEvent,
+) -> Option<KeyClaim> {
+    if !engine.has_host_prefix() {
+        return None;
+    }
+    let claim = engine.resolve_host_prefix(key);
+    engine.has_host_prefix().then_some(claim)
+}
+
+/// The route once decided: a prefix key Godot types is noted first, so the
+/// edit the next pull finds is held aside as the prefix's. A key the engine
+/// will not take as a prefix goes to it.
+pub(crate) fn note_prefix(
+    engine: &mut vim_core::execution::VimEngine,
+    facts: &RouteFacts,
+    route: KeyRoute,
+) -> KeyRoute {
+    if !matches!(route, KeyRoute::HostTypes(_)) || facts.claim != KeyClaim::Prefix {
+        return route;
+    }
+    if engine.note_host_prefix(facts.key) {
+        route
+    } else {
+        KeyRoute::Engine
+    }
 }
 
 /// Whether the engine keeps a key it was routed, even when it does nothing
@@ -337,6 +407,8 @@ fn unclaimed(f: &RouteFacts) -> KeyRoute {
         {
             KeyRoute::Swallow
         }
+        // The engine types at every caret once it has Godot's.
+        Mode::Insert if f.native_insert && f.extra_carets => KeyRoute::Engine,
         Mode::Insert if f.native_insert => KeyRoute::HostTypes(class_of(f.key)),
         _ => KeyRoute::Godot,
     }
@@ -364,11 +436,40 @@ mod tests {
     use vim_core::execution::VimEngine;
 
     fn facts(engine: &VimEngine, key: KeyEvent) -> RouteFacts {
-        RouteFacts::read(engine, key, &HashSet::new(), GodotFacts::default(), true)
+        RouteFacts::read(
+            engine,
+            key,
+            &HashSet::new(),
+            GodotFacts::default(),
+            true,
+            None,
+        )
     }
 
     fn route(engine: &VimEngine, key: KeyEvent) -> Decision {
         route_key(&facts(engine, key))
+    }
+
+    #[test]
+    fn enter_and_tab_typed_by_godot_end_its_popup_shift_tab_keeps_it() {
+        assert!(host_key_outlives_popup(KeyEvent::enter()));
+        assert!(host_key_outlives_popup(KeyEvent::new(
+            Key::Tab,
+            Modifiers::NONE
+        )));
+        assert!(!host_key_outlives_popup(KeyEvent::new(
+            Key::Tab,
+            Modifiers::SHIFT
+        )));
+        assert!(!host_key_outlives_popup(KeyEvent::char('x')));
+        assert!(!host_key_outlives_popup(KeyEvent::new(
+            Key::Backspace,
+            Modifiers::NONE
+        )));
+        assert!(!host_key_outlives_popup(KeyEvent::new(
+            Key::Enter,
+            Modifiers::CTRL
+        )));
     }
 
     fn engine_with(config: &str) -> VimEngine {
@@ -456,6 +557,7 @@ mod tests {
             &keys,
             GodotFacts::default(),
             true,
+            None,
         );
         assert_eq!(route_key(&f), GODOT);
         let engine = engine_with("nnoremap j x");
@@ -465,6 +567,7 @@ mod tests {
             &keys,
             GodotFacts::default(),
             true,
+            None,
         );
         assert_eq!(route_key(&f), ENGINE, "a mapping keeps the key, as in 1.x");
     }
@@ -474,7 +577,7 @@ mod tests {
         let engine = VimEngine::new();
         let keys: HashSet<KeyEvent> = [KeyEvent::char('j')].into();
         let key = KeyEvent::char('\u{043E}').with_latin(Key::Char('j'));
-        let f = RouteFacts::read(&engine, key, &keys, GodotFacts::default(), true);
+        let f = RouteFacts::read(&engine, key, &keys, GodotFacts::default(), true, None);
         assert_eq!(route_key(&f), GODOT);
     }
 
@@ -589,14 +692,14 @@ mod tests {
             KeyEvent::new(Key::Char('v'), Modifiers::CTRL | Modifiers::SHIFT),
         );
         assert_eq!(f.claim, KeyClaim::Host);
-        assert!(!f.native_insert);
-        assert_eq!(route_key(&f), GODOT);
-        let mut on = f;
-        on.native_insert = true;
+        assert!(f.native_insert);
         assert_eq!(
-            route_key(&on),
+            route_key(&f),
             Decision::Route(KeyRoute::HostTypes(HostKeyClass::Typing))
         );
+        let mut off = f;
+        off.native_insert = false;
+        assert_eq!(route_key(&off), GODOT);
     }
 
     /// Godot 4.5 to 4.6 bind Shift+Enter to nothing, so it is the
@@ -732,7 +835,7 @@ mod tests {
             KeyEvent::new(Key::F(3), Modifiers::NONE),
         ]
         .into();
-        let read = |key| RouteFacts::read(&engine, key, &keys, GodotFacts::default(), true);
+        let read = |key| RouteFacts::read(&engine, key, &keys, GodotFacts::default(), true, None);
         assert_eq!(read(unclaimed).claim, KeyClaim::Host);
         assert_eq!(
             key_notice(&read(unclaimed)),
@@ -756,6 +859,7 @@ mod tests {
             &q,
             GodotFacts::default(),
             true,
+            None,
         );
         assert_eq!(key_notice(&f), None);
     }
@@ -769,7 +873,7 @@ mod tests {
             ..GodotFacts::default()
         };
         let read = |engine: &VimEngine, key| {
-            RouteFacts::read(engine, key, &HashSet::new(), assigned, true)
+            RouteFacts::read(engine, key, &HashSet::new(), assigned, true, None)
         };
         assert!(moved_by_shortcut(&read(&engine, KeyEvent::ctrl('x'))));
         // Godot would have these without the shortcut.
@@ -788,9 +892,66 @@ mod tests {
     }
 
     #[test]
-    fn native_insert_stays_off() {
-        assert!(!crate::controller::VimController::new()
-            .engine()
-            .native_insert());
+    fn native_insert_is_on() {
+        let mut h = crate::testing::Harness::new("one\n");
+        assert!(h.engine().native_insert());
+        h.feed("i");
+        let f = facts(h.engine(), KeyEvent::char('x'));
+        assert_eq!(
+            route_key(&f),
+            Decision::Route(KeyRoute::HostTypes(HostKeyClass::Typing))
+        );
+        let left = facts(h.engine(), KeyEvent::new(Key::Left, Modifiers::NONE));
+        assert_eq!(
+            route_key(&left),
+            Decision::Route(KeyRoute::HostTypes(HostKeyClass::Move))
+        );
+    }
+
+    /// A key that types and starts a longer Insert mapping: Godot types it,
+    /// except with extra carets, where the engine holds it.
+    #[test]
+    fn a_mapping_prefix_is_typed_by_godot() {
+        let mut h = crate::testing::Harness::with_engine(engine_with("inoremap jk <Esc>"), "\n");
+        h.feed("i");
+        let mut f = facts(h.engine(), KeyEvent::char('j'));
+        assert_eq!(f.claim, KeyClaim::Prefix);
+        assert_eq!(
+            decide(&f),
+            (
+                Decision::Route(KeyRoute::HostTypes(HostKeyClass::Typing)),
+                Rule::Prefix
+            )
+        );
+        f.extra_carets = true;
+        assert_eq!(route_key(&f), ENGINE);
+    }
+
+    /// Godot's extra carets type through the engine, which takes them.
+    #[test]
+    fn extra_godot_carets_route_insert_typing_to_the_engine() {
+        let mut h = crate::testing::Harness::new("one\n");
+        h.feed("i");
+        let mut f = facts(h.engine(), KeyEvent::char('x'));
+        f.extra_carets = true;
+        assert_eq!(route_key(&f), ENGINE);
+    }
+
+    /// An abbreviation the key completes is the engine's to expand.
+    #[test]
+    fn a_key_that_completes_an_abbreviation_is_the_engines() {
+        let mut h = crate::testing::Harness::with_engine(engine_with("iabbrev teh the"), "\n");
+        h.feed("iteh");
+        let text = h.text();
+        let doc = Some((text.as_str(), 3));
+        let f = RouteFacts::read(
+            h.engine(),
+            KeyEvent::char(' '),
+            &HashSet::new(),
+            GodotFacts::default(),
+            true,
+            doc,
+        );
+        assert_eq!(route_key(&f), ENGINE);
     }
 }
