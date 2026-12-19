@@ -1,11 +1,11 @@
-//! The watch on Godot's completion popup, run inside Godot's own calls on
-//! the attached CodeEdit.
+//! The watch on Godot's completion popup and the OS IME, run inside Godot's
+//! own calls on the attached CodeEdit.
 //!
 //! `code_completion_requested` is emitted inside Godot's typing and its
-//! completion timer, while `handle_gui_input` may hold the plugin. A slot
-//! bound to the plugin would fail to bind there, so the slot is a Rust
-//! callable linked to the editor that touches only the thread-local state
-//! below, as `file_ops` keeps its queue.
+//! completion timer, and `draw` inside any redraw, while `handle_gui_input`
+//! may hold the plugin. A slot bound to the plugin would fail to bind there,
+//! so each slot is a Rust callable linked to the editor that touches only
+//! the thread-local state below, as `file_ops` keeps its queue.
 //!
 //! No slot watches `lines_edited_from`: the pull compares Godot's text
 //! with the cache and takes the edit's span and caret from that
@@ -14,10 +14,12 @@
 
 use std::cell::RefCell;
 
-use godot::classes::CodeEdit;
+use godot::classes::display_server::Feature;
+use godot::classes::{CodeEdit, DisplayServer};
 use godot::prelude::*;
 
 const SIG_CODE_COMPLETION_REQUESTED: &str = "code_completion_requested";
+const SIG_DRAW: &str = "draw";
 
 #[derive(Default)]
 struct WatchState {
@@ -35,7 +37,10 @@ struct WatchState {
     cancels: u64,
     /// The watch let a popup through since the last [`take_let_through`].
     let_through: bool,
-    slot: Option<(InstanceId, Callable)>,
+    /// The OS IME stays off: outside Insert, Replace and the command line.
+    ime_off: bool,
+    /// The editor and its slots, by signal.
+    slots: Option<(InstanceId, Vec<(&'static str, Callable)>)>,
 }
 
 thread_local! {
@@ -75,6 +80,17 @@ pub(super) fn set_cancel(cancel: bool) {
     });
 }
 
+/// Whether the OS IME is kept off. TextEdit turns it on in every draw while
+/// focused (`text_edit.cpp` `_update_ime_window_position`), the caret blink
+/// included, and a preedit over a Visual selection deletes the selection.
+pub(super) fn set_ime_off(off: bool) {
+    STATE.with_borrow_mut(|s| s.ime_off = off);
+}
+
+fn ime_off() -> bool {
+    STATE.with_borrow(|s| s.ime_off)
+}
+
 /// Godot typed a key for Insert mode.
 pub(super) fn note_typed() {
     STATE.with_borrow_mut(|s| s.typed_since = true);
@@ -100,6 +116,29 @@ pub(super) fn clear_user_query() {
     STATE.with_borrow_mut(|s| s.user_query = false);
 }
 
+/// Turn the OS IME off for `editor`'s window, after TextEdit's draw turned
+/// it on. The `draw` signal follows `NOTIFICATION_DRAW` (canvas_item.cpp
+/// `_redraw_callback`). TextEdit turns it on in every draw while focused,
+/// under the same three conditions checked here (text_edit.cpp
+/// `_update_ime_window_position`), and no display server skips a repeated
+/// call, so the call is needed after each draw, never a repeat.
+fn keep_ime_off(editor: &Gd<CodeEdit>) {
+    if !editor.has_focus() {
+        return;
+    }
+    let mut display = DisplayServer::singleton();
+    if !display.has_feature(Feature::IME) {
+        return;
+    }
+    let Some(window) = editor.get_window() else {
+        return;
+    };
+    display
+        .window_set_ime_active_ex(false)
+        .window_id(window.get_window_id())
+        .done();
+}
+
 /// Connect the watch to `editor`, immediate.
 pub(super) fn attach(editor: &mut Gd<CodeEdit>) {
     detach();
@@ -111,31 +150,46 @@ pub(super) fn attach(editor: &mut Gd<CodeEdit>) {
         }
         Variant::nil()
     });
-    // Through Godot's own `connect`: gdext's wrapper keeps every Rust
-    // callable for a hot reload this library does not allow (`reloadable =
-    // false`) and warns about each one at exit. `detach` disconnects it.
-    let signal = SIG_CODE_COMPLETION_REQUESTED;
-    let err = editor.call("connect", &[signal.to_variant(), completion.to_variant()]);
-    if err.try_to::<i64>().ok() != Some(0) {
-        log::warn!("editor_watch: could not connect {signal}: {err}");
+    let drawn = editor.clone();
+    let draw = Callable::from_linked_fn("editor_watch_draw", editor, move |_| {
+        if ime_off() {
+            keep_ime_off(&drawn);
+        }
+        Variant::nil()
+    });
+    let slots = vec![
+        (SIG_CODE_COMPLETION_REQUESTED, completion),
+        (SIG_DRAW, draw),
+    ];
+    for (signal, slot) in &slots {
+        // Through Godot's own `connect`: gdext's wrapper keeps every Rust
+        // callable for a hot reload this library does not allow
+        // (`reloadable = false`) and warns about each one at exit. `detach`
+        // disconnects them.
+        let err = editor.call("connect", &[signal.to_variant(), slot.to_variant()]);
+        if err.try_to::<i64>().ok() != Some(0) {
+            log::warn!("editor_watch: could not connect {signal}: {err}");
+        }
     }
-    STATE.with_borrow_mut(|s| s.slot = Some((editor.instance_id(), completion)));
+    STATE.with_borrow_mut(|s| s.slots = Some((editor.instance_id(), slots)));
 }
 
 /// Disconnect the watch from the editor it was connected to.
 pub(super) fn detach() {
-    let Some((id, completion)) = STATE.with_borrow_mut(|s| {
+    let Some((id, slots)) = STATE.with_borrow_mut(|s| {
         s.user_query = false;
         s.let_through = false;
-        s.slot.take()
+        s.slots.take()
     }) else {
         return;
     };
     let Ok(mut editor) = Gd::<CodeEdit>::try_from_instance_id(id) else {
         return;
     };
-    if editor.is_connected(SIG_CODE_COMPLETION_REQUESTED, &completion) {
-        editor.disconnect(SIG_CODE_COMPLETION_REQUESTED, &completion);
+    for (signal, slot) in &slots {
+        if editor.is_connected(*signal, slot) {
+            editor.disconnect(*signal, slot);
+        }
     }
 }
 

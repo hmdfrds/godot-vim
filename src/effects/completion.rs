@@ -76,6 +76,17 @@ impl Edit {
     }
 }
 
+/// Whether a pass vim-core reports `replayed` typed nothing live. The key an
+/// abbreviation or a `'textwidth'` break puts back runs untyped (map.c
+/// `check_abbr()` stuffs it with `nottyped`), yet it is the key the user
+/// pressed and goes in last, so a pass that ends with its own typed key is
+/// typing. Known limit until vim-core says which keys the user typed: a
+/// mapping whose right-hand side ends with the key typed last (`;o` to
+/// `foo`) counts as typing too.
+pub(crate) fn is_replay(replayed: bool, typed: Option<char>, after: &Caret) -> bool {
+    replayed && (typed.is_none() || after.prev() != typed)
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Follow {
     Keep,
@@ -132,14 +143,25 @@ fn requery(prev: Option<char>, editor: &impl IdeCapable) -> Follow {
 /// Runs at the end of every engine pass (a typed key, a mapping-timeout
 /// flush). Every insertion restarts Code Complete Delay, popup open or not,
 /// as Godot restarts its timer on every insert (code_editor.cpp:1010-1014).
+/// A `replayed` pass (a mapping, a macro, `.`) is not typing: it asks for
+/// no popup and arms no delay, and an open popup it edited under closes, as
+/// any key that is not a completion key ends completion in Vim (insexpand.c
+/// `ins_compl_prep()`).
 pub(crate) fn follow_engine_edit(
     editor: &mut impl IdeCapable,
     edit: Edit,
     after: &Caret,
     insert_like: bool,
+    replayed: bool,
     auto_complete: bool,
 ) {
     if !insert_like || edit == Edit::None {
+        return;
+    }
+    if replayed {
+        if editor.completion_popup_open() {
+            editor.cancel_code_completion();
+        }
         return;
     }
     match follow(edit, after.prev(), editor) {
@@ -521,7 +543,7 @@ mod tests {
         ];
         for (what, edit, popup, head, auto, want) in rows {
             let mut ed = editor(*popup, false);
-            follow_engine_edit(&mut ed, *edit, &at(head, head.len()), true, *auto);
+            follow_engine_edit(&mut ed, *edit, &at(head, head.len()), true, false, *auto);
             assert_eq!(ed.completion_log, *want, "{what}");
         }
     }
@@ -568,11 +590,77 @@ mod tests {
     fn a_requery_cancels_first_and_never_runs_outside_insert() {
         let typed = at("$An", 3);
         let mut ed = editor(Popup::Paths, false);
-        follow_engine_edit(&mut ed, Edit::Inserted, &typed, true, false);
+        follow_engine_edit(&mut ed, Edit::Inserted, &typed, true, false, false);
         assert_eq!(ed.completion_log, ["cancel", "request(force=false)"]);
 
         let mut ed = editor(Popup::Paths, false);
-        follow_engine_edit(&mut ed, Edit::Inserted, &typed, false, true);
+        follow_engine_edit(&mut ed, Edit::Inserted, &typed, false, false, true);
         assert!(ed.completion_log.is_empty());
+    }
+
+    #[test]
+    fn a_put_back_key_is_typing_and_a_mapping_is_a_replay() {
+        // (what, replayed, typed, text before the caret, a replay)
+        let rows: &[(&str, bool, Option<char>, &str, bool)] = &[
+            ("a typed key", false, Some('o'), "\tfoo", false),
+            (
+                "an abbreviation's put-back space",
+                true,
+                Some(' '),
+                "\tthe ",
+                false,
+            ),
+            (
+                "a textwidth break's put-back key",
+                true,
+                Some('d'),
+                "\td",
+                false,
+            ),
+            ("inoremap ;f foo", true, Some('f'), "\tfoo", true),
+            ("inoremap <C-l> foo", true, None, "\tfoo", true),
+            ("a request's held keys", true, None, "\t", true),
+        ];
+        for (what, replayed, typed, head, want) in rows {
+            assert_eq!(
+                is_replay(*replayed, *typed, &at(head, head.len())),
+                *want,
+                "{what}"
+            );
+        }
+    }
+
+    /// `inoremap ;f foo`, `.` or `@q` typing in Insert: no request and no
+    /// delay, and a popup the replay edited under closes.
+    #[test]
+    fn a_replayed_pass_asks_for_no_popup() {
+        // (what, edit, popup, calls)
+        let rows: &[(&str, Edit, Popup, &[&str])] = &[
+            ("typing with no popup", Edit::Inserted, Popup::Closed, &[]),
+            (
+                "typing under a popup",
+                Edit::Inserted,
+                Popup::Words,
+                &["cancel"],
+            ),
+            (
+                "an erase under a popup",
+                Edit::Erased,
+                Popup::Paths,
+                &["cancel"],
+            ),
+            (
+                "a caret move under a popup",
+                Edit::Other,
+                Popup::Words,
+                &["cancel"],
+            ),
+            ("no edit keeps the popup", Edit::None, Popup::Words, &[]),
+        ];
+        for (what, edit, popup, want) in rows {
+            let mut ed = editor(*popup, false);
+            follow_engine_edit(&mut ed, *edit, &at("pr", 2), true, true, true);
+            assert_eq!(ed.completion_log, *want, "{what}");
+        }
     }
 }

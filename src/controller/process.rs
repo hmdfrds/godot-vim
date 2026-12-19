@@ -151,8 +151,7 @@ pub(super) fn process_cycle_impl(
         }
         route::KeyRoute::Swallow => {
             log::debug!("process_cycle: swallowed key={key}");
-            let mode = session.engine().mode();
-            if !(mode.is_insert() || mode.is_replace() || mode.is_command_line()) {
+            if !keeps_ime(session.engine().mode()) {
                 deactivate_ime(editor);
             }
             return PipelineOutcome::Swallowed;
@@ -210,7 +209,7 @@ pub(super) fn process_cycle_impl(
 
     ctx.transient.operations_this_cycle = ctx.transient.operations_this_cycle.saturating_add(1);
 
-    finish_engine_pass(session, key.as_char());
+    finish_engine_pass(session, key.as_char(), result.replayed);
 
     run_deferred_actions(session, &result.deferred_actions, editor);
 
@@ -226,17 +225,9 @@ pub(super) fn process_cycle_impl(
     let total_elapsed = total_start.elapsed();
 
     let mode_after = session.engine().mode();
-    let is_insert_like =
-        mode_after.is_insert() || mode_after.is_replace() || mode_after.is_command_line();
-
-    if is_insert_like {
-        if mode_after != mode_before {
-            let was_insert_like = mode_before.is_insert()
-                || mode_before.is_replace()
-                || mode_before.is_command_line();
-            if !was_insert_like {
-                activate_ime(editor);
-            }
+    if keeps_ime(mode_after) {
+        if mode_after != mode_before && !keeps_ime(mode_before) {
+            activate_ime(editor);
         }
         update_ime_position(editor);
     } else {
@@ -423,7 +414,8 @@ pub(super) fn resolve_mapping_timeout_impl(
     ctx.transient.operations_this_cycle =
         ctx.transient.operations_this_cycle.saturating_add(drained);
 
-    finish_engine_pass(session, None);
+    // vim-core reports no `replayed` for a drain: a flushed prefix is typing.
+    finish_engine_pass(session, None, false);
 
     // Handle any deferred actions produced during drain.
     let pending_actions = session.host_mut().take_pending_ui_actions();
@@ -470,7 +462,7 @@ pub(super) fn finish_request_pass(
     editor: &mut Gd<CodeEdit>,
     ran: Option<vim_core::execution::host_api::ProcessResult>,
 ) {
-    finish_engine_pass(session, None);
+    finish_engine_pass(session, None, ran.as_ref().is_some_and(|ran| ran.replayed));
     if let Some(ran) = ran {
         run_deferred_actions(session, &ran.deferred_actions, editor);
     }
@@ -768,6 +760,12 @@ pub(super) fn normalize_key_for_mapping(key: KeyEvent) -> KeyEvent {
     }
 }
 
+/// The modes that type text, where the OS IME is on: Insert, Replace and
+/// the command line.
+pub(crate) fn keeps_ime(mode: vim_core::primitives::Mode) -> bool {
+    mode.is_insert() || mode.is_replace() || mode.is_command_line()
+}
+
 /// Whether the display server has an IME to switch, as TextEdit asks before
 /// it calls one. The Android one has none and warns on every call.
 fn ime_supported() -> bool {
@@ -978,16 +976,18 @@ fn import_godot_carets_into_engine(session: &mut vim_core::execution::VimSession
 
 /// The last write of an engine pass into the CodeEdit: the engine's carets,
 /// then the completion popup derived from them. `typed` is the character key
-/// that started the pass, if it was one.
+/// that started the pass, if it was one; `replayed` is vim-core's
+/// `ProcessResult::replayed` for it.
 pub(crate) fn finish_engine_pass(
     session: &mut vim_core::execution::VimSession<GodotHost>,
     typed: Option<char>,
+    replayed: bool,
 ) {
     sync_multi_cursors_to_godot(session);
     let mode = session.engine().mode();
     session
         .host_mut()
-        .follow_completion(mode.is_insert() || mode.is_replace(), typed);
+        .follow_completion(mode.is_insert() || mode.is_replace(), typed, replayed);
 }
 
 /// Normal mode with nothing left to leave: the Insert an Insert `<C-o>`
@@ -1168,6 +1168,25 @@ fn sync_multi_cursors_to_godot(session: &mut vim_core::execution::VimSession<God
 mod tests {
     use super::*;
     use vim_core::keymap::{Key, KeyEvent, Modifiers};
+
+    #[test]
+    fn the_ime_is_on_only_where_text_is_typed() {
+        use vim_core::primitives::{Mode, VisualType};
+        let rows = [
+            (Mode::Normal, false),
+            (Mode::Visual(VisualType::Char), false),
+            (Mode::Visual(VisualType::Line), false),
+            (Mode::Visual(VisualType::Block), false),
+            (Mode::Select(VisualType::Char), false),
+            (Mode::Insert, true),
+            (Mode::Replace, true),
+            (Mode::VirtualReplace, true),
+            (Mode::CommandLine, true),
+        ];
+        for (mode, want) in rows {
+            assert_eq!(keeps_ime(mode), want, "{mode:?}");
+        }
+    }
 
     #[test]
     fn normalize_with_latin_key_returns_latin() {

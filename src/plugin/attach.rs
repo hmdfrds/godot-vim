@@ -73,7 +73,7 @@ impl GodotVimCore {
         let gui_callable = self.base().callable("handle_gui_input");
         connect_immediate(&mut editor, SIG_GUI_INPUT, &gui_callable);
         super::editor_watch::attach(&mut editor);
-        self.sync_completion_watch();
+        self.sync_editor_watch();
 
         // caret_changed fires mid-edit, so DEFERRED avoids re-entrancy into
         // the Vim engine while text mutations are in progress.

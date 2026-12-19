@@ -779,7 +779,7 @@ impl GodotVimCore {
 
         self.run_pending_ui_actions();
         self.recheck_completion_delay();
-        self.sync_completion_watch();
+        self.sync_editor_watch();
 
         // Start/restart the mapping timer if keys are buffered, stop if not.
         if let Some(controller) = &self.controller {
@@ -865,7 +865,7 @@ impl GodotVimCore {
 
         self.run_pending_ui_actions();
         self.recheck_completion_delay();
-        self.sync_completion_watch();
+        self.sync_editor_watch();
 
         // Timeout resolution may produce new pending keys (e.g. partial
         // match of a longer mapping) -- restart the timer so they resolve.
@@ -880,13 +880,14 @@ impl GodotVimCore {
         }
     }
 
-    /// Tell the completion watch whether a popup Godot opens now is wanted.
-    pub(super) fn sync_completion_watch(&self) {
-        let unwanted = self
-            .controller
-            .as_ref()
-            .is_some_and(crate::controller::VimController::popup_unwanted);
+    /// Tell the editor watch whether a popup Godot opens now is wanted, and
+    /// whether the OS IME stays off.
+    pub(super) fn sync_editor_watch(&self) {
+        let controller = self.controller.as_ref();
+        let unwanted = controller.is_some_and(crate::controller::VimController::popup_unwanted);
         super::editor_watch::set_cancel(unwanted);
+        let ime_off = controller.is_some_and(crate::controller::VimController::ime_unwanted);
+        super::editor_watch::set_ime_off(ime_off);
     }
 
     /// Run the UI actions the last engine pass deferred, then draw what they
@@ -925,7 +926,7 @@ impl GodotVimCore {
         let snap = controller.ui_snapshot(editor.instance_id());
         EngineOutcome::with_snapshot(snap, crate::controller::PipelineOutcome::Passthrough)
             .apply_ui_update(&mut self.ui, &mut editor);
-        self.sync_completion_watch();
+        self.sync_editor_watch();
     }
 
     /// A left-button event, before TextEdit handles it (`gui_input` is
@@ -1002,7 +1003,7 @@ impl GodotVimCore {
             return;
         };
         let changed = controller.caret_step(route);
-        self.sync_completion_watch();
+        self.sync_editor_watch();
         if !changed {
             return;
         }
