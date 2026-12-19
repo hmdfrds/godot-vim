@@ -70,6 +70,8 @@ pub(crate) trait SyncPort {
     fn indent(&self) -> Indent;
     /// The completion popup is open.
     fn popup_open(&self) -> bool;
+    /// A completion popup opened since the last call, maybe closed again.
+    fn take_popup_opened(&mut self) -> bool;
 }
 
 /// The host side of the agreement: `GodotHost`, and `MockHost` under test.
@@ -325,13 +327,19 @@ fn read_back<H: SyncHost>(session: &mut VimSession<H>) {
 
 /// Godot's caret and selection as the entry leaves them, so the deferred
 /// `caret_changed` that finds them unchanged knows the move was godot-vim's.
+/// The popup flags hold only while the popup does: an entry that finds it
+/// closed clears them, so an edit after a popup that closed with nothing
+/// accepted is not taken for typing.
 fn agree_view<H: SyncHost>(session: &mut VimSession<H>) {
     let host = session.host_mut();
     let view = live_view(host.port());
     let popup = host.port().popup_open();
+    if !popup {
+        host.port_mut().take_popup_opened();
+    }
     let sync = host.host_sync();
     sync.agreed_view = Some(view);
-    sync.popup_seen |= popup;
+    sync.popup_seen = popup;
 }
 
 fn live_view<P: SyncPort>(port: &P) -> AgreedView {
@@ -800,6 +808,7 @@ fn text_step<H: SyncHost>(
         host.set_agreed_version(version);
         return None;
     }
+    let flags = host.port_mut().take_popup_opened() || flags;
     let sync = host.host_sync();
     sync.ime_seen = false;
     sync.focus_lost = false;
@@ -1236,6 +1245,10 @@ impl SyncPort for Gd<CodeEdit> {
 
     fn popup_open(&self) -> bool {
         self.get_code_completion_selected_index() >= 0
+    }
+
+    fn take_popup_opened(&mut self) -> bool {
+        crate::plugin::take_let_through()
     }
 }
 

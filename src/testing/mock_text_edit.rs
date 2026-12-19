@@ -156,6 +156,8 @@ pub(crate) struct MockTextEdit {
     /// Completion popup calls, in order, and what the popup and caret are on.
     pub(crate) completion_log: Vec<String>,
     pub(crate) popup_open: bool,
+    /// Godot's popup opened since the pull last asked, as the watch sees.
+    pub(crate) popup_opened: bool,
     pub(crate) popup_paths: bool,
     pub(crate) in_string: bool,
     /// `Input.is_mouse_button_pressed(LEFT)`.
@@ -209,6 +211,7 @@ impl MockTextEdit {
             wrap_width: 0,
             completion_log: Vec::new(),
             popup_open: false,
+            popup_opened: false,
             popup_paths: false,
             in_string: false,
             left_button_held: false,

@@ -33,6 +33,8 @@ struct WatchState {
     typed_since: bool,
     /// Popups the watch cancelled.
     cancels: u64,
+    /// The watch let a popup through since the last [`take_let_through`].
+    let_through: bool,
     slot: Option<(InstanceId, Callable)>,
 }
 
@@ -48,9 +50,19 @@ fn completion_requested() -> bool {
         let cancel = (s.cancel || !s.typed_since) && !asked;
         if cancel {
             s.cancels += 1;
+        } else {
+            s.let_through = true;
         }
         cancel
     })
+}
+
+/// Whether a popup was let through since the last call. Godot accepts a
+/// row the user clicks with no key and closes the popup before its
+/// deferred `text_changed` (`code_edit.cpp` `confirm_code_completion`), so
+/// no entry sees the popup open: the pull asks this instead.
+pub(crate) fn take_let_through() -> bool {
+    STATE.with_borrow_mut(|s| std::mem::take(&mut s.let_through))
 }
 
 /// Whether a popup Godot opens now is cancelled. A timer Godot started
@@ -114,6 +126,7 @@ pub(super) fn attach(editor: &mut Gd<CodeEdit>) {
 pub(super) fn detach() {
     let Some((id, completion)) = STATE.with_borrow_mut(|s| {
         s.user_query = false;
+        s.let_through = false;
         s.slot.take()
     }) else {
         return;
@@ -150,6 +163,8 @@ mod tests {
         note_typed();
         assert!(!completion_requested(), "Insert keeps Godot's popup");
         assert_eq!(cancels(), 1);
+        assert!(take_let_through());
+        assert!(!take_let_through(), "taken once");
     }
 
     /// `pri<Esc>a` inside Godot's delay: the timer pri started fires back in

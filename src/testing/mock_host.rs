@@ -469,6 +469,10 @@ impl SyncPort for MockTextEdit {
     fn popup_open(&self) -> bool {
         self.popup_open
     }
+
+    fn take_popup_opened(&mut self) -> bool {
+        std::mem::take(&mut self.popup_opened)
+    }
 }
 
 impl SyncHost for MockHost {

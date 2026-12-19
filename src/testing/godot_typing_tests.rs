@@ -550,6 +550,32 @@ fn the_trace_shows_a_prefix_the_engine_holds_with_extra_carets() {
     );
 }
 
+/// Godot accepts a row the user double-clicks with no key, and closes the
+/// popup before the pull: the popup opening is the flag that makes the
+/// accept typing, so `.` repeats the accepted word, as after Tab.
+#[test]
+fn a_clicked_completion_is_repeated_by_dot() {
+    for opened in [true, false] {
+        let mut h = Harness::godot_typing("\t");
+        h.type_keys("Apri");
+        h.editor_mut().popup_opened = opened;
+        h.godot_edit(|m| {
+            m.remove_text(0, 1, 0, 4);
+            m.insert_text("print_orphan_nodes()", 0, 1);
+            m.set_caret_column(21);
+        });
+        let class = h.pull_signal().edit.map(|e| e.class);
+        h.type_keys("<Esc>.");
+        if opened {
+            assert_eq!(class, Some(EditClass::GodotTyping));
+            assert_eq!(h.text(), "\tprint_orphan_nodes()print_orphan_nodes()");
+            assert_eq!(h.caret(), (0, 40));
+        } else {
+            assert_eq!(class, Some(EditClass::Other), "no popup: not typing");
+        }
+    }
+}
+
 /// A mapping completed in the frame of the keys Godot typed before it: the
 /// pull that takes them reads the text once, and the retract of the prefix
 /// is the engine's edit, not their cost.
@@ -563,4 +589,37 @@ fn a_burst_that_completes_a_mapping_reads_once_per_typed_key() {
     let counts = crate::controller::perf::counts();
     assert_eq!(counts.typed_keys, 5);
     assert!(counts.typed_reads <= counts.typed_keys, "{counts:?}");
+}
+
+/// A popup that closed with nothing accepted leaves no flag behind: an
+/// unnoted edit at the caret after it is not typing. Godot's watch let the
+/// popup through, or an entry saw it open; a later entry saw it closed.
+#[test]
+fn a_popup_closed_without_typing_marks_no_later_edit() {
+    let insert_at_caret = |m: &mut MockTextEdit| {
+        let (line, col) = (m.get_caret_line(), m.get_caret_column());
+        m.insert_text("z", line, col);
+        m.set_caret_column(col + 1);
+    };
+    let mut h = Harness::godot_typing("one");
+    h.type_keys("A");
+    h.editor_mut().popup_opened = true;
+    h.caret_step(crate::controller::view::Route::Caret);
+    h.godot_edit(insert_at_caret);
+    assert_eq!(
+        h.pull_signal().edit.map(|e| e.class),
+        Some(EditClass::Other)
+    );
+
+    let mut h = Harness::godot_typing("one");
+    h.type_keys("A");
+    h.editor_mut().popup_open = true;
+    h.caret_step(crate::controller::view::Route::Caret);
+    h.editor_mut().popup_open = false;
+    h.caret_step(crate::controller::view::Route::Caret);
+    h.godot_edit(insert_at_caret);
+    assert_eq!(
+        h.pull_signal().edit.map(|e| e.class),
+        Some(EditClass::Other)
+    );
 }
