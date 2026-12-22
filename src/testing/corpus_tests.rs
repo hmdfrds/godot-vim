@@ -287,10 +287,10 @@ fn corpus_keys(keys: &str) -> Vec<String> {
 fn godot_types_key(mock: &mut MockTextEdit, key: &str) {
     let event = match key {
         "<CR>" => return mock.godot_new_line(NewLine::Split),
-        "<C-CR>" => return mock.godot_new_line(NewLine::Below),
-        "<C-S-CR>" => return mock.godot_new_line(NewLine::Above),
         "<Home>" => return mock.godot_home(),
         "<Del>" => return mock.godot_delete(),
+        "<C-CR>" => KeyEvent::new(Key::Enter, Modifiers::CTRL),
+        "<C-S-CR>" => KeyEvent::new(Key::Enter, Modifiers::CTRL | Modifiers::SHIFT),
         "<BS>" => KeyEvent::new(Key::Backspace, Modifiers::NONE),
         "<Tab>" => KeyEvent::new(Key::Tab, Modifiers::NONE),
         "<S-Tab>" => KeyEvent::new(Key::Tab, Modifiers::SHIFT),

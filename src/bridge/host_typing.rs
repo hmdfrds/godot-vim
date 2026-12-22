@@ -2,6 +2,11 @@
 //! repeated key lands as the live one did: a printable through a key event
 //! pushed into the CodeEdit's viewport, Backspace, Tab and Shift+Tab through
 //! the CodeEdit's own `backspace()`, `do_indent()` and `unindent_lines()`.
+//! The keys Insert mode does not act on are found by what Godot binds: a
+//! [`TextKey`] through the event of its action, a [`LineOp`] through the
+//! CodeEdit function its shortcut runs. Any other key is not typed. A key
+//! the user assigned is routed to Godot (`route.rs`) and never recorded, so
+//! a replay meets one only in a mapping or a register written by hand.
 //!
 //! The push carries device -2 (`InputEvent::DEVICE_ID_INTERNAL`), for which
 //! `Control::_call_gui_input` emits no `gui_input` signal, so the plugin's
@@ -10,13 +15,15 @@
 //! before; a push nothing accepted leaves the flag clear, and the outer key
 //! would type too.
 
-use godot::classes::{CodeEdit, InputEventKey};
+use godot::classes::{CodeEdit, InputEventKey, InputMap};
 use godot::global::Key as GodotKey;
-use godot::obj::{Gd, NewGd};
+use godot::obj::{Gd, NewGd, Singleton};
 use vim_core::execution::{ExternalEdit, ExternalEditKind, HostTypeOutcome, HostTypeRequest};
 use vim_core::keymap::{Key, KeyEvent, Modifiers};
 use vim_core::primitives::{Offset, Range};
 use vim_core::state::SelectionEnd;
+
+use crate::controller::bindings::{same_key, Combo, LineOp};
 
 /// Where the key that runs the engine came from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -37,6 +44,59 @@ pub(crate) enum Stroke {
     Backspace,
     Indent,
     Unindent,
+    Text(TextKey),
+    Line(LineOp),
+}
+
+/// A key the CodeEdit types through an action of its own, with no method
+/// to call instead.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum TextKey {
+    BackspaceWord,
+    DeleteWord,
+    NewLineBelow,
+    NewLineAbove,
+}
+
+impl TextKey {
+    const ALL: [Self; 4] = [
+        Self::NewLineAbove,
+        Self::NewLineBelow,
+        Self::BackspaceWord,
+        Self::DeleteWord,
+    ];
+
+    const fn action(self) -> &'static str {
+        match self {
+            Self::BackspaceWord => "ui_text_backspace_word",
+            Self::DeleteWord => "ui_text_delete_word",
+            Self::NewLineBelow => "ui_text_newline_blank",
+            Self::NewLineAbove => "ui_text_newline_above",
+        }
+    }
+
+    /// `key` as a copy of the event the action is bound to now, with the
+    /// keycode or physical keycode Godot compares.
+    fn event(self, key: KeyEvent) -> Option<Gd<InputEventKey>> {
+        let mut map = InputMap::singleton();
+        if !map.has_action(self.action()) {
+            return None;
+        }
+        map.action_get_events(self.action())
+            .iter_shared()
+            .filter_map(|e| e.try_cast::<InputEventKey>().ok())
+            .find(|e| {
+                Combo::of_binding(e)
+                    .and_then(Combo::key_event)
+                    .is_some_and(|bound| same_key(bound, key))
+            })
+            .map(|e| {
+                let mut event = e.duplicate_resource();
+                event.set_pressed(true);
+                event.set_device(DEVICE_ID_INTERNAL);
+                event
+            })
+    }
 }
 
 impl Stroke {
@@ -70,6 +130,13 @@ pub(crate) trait TypingPort {
     fn backspace(&mut self);
     fn indent(&mut self);
     fn unindent(&mut self);
+    /// The whole text.
+    fn text(&self) -> String;
+    /// What Godot binds `key` to, among what a replay may type again.
+    fn bound(&self, key: KeyEvent) -> Option<Stroke>;
+    /// Push `key`, bound to `action`; whether it was handled right after.
+    fn push_text_key(&mut self, action: TextKey, key: KeyEvent) -> bool;
+    fn line_op(&mut self, op: LineOp);
     /// Accept the key being handled and mark it handled.
     fn accept(&mut self);
 }
@@ -79,9 +146,10 @@ pub(crate) trait TypingPort {
 /// Godot will type, before it does. `line_start` is the byte offset of a
 /// line's start in the text before the key.
 ///
-/// Only the lines the key can change are read: the caret's and the
-/// selection's, one more on each side (Backspace at column 0 joins the line
-/// above), never the whole document.
+/// For a character, Backspace and Tab only the lines the key can change are
+/// read: the caret's and the selection's, one more on each side (Backspace
+/// at column 0 joins the line above), never the whole document. The other
+/// keys are rare and change neighbours, so the whole text is compared.
 pub(crate) fn type_key<P: TypingPort + ?Sized>(
     port: &mut P,
     ready: bool,
@@ -89,43 +157,35 @@ pub(crate) fn type_key<P: TypingPort + ?Sized>(
     before: impl FnOnce(&mut P),
     line_start: &dyn Fn(i32) -> usize,
 ) -> HostTypeOutcome {
-    let Some(stroke) = Stroke::of(request.key()) else {
-        return HostTypeOutcome::Unsupported;
-    };
     if !ready || !port.can_type() {
         return HostTypeOutcome::Unsupported;
     }
+    let Some(stroke) = Stroke::of(request.key()).or_else(|| port.bound(request.key())) else {
+        return HostTypeOutcome::Unsupported;
+    };
     let caret = port.caret();
     let origin = match request {
         HostTypeRequest::Selected { other_end, .. } => Some(move_chars(port, caret, *other_end)),
         _ => None,
     };
+    if matches!(stroke, Stroke::Text(_) | Stroke::Line(_)) {
+        let text_before = port.text();
+        before(port);
+        if !run(port, stroke, request.key(), origin, caret) {
+            return HostTypeOutcome::Rejected;
+        }
+        let text_after = port.text();
+        let (line, col) = port.caret();
+        let caret_after = byte_of(&text_after, line, col);
+        return HostTypeOutcome::Typed(edit_between(&text_before, &text_after, caret_after));
+    }
     let count_before = port.line_count();
     let low = origin.map_or(caret.0, |o| o.0.min(caret.0));
     let high = origin.map_or(caret.0, |o| o.0.max(caret.0));
     let mut span = ((low - 1).max(0), (high + 1).min(count_before - 1));
     let mut text_before = span_text(port, span.0, span.1);
     before(port);
-    if let Some(origin) = origin {
-        port.select(origin, caret);
-    }
-    let handled = match stroke {
-        Stroke::Char(c) => port.push_char(c),
-        Stroke::Backspace => {
-            port.backspace();
-            true
-        }
-        Stroke::Indent => {
-            port.indent();
-            true
-        }
-        Stroke::Unindent => {
-            port.unindent();
-            true
-        }
-    };
-    port.accept();
-    if !handled {
+    if !run(port, stroke, request.key(), origin, caret) {
         return HostTypeOutcome::Rejected;
     }
     let grown = port.line_count() - count_before;
@@ -147,6 +207,31 @@ pub(crate) fn type_key<P: TypingPort + ?Sized>(
     let caret_after = byte_of(&text_after, line - span.0, col);
     let edit = edit_between(&text_before, &text_after, caret_after);
     HostTypeOutcome::Typed(shifted(&edit, line_start(span.0)))
+}
+
+/// Type `stroke`, over the selection from `origin` if any, and accept the
+/// key being handled. Whether Godot took it.
+fn run<P: TypingPort + ?Sized>(
+    port: &mut P,
+    stroke: Stroke,
+    key: KeyEvent,
+    origin: Option<(i32, i32)>,
+    caret: (i32, i32),
+) -> bool {
+    if let Some(origin) = origin {
+        port.select(origin, caret);
+    }
+    let mut handled = true;
+    match stroke {
+        Stroke::Char(c) => handled = port.push_char(c),
+        Stroke::Backspace => port.backspace(),
+        Stroke::Indent => port.indent(),
+        Stroke::Unindent => port.unindent(),
+        Stroke::Text(action) => handled = port.push_text_key(action, key),
+        Stroke::Line(op) => port.line_op(op),
+    }
+    port.accept();
+    handled
 }
 
 /// Lines `first..=last` joined by line breaks.
@@ -261,8 +346,22 @@ fn move_chars<P: TypingPort + ?Sized>(
     }
 }
 
-/// The attached CodeEdit as a [`TypingPort`].
-pub(crate) struct CodeEditTyping<'a>(pub(crate) &'a mut Gd<CodeEdit>);
+/// The attached CodeEdit as a [`TypingPort`], with the keys of the script
+/// editor's line operations.
+pub(crate) struct CodeEditTyping<'a>(
+    pub(crate) &'a mut Gd<CodeEdit>,
+    pub(crate) &'a [(KeyEvent, LineOp)],
+);
+
+impl CodeEditTyping<'_> {
+    fn push(&mut self, event: &Gd<InputEventKey>) -> bool {
+        let Some(mut viewport) = self.0.get_viewport() else {
+            return false;
+        };
+        viewport.push_input_ex(event).in_local_coords(true).done();
+        viewport.is_input_handled()
+    }
+}
 
 impl TypingPort for CodeEditTyping<'_> {
     fn can_type(&self) -> bool {
@@ -292,16 +391,12 @@ impl TypingPort for CodeEditTyping<'_> {
     }
 
     fn push_char(&mut self, c: char) -> bool {
-        let Some(mut viewport) = self.0.get_viewport() else {
-            return false;
-        };
         let mut event = InputEventKey::new_gd();
         event.set_keycode(GodotKey::NONE);
         event.set_unicode(u32::from(c));
         event.set_pressed(true);
         event.set_device(DEVICE_ID_INTERNAL);
-        viewport.push_input_ex(&event).in_local_coords(true).done();
-        viewport.is_input_handled()
+        self.push(&event)
     }
 
     fn backspace(&mut self) {
@@ -316,6 +411,54 @@ impl TypingPort for CodeEditTyping<'_> {
         self.0.unindent_lines();
     }
 
+    fn text(&self) -> String {
+        super::code_edit_ext::read_text(self.0).to_string()
+    }
+
+    fn bound(&self, key: KeyEvent) -> Option<Stroke> {
+        // The line operations run at the `_input` stage, before the
+        // CodeEdit's own actions.
+        self.1
+            .iter()
+            .find(|(bound, _)| same_key(*bound, key))
+            .map(|(_, op)| Stroke::Line(*op))
+            .or_else(|| {
+                TextKey::ALL
+                    .into_iter()
+                    .find(|action| action.event(key).is_some())
+                    .map(Stroke::Text)
+            })
+    }
+
+    fn push_text_key(&mut self, action: TextKey, key: KeyEvent) -> bool {
+        let Some(event) = action.event(key) else {
+            return false;
+        };
+        // `InputMap::_find_event` compares devices, so the action takes the
+        // internal one for this push only. An action bound for all devices
+        // takes it as it is.
+        let matches = event.is_action_ex(action.action()).exact_match(true).done();
+        let mut map = InputMap::singleton();
+        if !matches {
+            map.action_add_event(action.action(), &event);
+        }
+        let handled = self.push(&event);
+        if !matches {
+            map.action_erase_event(action.action(), &event);
+        }
+        handled
+    }
+
+    fn line_op(&mut self, op: LineOp) {
+        match op {
+            LineOp::MoveUp => self.0.move_lines_up(),
+            LineOp::MoveDown => self.0.move_lines_down(),
+            LineOp::Delete => self.0.delete_lines(),
+            LineOp::DuplicateSelection => self.0.duplicate_selection(),
+            LineOp::DuplicateLines => self.0.duplicate_lines(),
+        }
+    }
+
     fn accept(&mut self) {
         self.0.accept_event();
         if let Some(mut viewport) = self.0.get_viewport() {
@@ -327,6 +470,9 @@ impl TypingPort for CodeEditTyping<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::bridge::port::TextEditorPort;
+    use crate::testing::GodotTypes;
+    use crate::testing::MockTextEdit;
 
     /// Godot's typing in miniature: `(` adds its closer, Backspace between
     /// a pair removes both, Tab inserts a Tab.
@@ -438,6 +584,18 @@ mod tests {
         fn unindent(&mut self) {
             self.calls.push("unindent");
         }
+        fn text(&self) -> String {
+            self.lines.join("\n")
+        }
+        fn bound(&self, _: KeyEvent) -> Option<Stroke> {
+            None
+        }
+        fn push_text_key(&mut self, _: TextKey, _: KeyEvent) -> bool {
+            unreachable!("nothing is bound")
+        }
+        fn line_op(&mut self, _: LineOp) {
+            unreachable!("nothing is bound")
+        }
         fn accept(&mut self) {
             self.calls.push("accept");
         }
@@ -517,6 +675,170 @@ mod tests {
             (4, 7, "x".into(), 5)
         );
         assert_eq!(ed.text(), "foo x");
+    }
+
+    fn named(notation: &str) -> KeyEvent {
+        let keys = vim_core::execution::parse_keys_from_string(notation);
+        assert_eq!(keys.len(), 1, "{notation}");
+        keys[0]
+    }
+
+    fn godot(text: &str) -> MockTextEdit {
+        MockTextEdit::new(text).with_godot_types(GodotTypes::gdscript(false, 4))
+    }
+
+    fn type_bound(ed: &mut MockTextEdit, request: &HostTypeRequest) -> HostTypeOutcome {
+        type_key(ed, true, request, |_| {}, &|_| {
+            unreachable!("the whole text is compared")
+        })
+    }
+
+    /// The keys Insert mode does not act on, on `ab cd` between two lines.
+    #[test]
+    fn a_bound_key_is_typed_as_godot_does() {
+        for (key, at, text, caret) in [
+            ("<C-BS>", (1, 5), "one\nab \ntwo", (1, 3)),
+            ("<C-BS>", (1, 0), "oneab cd\ntwo", (0, 3)),
+            ("<C-Del>", (1, 0), "one\n cd\ntwo", (1, 0)),
+            ("<C-Del>", (1, 5), "one\nab cdtwo", (1, 5)),
+            ("<C-CR>", (1, 1), "one\nab cd\n\ntwo", (2, 0)),
+            ("<C-S-CR>", (1, 1), "one\n\nab cd\ntwo", (1, 0)),
+            ("<A-Up>", (1, 1), "ab cd\none\ntwo", (0, 1)),
+            ("<A-Up>", (0, 1), "one\nab cd\ntwo", (0, 1)),
+            ("<A-Down>", (1, 1), "one\ntwo\nab cd", (2, 1)),
+            ("<A-Down>", (2, 1), "one\nab cd\ntwo", (2, 1)),
+            ("<C-S-k>", (1, 1), "one\ntwo", (1, 1)),
+            ("<C-S-k>", (2, 1), "one\nab cd", (1, 5)),
+            ("<C-S-d>", (1, 1), "one\nab cd\nab cd\ntwo", (2, 1)),
+            ("<C-A-Down>", (1, 1), "one\nab cd\nab cd\ntwo", (2, 1)),
+        ] {
+            let mut ed = godot("one\nab cd\ntwo");
+            TextEditorPort::set_caret_line(&mut ed, at.0);
+            TextEditorPort::set_caret_column(&mut ed, at.1);
+            let outcome = type_bound(&mut ed, &HostTypeRequest::Key(named(key)));
+            assert!(
+                matches!(outcome, HostTypeOutcome::Typed(_)),
+                "{key}: {outcome:?}"
+            );
+            assert_eq!(ed.get_text(), text, "{key} at {at:?}");
+            assert_eq!(TypingPort::caret(&ed), caret, "{key} at {at:?}");
+        }
+    }
+
+    /// Whatever lines the key changes, the reported edit makes the text
+    /// Godot made, and its caret is Godot's.
+    #[test]
+    fn a_bound_keys_edit_is_the_one_godot_made() {
+        let texts = [
+            "",
+            "a",
+            "a\na\na\na",
+            "ab\n\tab\n\n\tab:\nab ab\n",
+            "x = [1]\nx = [1]\n\nif x:\n\tx\n\tx",
+        ];
+        let keys = [
+            "<C-BS>",
+            "<C-Del>",
+            "<C-CR>",
+            "<C-S-CR>",
+            "<A-Up>",
+            "<A-Down>",
+            "<C-S-k>",
+            "<C-S-d>",
+            "<C-A-Down>",
+        ];
+        let mut runs = 0;
+        for text in texts {
+            let len = text.len();
+            for (at, n, key) in (0..=len)
+                .flat_map(|at| (0..=len).map(move |n| (at, n)))
+                .flat_map(|(at, n)| keys.map(|key| (at, n, key)))
+            {
+                let before = &text[..at];
+                let line = before.matches('\n').count() as i32;
+                let col = (at - before.rfind('\n').map_or(0, |i| i + 1)) as i32;
+                let n = n as u32;
+                for request in [
+                    HostTypeRequest::Selected {
+                        other_end: SelectionEnd::Before(n),
+                        key: named(key),
+                    },
+                    HostTypeRequest::Selected {
+                        other_end: SelectionEnd::After(n),
+                        key: named(key),
+                    },
+                ] {
+                    let mut ed = godot(text);
+                    TextEditorPort::set_caret_line(&mut ed, line);
+                    TextEditorPort::set_caret_column(&mut ed, col);
+                    let HostTypeOutcome::Typed(edit) = type_bound(&mut ed, &request) else {
+                        panic!("{request:?}");
+                    };
+                    let mut made = text.to_owned();
+                    let range = edit.deleted().start().get()..edit.deleted().end().get();
+                    made.replace_range(range, edit.inserted().as_str());
+                    let after = ed.get_text();
+                    assert_eq!(made, after, "{request:?} at {at} of {text:?}");
+                    let (line, col) = TypingPort::caret(&ed);
+                    assert_eq!(edit.caret_after().get(), byte_of(&after, line, col));
+                    runs += 1;
+                }
+            }
+        }
+        assert!(runs > 10_000, "{runs}");
+    }
+
+    /// A key that is not typing is never typed again: the replay stops and
+    /// Godot is not touched.
+    #[test]
+    fn a_key_that_is_not_typing_is_unsupported() {
+        for (kind, keys) in [
+            (
+                "clipboard",
+                &["<C-x>", "<C-c>", "<C-v>", "<S-Insert>", "<S-Del>"][..],
+            ),
+            ("undo", &["<C-z>"]),
+            ("redo", &["<C-S-z>", "<C-y>"]),
+            (
+                "a dialog",
+                &["<C-f>", "<C-r>", "<C-l>", "<C-S-f>", "<C-S-o>"],
+            ),
+            ("another script", &["<C-w>", "<A-Left>", "<C-S-Tab>"]),
+            ("save and run", &["<C-s>", "<F5>", "<F6>"]),
+            ("a caret key", &["<C-S-Up>", "<Insert>", "<C-S-Left>"]),
+        ] {
+            for key in keys {
+                for request in [
+                    HostTypeRequest::Key(named(key)),
+                    HostTypeRequest::Selected {
+                        other_end: SelectionEnd::Before(1),
+                        key: named(key),
+                    },
+                ] {
+                    let mut ed = godot("foo bar");
+                    TextEditorPort::set_caret_column(&mut ed, 3);
+                    let outcome = type_key(
+                        &mut ed,
+                        true,
+                        &request,
+                        |_| panic!("{kind}: an undo step opened"),
+                        &|_| 0,
+                    );
+                    assert_eq!(outcome, HostTypeOutcome::Unsupported, "{kind}: {key}");
+                    assert_eq!(ed.get_text(), "foo bar");
+                    assert!(!ed.has_selection(), "{kind}: {key}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_bound_key_nothing_handled_is_rejected() {
+        let mut ed = godot("foo bar");
+        ed.pushes_handled = Some(0);
+        let outcome = type_bound(&mut ed, &HostTypeRequest::Key(named("<C-Del>")));
+        assert_eq!(outcome, HostTypeOutcome::Rejected);
+        assert_eq!(ed.get_text(), "foo bar");
     }
 
     /// Not from the CodeEdit's `gui_input`, or Godot cannot type now (an

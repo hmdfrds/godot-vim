@@ -702,6 +702,7 @@ impl GodotVimCore {
             text_action: crate::controller::bindings::is_text_action(key_event),
             shortcut: keys.shortcut_binds(&typed),
         };
+        let line_keys = keys.line_keys();
 
         // The overlay layer: built inside the controller's entry, from the
         // state it pulled, before the route. The `BindingIndex` lives on
@@ -734,9 +735,9 @@ impl GodotVimCore {
             let Some(controller) = &mut self.controller else {
                 return;
             };
-            controller.set_key_stage(Some(stage));
+            controller.set_key_stage(Some(stage), line_keys);
             let outcome = controller.process_cycle(key, &mut ed, godot, plan);
-            controller.set_key_stage(None);
+            controller.set_key_stage(None, Default::default());
             outcome
         };
         if self

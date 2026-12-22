@@ -142,6 +142,8 @@ pub(crate) struct GodotHost {
     pass_undo: crate::effects::pass_undo::PassUndo,
     /// Where the key running the engine came from, while it runs.
     key_stage: Option<super::host_typing::KeyStage>,
+    /// The keys of the line operations, while a key runs the engine.
+    line_keys: crate::controller::bindings::LineKeys,
 
     /// Visible rows and columns, kept while their inputs are unchanged:
     /// Godot's `get_visible_line_count` and the font queries cost more than
@@ -375,10 +377,11 @@ impl VimHost for GodotHost {
             pass_undo,
             text_cache,
             line_index,
+            line_keys,
             ..
         } = self;
         let outcome = super::host_typing::type_key(
-            &mut super::host_typing::CodeEditTyping(editor),
+            &mut super::host_typing::CodeEditTyping(editor, line_keys),
             ready,
             request,
             |typing| {
@@ -696,6 +699,7 @@ impl GodotHost {
             sync: crate::state::sync::HostSync::default(),
             pass_undo: crate::effects::pass_undo::PassUndo::default(),
             key_stage: None,
+            line_keys: crate::controller::bindings::LineKeys::default(),
             view_metrics: ViewMetrics::default(),
         }
     }
@@ -822,9 +826,15 @@ impl GodotHost {
 
     // ── Configuration setters ───────────────────────────────────────────
 
-    /// Where the key about to run the engine came from; `None` once it ran.
-    pub(crate) fn set_key_stage(&mut self, stage: Option<super::host_typing::KeyStage>) {
+    /// Where the key about to run the engine came from, `None` once it ran,
+    /// and the keys of the line operations.
+    pub(crate) fn set_key_stage(
+        &mut self,
+        stage: Option<super::host_typing::KeyStage>,
+        line_keys: crate::controller::bindings::LineKeys,
+    ) {
         self.key_stage = stage;
+        self.line_keys = line_keys;
     }
 
     /// Godot's pairs, for the closer Enter moves below a split pair.

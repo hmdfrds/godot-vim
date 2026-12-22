@@ -1026,9 +1026,13 @@ impl VimController {
 
     /// Where the key about to run the engine came from (`None` once it
     /// ran): Godot types a replayed key only for its own `gui_input`.
-    pub(crate) fn set_key_stage(&mut self, stage: Option<crate::bridge::host_typing::KeyStage>) {
+    pub(crate) fn set_key_stage(
+        &mut self,
+        stage: Option<crate::bridge::host_typing::KeyStage>,
+        line_keys: bindings::LineKeys,
+    ) {
         if let ControllerPhase::Attached { session } = &mut self.phase {
-            session.host_mut().set_key_stage(stage);
+            session.host_mut().set_key_stage(stage, line_keys);
         }
     }
 
