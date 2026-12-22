@@ -57,20 +57,34 @@ fn insert_ctrl_o_keeps_the_session() {
     assert_eq!(h.orphaned_undo_groups(), 0);
 }
 
-/// `:norm` reuses node 1's id after `:set ul=1` pruned it, for a `guu`
-/// that changed nothing: `u` must not replay the old node's `x`.
+/// A `guu` that changes nothing gets a node after `:set ul=1` pruned the
+/// first: `u` on it must not replay the old node's `x`.
 #[test]
 fn recycled_id_is_not_kept() {
     let mut h = Harness::new("abc");
     h.feed("xu");
     h.feed(":set ul=1<CR>");
-    h.feed(":norm xguu<CR>");
+    h.feed(":norm x<CR>guu");
     assert_eq!(h.text(), "bc");
 
     h.feed("u");
     assert_eq!(h.text(), "bc", "the guu node changes nothing");
     h.feed("u");
     assert_eq!(h.text(), "abc");
+    assert_eq!(h.orphaned_undo_groups(), 0);
+}
+
+/// `:normal`'s keys are not typed, so undo is not synced between them
+/// (getchar.c `may_sync_undo()`): one `u` takes the command back.
+#[test]
+fn normal_is_one_undo_step() {
+    let mut h = Harness::new("abc\nabc\nabc");
+    h.feed(":%norm xx<CR>");
+    assert_eq!(h.text(), "c\nc\nc");
+    h.feed("u");
+    assert_eq!(h.text(), "abc\nabc\nabc");
+    h.feed("<C-r>");
+    assert_eq!(h.text(), "c\nc\nc");
     assert_eq!(h.orphaned_undo_groups(), 0);
 }
 
@@ -170,4 +184,74 @@ fn a_pass_without_a_change_opens_no_operation() {
     h.feed("jkllqqjq@q");
     assert_eq!(h.editor().empty_complex_pairs(), 0);
     assert_eq!(h.editor().complex_depth(), 0);
+}
+
+/// Each stream undoes to the saved text and redoes in Vim's steps, and the
+/// saved marker follows, whether the engine or Godot types. `<C-o>` syncs
+/// undo on both sides (edit.c `edit()` sets `arrow_used` when Insert
+/// restarts, getchar.c `may_sync_undo()`); the keys of a register or of
+/// `:normal` are not typed and sync nothing; an undo in a replay first
+/// commits what the replay did (undo.c `u_undo()`, `undo_time()`).
+#[test]
+fn each_stream_undoes_and_redoes_in_vims_steps() {
+    // (keys, the text after them and after each u)
+    let rows: &[(&str, &[&str])] = &[
+        (
+            "ifoo<C-o>xbar<Esc>",
+            &["foobarbcdef", "foobcdef", "fooabcdef", "abcdef"],
+        ),
+        (
+            "ifoo<C-o>2xbar<Esc>",
+            &["foobarcdef", "foocdef", "fooabcdef", "abcdef"],
+        ),
+        ("ifoo<C-o>x<Esc>", &["foobcdef", "fooabcdef", "abcdef"]),
+        (":norm xxp<CR>", &["cbdef", "abcdef"]),
+        ("3x", &["def", "abcdef"]),
+        ("3iab<Esc>", &["ababababcdef", "abcdef"]),
+        ("qqxxuq", &["bcdef", "abcdef"]),
+        ("qqxxuq@q", &["bcdef", "abcdef"]),
+        ("xqqxg-q@q", &["bcdef", "abcdef"]),
+        ("qqxu<C-r>q@q", &["cdef", "bcdef", "abcdef"]),
+        ("qqxq3@q", &["ef", "bcdef", "abcdef"]),
+        ("qqxq:norm @q<CR>", &["cdef", "bcdef", "abcdef"]),
+        (
+            "qqifoo<C-o>xbar<Esc>q@q",
+            &[
+                "foobafoobarbcdef",
+                "foobarbcdef",
+                "foobcdef",
+                "fooabcdef",
+                "abcdef",
+            ],
+        ),
+    ];
+    for godot_types in [false, true] {
+        for &(keys, texts) in rows {
+            let what = format!("{keys}, Godot types: {godot_types}");
+            let mut h = if godot_types {
+                Harness::godot_typing("abcdef")
+            } else {
+                Harness::new("abcdef")
+            };
+            h.attach_pull();
+            if godot_types {
+                h.type_keys(keys);
+            } else {
+                h.feed(keys);
+            }
+            assert_eq!(h.text(), texts[0], "{what}");
+            assert!(h.modified(), "{what}");
+            for text in &texts[1..] {
+                h.feed("u");
+                assert_eq!(h.text(), *text, "{what}: u");
+            }
+            assert!(!h.modified(), "{what}: undone to the saved text");
+            for text in texts.iter().rev().skip(1) {
+                h.feed("<C-r>");
+                assert_eq!(h.text(), *text, "{what}: redo");
+            }
+            assert!(h.modified(), "{what}: redone");
+            assert_eq!(h.orphaned_undo_groups(), 0, "{what}");
+        }
+    }
 }

@@ -284,7 +284,7 @@ impl GodotVimCore {
                 // effects that could theoretically free the editor (tab-close race).
                 if let Some(controller) = &mut self.controller {
                     controller.commit_host_prefix();
-                    controller.resolve_mapping_timeout(&mut editor);
+                    controller.resolve_mapping_timeout(&mut editor, true);
 
                     if !editor.is_instance_valid() {
                         log::warn!("detach: editor freed during mapping timeout resolution");

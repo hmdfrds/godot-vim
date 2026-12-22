@@ -330,7 +330,7 @@ pub(crate) fn click_out<H: SyncHost>(entry: &mut Entry<'_, H>) -> bool {
 
 fn resolve_prefix<H: SyncHost>(entry: &mut Entry<'_, H>) {
     if entry.engine().has_pending_mapping() {
-        super::process::drain_timeout(entry);
+        let _ = entry.process_timeout();
     }
 }
 

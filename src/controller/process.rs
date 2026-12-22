@@ -393,11 +393,13 @@ fn handle_vimdebug_command(
 
 /// Force-resolve a pending mapping after timeout, then drain expanded keys.
 /// Runs inside an open entry: the timer's, detach's, or mid-pass for a popup
-/// key with a pending Insert prefix.
+/// key with a pending Insert prefix. `leaving` drops the window commands the
+/// keys ran: the editor they were meant for is being left.
 pub(super) fn resolve_mapping_timeout_impl(
     session: &mut Entry<'_, GodotHost>,
     ctx: &mut ControllerContext,
     editor: &mut Gd<CodeEdit>,
+    leaving: bool,
 ) {
     log::debug!("resolve_mapping_timeout: resolving pending mapping");
     ctx.transient.operations_this_cycle = 0;
@@ -405,17 +407,19 @@ pub(super) fn resolve_mapping_timeout_impl(
     // Gap 2: Import mouse-added carets before processing.
     import_godot_carets_into_engine(session);
 
-    let copies_before = session.whole_text_copies();
-    let drained = drain_timeout(session);
-    count_drained(
-        u64::from(drained),
-        session.whole_text_copies() - copies_before,
-    );
-    ctx.transient.operations_this_cycle =
-        ctx.transient.operations_this_cycle.saturating_add(drained);
+    let (passes_before, copies_before) = (perf::counts().passes, session.whole_text_copies());
+    let result = session.process_timeout();
+    let drained = perf::counts().passes - passes_before;
+    count_drained(drained, session.whole_text_copies() - copies_before);
+    ctx.transient.operations_this_cycle = ctx
+        .transient
+        .operations_this_cycle
+        .saturating_add(u32::try_from(drained).unwrap_or(u32::MAX));
 
-    // vim-core reports no `replayed` for a drain: a flushed prefix is typing.
     finish_engine_pass(session, None, false);
+    if !leaving {
+        run_deferred_actions(session, &result.deferred_actions, editor);
+    }
 
     // Handle any deferred actions produced during drain.
     let pending_actions = session.host_mut().take_pending_ui_actions();
@@ -473,39 +477,6 @@ pub(super) fn finish_request_pass(
     finish_undo_entry(session);
 }
 
-/// The engine side of a mapping timeout: resolve, then drain the expanded
-/// keys, each through `build_context -> process -> deliver_effects`. Returns
-/// how many keys ran.
-pub(crate) fn drain_timeout<H: SyncHost>(session: &mut Entry<'_, H>) -> u32 {
-    session.engine_mut().resolve_timeout();
-    let mut drained = 0u32;
-    while session.drain_and_process_one() {
-        drained = drained.saturating_add(1);
-    }
-    unfold_hidden_caret(session);
-    drained
-}
-
-/// The end of a key, as `VimSession::process_key` ends it: a caret left
-/// on a line a closed fold hides opens that fold. vim-core runs this step
-/// after a key and after a request, not after a drain.
-fn unfold_hidden_caret<H: SyncHost>(session: &mut Entry<'_, H>) {
-    let host = session.host();
-    let text = host.text();
-    let offset = host.cursor_offset().min(text.len());
-    let before = text.get(..offset).unwrap_or(text);
-    let line = vim_core::primitives::LineNumber::new(before.matches('\n').count());
-    let hidden = host
-        .providers()
-        .fold
-        .is_some_and(|fold| fold.is_folded(line));
-    if hidden {
-        session
-            .host_mut()
-            .apply_effects(&[vim_core::effects::Effect::UnfoldLine { line }]);
-    }
-}
-
 /// The popup stage: the overlay's rows, then Godot's own popup actions.
 /// `None` when neither took the key.
 fn popup_stage(
@@ -528,7 +499,7 @@ fn popup_stage(
             // Godot typed the prefix already: it stays, typed once.
             session.engine_mut().commit_host_prefix();
         } else {
-            resolve_mapping_timeout_impl(session, ctx, editor);
+            resolve_mapping_timeout_impl(session, ctx, editor, false);
             let mode = session.engine().mode();
             popup_key = mode.is_insert() || mode.is_replace();
         }

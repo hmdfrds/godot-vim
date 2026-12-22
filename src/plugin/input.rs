@@ -845,7 +845,7 @@ impl GodotVimCore {
         let had_operations = {
             let _guard = ProcessingKeyGuard::new(&mut self.processing_key);
             if let Some(controller) = &mut self.controller {
-                controller.resolve_mapping_timeout(&mut ed);
+                controller.resolve_mapping_timeout(&mut ed, false);
                 controller.operations_this_cycle() > 0
             } else {
                 false

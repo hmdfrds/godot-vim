@@ -280,7 +280,7 @@ mod tests {
     fn engine_entries_go_through_begin_entry() {
         let calls = [
             ".process_key(",
-            ".resolve_timeout(",
+            ".process_timeout(",
             ".drain_and_process_one(",
             ".process_mouse_selection(",
             ".process_click(",

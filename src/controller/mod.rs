@@ -32,8 +32,6 @@ pub(crate) mod view;
 pub(crate) mod vimdebug;
 
 pub(crate) use pipeline_outcome::PipelineOutcome;
-#[cfg(test)]
-pub(crate) use process::drain_timeout;
 
 use std::collections::HashSet;
 
@@ -1918,13 +1916,14 @@ impl VimController {
     }
 
     /// Force-resolve a pending mapping after timeout, then drain expanded keys.
-    pub(crate) fn resolve_mapping_timeout(&mut self, editor: &mut Gd<CodeEdit>) {
+    /// `leaving` when the buffer is being detached.
+    pub(crate) fn resolve_mapping_timeout(&mut self, editor: &mut Gd<CodeEdit>, leaving: bool) {
         let ControllerPhase::Attached { ref mut session } = self.phase else {
             log::warn!("resolve_mapping_timeout: not attached");
             return;
         };
         let mut entry = sync::begin_entry(session, sync::Reason::Timeout);
-        process::resolve_mapping_timeout_impl(&mut entry, &mut self.ctx, editor);
+        process::resolve_mapping_timeout_impl(&mut entry, &mut self.ctx, editor, leaving);
     }
 
     /// A left-button event on the attached editor, before Godot handles

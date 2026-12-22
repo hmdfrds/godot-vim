@@ -623,3 +623,29 @@ fn a_popup_closed_without_typing_marks_no_later_edit() {
         Some(EditClass::Other)
     );
 }
+
+/// A window command in a mapping that `'timeoutlen'` ran is carried out by
+/// the timer's entry, not by the next key.
+#[test]
+fn a_mapping_the_timer_ran_closes_its_window() {
+    let mut h = Harness::deferring_files("abc");
+    h.source_between_entries("nnoremap Q <C-w>c\nnoremap QQ x");
+    h.feed("Q");
+    assert!(h.take_file_requests().is_empty());
+    h.timeout();
+    assert_eq!(h.take_file_requests().len(), 1);
+}
+
+/// An `<expr>` mapping that `'timeoutlen'` resolves asks the host for its
+/// value; the request was dropped before.
+#[test]
+fn an_expr_mapping_the_timer_resolves_is_evaluated() {
+    let mut h = Harness::new("abc");
+    h.source_between_entries("nnoremap <expr> Q 'x'\nnnoremap QQ dd");
+    h.feed("Q");
+    h.timeout();
+    assert!(matches!(
+        h.requests(),
+        [vim_core::execution::HostRequest::EvaluateMapping { .. }]
+    ));
+}

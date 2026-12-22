@@ -862,7 +862,8 @@ impl Harness {
             if entry.engine().has_host_prefix() {
                 entry.engine_mut().commit_host_prefix();
             } else {
-                crate::controller::drain_timeout(&mut entry);
+                let result = entry.process_timeout();
+                run_window_actions(&mut entry, &result);
             }
         }
         run_key(&mut entry, key);
@@ -896,7 +897,8 @@ impl Harness {
     /// which leaves the status line as the last key left it.
     pub(crate) fn timeout(&mut self) {
         let mut entry = begin_entry(&mut self.session, Reason::Timeout);
-        crate::controller::drain_timeout(&mut entry);
+        let result = entry.process_timeout();
+        run_window_actions(&mut entry, &result);
         drop(entry);
         self.finish_entry();
     }
@@ -1496,10 +1498,18 @@ fn write_back_carets(entry: &mut Entry<'_, MockHost>) {
 
 /// `process_cycle_impl`'s engine call, `:close` included.
 fn run_key(entry: &mut Entry<'_, MockHost>, key: vim_core::keymap::KeyEvent) {
-    use vim_core::execution::host_api::{DeferredAction, WindowNavAction};
     import_carets(entry);
     let result = entry.process_key(key);
     write_back_carets(entry);
+    run_window_actions(entry, &result);
+}
+
+/// `process::run_deferred_actions`, for the Close it queues.
+fn run_window_actions(
+    entry: &mut Entry<'_, MockHost>,
+    result: &vim_core::execution::host_api::ProcessResult,
+) {
+    use vim_core::execution::host_api::{DeferredAction, WindowNavAction};
     for action in &result.deferred_actions {
         if matches!(action, DeferredAction::WindowNav(WindowNavAction::Close))
             && entry.host().defer_files
