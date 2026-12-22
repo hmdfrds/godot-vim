@@ -21,6 +21,7 @@
 4.5-stable::mc-select-indent d4b44c81   # the engine types Insert (1.x route): Tab over a Godot selection does not indent it; the macro stops with motion failed
 4.5-stable::mc-select-over 03fe0ee1   # the engine types Insert (1.x route): a key over a Godot selection does not type over it, live or in @a
 4.5-stable::mc-select-wrap d1876101   # the engine types Insert (1.x route): ( over a Godot selection does not wrap it, live or in @a
+4.5-stable::mc-shift-move 21fd4347   # the engine types Insert (1.x route): Shift+Left is Vim's word move, not Godot's selection, so two of them put the x in the line above
 4.5-stable::pair-before-dot 7e878991   # the engine types Insert (1.x route): its auto-pair leaves ( unclosed before a dot, where Godot closes it: foo(.bar()
 4.5-stable::pair-docstring cd00a60f   # the engine types Insert (1.x route): a third quote does not open a docstring pair as Godot does: 4 quotes, not 6
 4.5-stable::pair-in-comment 9ea60441   # the engine types Insert (1.x route): its auto-pair closes ( in a comment, where Godot does not
@@ -60,6 +61,7 @@
 4.6.3-stable::mc-select-indent d4b44c81   # the engine types Insert (1.x route): Tab over a Godot selection does not indent it; the macro stops with motion failed
 4.6.3-stable::mc-select-over 03fe0ee1   # the engine types Insert (1.x route): a key over a Godot selection does not type over it, live or in @a
 4.6.3-stable::mc-select-wrap d1876101   # the engine types Insert (1.x route): ( over a Godot selection does not wrap it, live or in @a
+4.6.3-stable::mc-shift-move 21fd4347   # the engine types Insert (1.x route): Shift+Left is Vim's word move, not Godot's selection, so two of them put the x in the line above
 4.6.3-stable::pair-before-dot 7e878991   # the engine types Insert (1.x route): its auto-pair leaves ( unclosed before a dot, where Godot closes it: foo(.bar()
 4.6.3-stable::pair-docstring cd00a60f   # the engine types Insert (1.x route): a third quote does not open a docstring pair as Godot does: 4 quotes, not 6
 4.6.3-stable::pair-in-comment 9ea60441   # the engine types Insert (1.x route): its auto-pair closes ( in a comment, where Godot does not
@@ -99,6 +101,7 @@
 4.7.2-stable::mc-select-indent d4b44c81   # the engine types Insert (1.x route): Tab over a Godot selection does not indent it; the macro stops with motion failed
 4.7.2-stable::mc-select-over 03fe0ee1   # the engine types Insert (1.x route): a key over a Godot selection does not type over it, live or in @a
 4.7.2-stable::mc-select-wrap d1876101   # the engine types Insert (1.x route): ( over a Godot selection does not wrap it, live or in @a
+4.7.2-stable::mc-shift-move 21fd4347   # the engine types Insert (1.x route): Shift+Left is Vim's word move, not Godot's selection, so two of them put the x in the line above
 4.7.2-stable::pair-before-dot 7e878991   # the engine types Insert (1.x route): its auto-pair leaves ( unclosed before a dot, where Godot closes it: foo(.bar()
 4.7.2-stable::pair-docstring cd00a60f   # the engine types Insert (1.x route): a third quote does not open a docstring pair as Godot does: 4 quotes, not 6
 4.7.2-stable::pair-in-comment 9ea60441   # the engine types Insert (1.x route): its auto-pair closes ( in a comment, where Godot does not
@@ -138,6 +141,7 @@
 4.8-rc1::mc-select-indent d4b44c81   # the engine types Insert (1.x route): Tab over a Godot selection does not indent it; the macro stops with motion failed
 4.8-rc1::mc-select-over 03fe0ee1   # the engine types Insert (1.x route): a key over a Godot selection does not type over it, live or in @a
 4.8-rc1::mc-select-wrap d1876101   # the engine types Insert (1.x route): ( over a Godot selection does not wrap it, live or in @a
+4.8-rc1::mc-shift-move 21fd4347   # the engine types Insert (1.x route): Shift+Left is Vim's word move, not Godot's selection, so two of them put the x in the line above
 4.8-rc1::pair-before-dot 7e878991   # the engine types Insert (1.x route): its auto-pair leaves ( unclosed before a dot, where Godot closes it: foo(.bar()
 4.8-rc1::pair-docstring cd00a60f   # the engine types Insert (1.x route): a third quote does not open a docstring pair as Godot does: 4 quotes, not 6
 4.8-rc1::pair-in-comment 9ea60441   # the engine types Insert (1.x route): its auto-pair closes ( in a comment, where Godot does not
