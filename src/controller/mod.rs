@@ -410,7 +410,7 @@ impl VimController {
     #[must_use]
     pub(crate) fn new() -> Self {
         let mut engine = VimEngine::new();
-        engine.set_host_owned_options(indent::host_owned());
+        indent::own_options(&mut engine);
         // The undo store's size, unless a vimrc sets another.
         engine
             .options_mut()

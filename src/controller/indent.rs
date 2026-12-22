@@ -130,11 +130,11 @@ pub(crate) const HOST_OWNED: [&str; 5] = [
 ];
 
 /// The `'whichwrap'` flags Godot decides: Left and Right at a line's ends in
-/// Insert mode.
+/// Insert mode, which always wrap (`text_edit.cpp`, `_move_caret_left`).
 pub(crate) const HOST_OWNED_WHICHWRAP: [char; 2] = ['[', ']'];
 
 /// [`HOST_OWNED`] and [`HOST_OWNED_WHICHWRAP`] as vim-core takes them.
-pub(crate) fn host_owned() -> vim_core::execution::HostOwnedOptions {
+fn host_owned() -> vim_core::execution::HostOwnedOptions {
     let mut owned = vim_core::execution::HostOwnedOptions::new();
     for name in HOST_OWNED {
         if let Err(error) = owned.own(name) {
@@ -147,6 +147,22 @@ pub(crate) fn host_owned() -> vim_core::execution::HostOwnedOptions {
         }
     }
     owned
+}
+
+/// Give `engine` the options Godot owns, with the `'whichwrap'` flags on: a
+/// replay moves the caret as the live key did.
+pub(crate) fn own_options(engine: &mut VimEngine) {
+    engine.set_host_owned_options(host_owned());
+    let mut value = engine.options().whichwrap().to_owned();
+    for flag in HOST_OWNED_WHICHWRAP {
+        if !engine.options().whichwrap_has(flag) {
+            if !value.is_empty() {
+                value.push(',');
+            }
+            value.push(flag);
+        }
+    }
+    engine.options_mut().set_whichwrap(value);
 }
 
 /// The start of vim-core's warning for a skipped owned option
@@ -194,6 +210,23 @@ mod tests {
         assert!(!owned.owns_whichwrap_flag('h'));
         for name in ["et", "sw", "ts"] {
             assert!(!owned.owns(name), "{name} follows Godot instead");
+        }
+    }
+
+    /// No `:set` turns Godot's two flags off; the others are the user's.
+    #[test]
+    fn the_owned_whichwrap_flags_stay_on() {
+        for (set, value) in [
+            ("ww=b,s,h", "b,s,h,[,]"),
+            ("ww=", "[,]"),
+            ("ww-=[", "b,s,[,]"),
+            ("ww+=h", "b,s,[,],h"),
+            ("ww&", "b,s,[,]"),
+        ] {
+            let mut h = crate::testing::Harness::new("one\n");
+            assert_eq!(h.engine().options().whichwrap(), "b,s,[,]");
+            h.feed(&format!(":set {set}<CR>"));
+            assert_eq!(h.engine().options().whichwrap(), value, ":set {set}");
         }
     }
 

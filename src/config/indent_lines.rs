@@ -343,7 +343,7 @@ mod tests {
         let mut policy = LoadPolicy::new(ProjectVimrc::Sandbox);
         let mut controller = VimController::new();
         let config =
-            ConfigText::new(FILE, "set ww=b,s\nset ww+=[,]").with_trust(Tier::Trusted.tag());
+            ConfigText::new(FILE, "set ww=b,s,h\nset ww+=[,]").with_trust(Tier::Trusted.tag());
         let report = controller.load_config(config, &mut policy);
         let sets = policy.take_indent_sets();
         assert!(ignored_lines(&sets, TABS_4).is_empty());
@@ -355,7 +355,7 @@ mod tests {
             )]
         );
         assert_eq!(report.warnings, 0);
-        assert_eq!(controller.engine().options().whichwrap(), "b,s");
+        assert_eq!(controller.engine().options().whichwrap(), "b,s,h,[,]");
     }
 
     #[test]

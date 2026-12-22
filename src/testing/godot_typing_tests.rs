@@ -646,6 +646,18 @@ fn a_macro_keeps_the_caret_keys_godot_moved() {
     assert_eq!(h.text(), "abxc\nax", "<Right> at the end of the text");
 }
 
+/// `'whichwrap'` holds `[` and `]`, as Godot's Left and Right always wrap.
+#[test]
+fn a_macro_wraps_at_a_lines_ends_as_the_live_key_did() {
+    let mut h = Harness::godot_typing("abc\nabc\nabc");
+    h.type_keys("qqA<Right>x<Esc>q@q");
+    assert_eq!(h.text(), "abc\nxabc\nxabc");
+
+    let mut h = Harness::godot_typing("abc\nabc\nabc");
+    h.type_keys("G0qqi<Left>x<Esc>q0@q");
+    assert_eq!(h.text(), "abcx\nabcx\nabc");
+}
+
 /// A key that only moved the popup's row is no caret key of the macro; the
 /// same key with the popup closed is.
 #[test]

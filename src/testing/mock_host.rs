@@ -574,7 +574,7 @@ impl Harness {
 
     /// The same on `engine`, such as one a controller loaded configs into.
     pub(crate) fn with_engine(mut engine: VimEngine, text: &str) -> Self {
-        engine.set_host_owned_options(crate::controller::indent::host_owned());
+        crate::controller::indent::own_options(&mut engine);
         let opts = engine.options_mut();
         opts.set_undolevels(Some(crate::state::undo_store::DEFAULT_UNDOLEVELS));
         // `sync_indent_from_editor` with Godot's defaults.
