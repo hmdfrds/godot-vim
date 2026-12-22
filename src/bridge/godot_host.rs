@@ -334,7 +334,7 @@ impl VimHost for GodotHost {
             text_cache,
         );
 
-        // Compound actions (NormCommand, WindowNav) are now handled by
+        // Compound actions (WindowNav) are now handled by
         // VimSession (Phase 3.0) at the HostRequest level. Any remaining
         // compound actions are logged by dispatch() itself.
 

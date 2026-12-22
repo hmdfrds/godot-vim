@@ -179,33 +179,6 @@ impl HighlightYank {
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
-// RemapPolicy
-// ─────────────────────────────────────────────────────────────────────────────
-
-/// Controls whether `:norm` recursively expands mappings (`:norm`) or
-/// executes keys literally (`:norm!`).
-///
-/// A bare `bool remap` parameter is ambiguous at call sites -- "remap: true"
-/// could mean "should remap" or "was already remapped."
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum RemapPolicy {
-    /// `:norm` — recursively expand mappings during execution.
-    Remap,
-    /// `:norm!` — execute keys literally without mapping expansion.
-    NoRemap,
-}
-
-impl From<bool> for RemapPolicy {
-    fn from(remap: bool) -> Self {
-        if remap {
-            Self::Remap
-        } else {
-            Self::NoRemap
-        }
-    }
-}
-
-// ─────────────────────────────────────────────────────────────────────────────
 // StatusMessage
 // ─────────────────────────────────────────────────────────────────────────────
 
