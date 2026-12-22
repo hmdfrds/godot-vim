@@ -296,6 +296,9 @@ fn host_step<H: SyncHost>(entry: &mut Entry<'_, H>) -> bool {
         };
     }
     match selection {
+        // The pull told the engine already, by the key: a second report
+        // would end the macro's record of a Shift move.
+        _ if entry.pulled.caret_key => false,
         // Insert keeps it for the key that types over it.
         Some(_) if mode.is_insert() || mode.is_replace() => adopt_caret(entry),
         Some(selection) => keep_host_selection(entry, selection),

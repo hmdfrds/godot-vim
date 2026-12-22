@@ -166,6 +166,8 @@ pub(crate) struct SavePoint {
 pub(crate) struct Pulled {
     pub(crate) edit: Option<Edited>,
     pub(crate) save_point: Option<SavePoint>,
+    /// The engine followed Godot's caret by the key that moved it.
+    pub(crate) caret_key: bool,
 }
 
 /// An open engine entry. The engine is reached through it; dropping it ends
@@ -627,9 +629,7 @@ fn pull<H: SyncHost>(session: &mut Entry<'_, H>, reason: Reason) -> Pulled {
     } else {
         None
     };
-    if edit.is_none() {
-        noted_caret_step(session, note, agreed);
-    }
+    let caret_key = edit.is_none() && noted_caret_step(session, note, agreed);
     if let Some(note) = note {
         let caret = session.host().port().caret();
         let result = match edit {
@@ -657,7 +657,11 @@ fn pull<H: SyncHost>(session: &mut Entry<'_, H>, reason: Reason) -> Pulled {
             session.host_mut().write_resource(&text);
         }
     }
-    Pulled { edit, save_point }
+    Pulled {
+        edit,
+        save_point,
+        caret_key,
+    }
 }
 
 /// godot-vim tagged the attached buffer saved itself (`:q!`, `:e!`): the
@@ -730,20 +734,30 @@ pub(crate) fn note_focus_lost<H: SyncHost>(session: &mut VimSession<H>) {
     session.host_mut().host_sync().focus_lost = true;
 }
 
-/// A key Godot typed moved the caret and left the text alone (an arrow, a
-/// closer typed over): the engine follows it as that key.
-fn noted_caret_step<H: SyncHost>(session: &mut Entry<'_, H>, note: Option<HostNote>, agreed: u32) {
-    let Some((typed, n_caret)) = note
+/// A key Godot typed left the text alone (an arrow, a closer typed over):
+/// the engine follows the caret as that key moves it, and a macro being
+/// recorded keeps the key, also when the caret stayed. A key that only moved
+/// the popup's row is none of the engine's. Returns whether it was told.
+fn noted_caret_step<H: SyncHost>(
+    session: &mut Entry<'_, H>,
+    note: Option<HostNote>,
+    agreed: u32,
+) -> bool {
+    let Some((typed, n_caret, popup)) = note
         .filter(|n| n.version == agreed)
-        .and_then(|n| n.typed.map(|t| (t, n.caret)))
+        .and_then(|n| n.typed.map(|t| (t, n.caret, n.popup_open)))
     else {
-        return;
+        return false;
     };
+    let stayed = session.host().port().caret() == n_caret;
+    if stayed && !counts_unmoved(typed.key, popup) {
+        return false;
+    }
     let mode = session.engine().mode();
     if !(mode.is_insert() || mode.is_replace()) {
-        return;
+        return false;
     }
-    log::debug!("pull: {:?} {} moved the caret", typed.class, typed.key);
+    log::debug!("pull: {:?} {}, no edit", typed.class, typed.key);
     session.host_mut().host_sync().follow = true;
     if mode.is_insert() && typed.key.as_char().is_some() {
         // A character typed over a closer: a typed edit that changed no
@@ -761,10 +775,20 @@ fn noted_caret_step<H: SyncHost>(session: &mut Entry<'_, H>, note: Option<HostNo
                 ExternalEditKind::Typed,
             );
             let _ = session.engine_mut().reconcile_typed_edit(edit, typed.key);
-            return;
+            return true;
         }
     }
     follow_host_caret(session, HostCursorCause::Key(typed.key));
+    true
+}
+
+/// Whether a key that left the caret where it was still counts as typed.
+/// Shift only selects, and with the popup open the vertical keys move its
+/// row (code_edit.cpp:768-820).
+fn counts_unmoved(key: vim_core::keymap::KeyEvent, popup_open: bool) -> bool {
+    use vim_core::keymap::{Key, Modifiers};
+    !key.modifiers().contains(Modifiers::SHIFT)
+        && (!popup_open || !matches!(key.key(), Key::Up | Key::Down | Key::PageUp | Key::PageDown))
 }
 
 /// The engine follows Godot's caret, and Godot's selection stays: the

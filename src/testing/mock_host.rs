@@ -1419,7 +1419,13 @@ fn godot_handles(editor: &mut MockTextEdit, key: vim_core::keymap::KeyEvent) {
             let origin = SyncPort::selection(editor).map_or(from, |s| s.origin);
             let len = |line: i32| codec::usize_to_i32(editor.get_line(line).chars().count());
             let last = editor.get_line_count() - 1;
+            // An arrow drops a selection at its end (`_move_caret_left()`).
+            let ends = SyncPort::selection(editor)
+                .filter(|_| !shift)
+                .map(|s| (s.origin.min(s.caret), s.origin.max(s.caret)));
             let to = match key.key() {
+                Key::Left if ends.is_some() => ends.map_or(from, |e| e.0),
+                Key::Right if ends.is_some() => ends.map_or(from, |e| e.1),
                 Key::Left if from.1 > 0 => (from.0, from.1 - 1),
                 Key::Left if from.0 > 0 => (from.0 - 1, len(from.0 - 1)),
                 Key::Right if from.1 < len(from.0) => (from.0, from.1 + 1),

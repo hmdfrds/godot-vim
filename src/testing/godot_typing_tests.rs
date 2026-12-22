@@ -624,6 +624,60 @@ fn a_popup_closed_without_typing_marks_no_later_edit() {
     );
 }
 
+/// A macro keeps every caret key Godot moved, and one that moved nothing:
+/// Vim records each typed key (getchar.c `gotchars()`).
+#[test]
+fn a_macro_keeps_the_caret_keys_godot_moved() {
+    // (recorded on the first line, text after the replay on the second)
+    let rows = [
+        ("A<Left>x<Esc>", "abxc\nabxc"),
+        ("i<Right>x<Esc>", "axbc\naxbc"),
+        ("A<Home>x<Esc>", "xabc\nxabc"),
+        ("i<End>x<Esc>", "abcx\nabcx"),
+        ("Ax<Left>y<Esc>", "abcyx\nabcyx"),
+    ];
+    for (keys, want) in rows {
+        let mut h = Harness::godot_typing("abc\nabc");
+        h.type_keys(&format!("qq{keys}qj0@q"));
+        assert_eq!(h.text(), want, "{keys}");
+    }
+    let mut h = Harness::godot_typing("abc\na");
+    h.type_keys("jqqa<Right>x<Esc>qk0@q");
+    assert_eq!(h.text(), "abxc\nax", "<Right> at the end of the text");
+}
+
+/// A key that only moved the popup's row is no caret key of the macro; the
+/// same key with the popup closed is.
+#[test]
+fn a_macro_leaves_out_a_key_that_moved_the_popups_row() {
+    for popup in [true, false] {
+        let mut h = Harness::godot_typing("abc");
+        h.type_keys("qqAx");
+        h.editor_mut().popup_open = popup;
+        h.type_keys("<Down>");
+        h.editor_mut().popup_open = false;
+        h.type_keys("<Esc>q");
+        let recorded = h.register('q').unwrap_or_default();
+        assert_eq!(recorded == "Ax\u{1b}", popup, "{recorded:?}");
+    }
+}
+
+/// Shift+arrows select in Godot and are word moves in Vim: the macro moves
+/// as far instead, and an unmoved one adds nothing.
+#[test]
+fn a_macro_moves_as_far_as_the_shift_keys_did() {
+    let mut h = Harness::godot_typing("abcdef\nabcdef");
+    h.type_keys("qqA<S-Left><S-Left><Left>x<Esc>q");
+    let line = h.line(0);
+    h.type_keys("j0@q");
+    assert_eq!(h.line(1), line);
+    assert_eq!(line, "abcdxef");
+
+    let mut h = Harness::godot_typing("abc\na");
+    h.type_keys("jqqa<S-Right><Right>x<Esc>qk0@q");
+    assert_eq!(h.text(), "abxc\nax");
+}
+
 /// What the popup follow does after a pass, by the user's part in it. The
 /// key an abbreviation or a `'textwidth'` break puts back is the user's
 /// (map.c `check_abbr()`); a mapping's right-hand side is not, also when it
