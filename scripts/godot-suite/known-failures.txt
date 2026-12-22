@@ -5,10 +5,8 @@
 4.5-stable::ctrl-o-dd c4b95cb2   # vim-core keeps the caret's column after a linewise delete, as Neovim's default 'nostartofline' does, so y goes after bar (bary); Vim's default 'startofline' puts the caret on the first non-blank (ybar); vim-core has no 'startofline'
 4.5-stable::doc-k:log   # CanvasItem RID and ObjectDB instances leak at exit after K on 4.5; cause unknown
 4.5-stable::undo-insert-session 85cd9be1   # u after an append leaves the caret past the end of the line instead of on its last character
-4.5-stable::xp-shift-enter 950733fc   # needs 2.0.0: key route: Shift+Enter types a newline (Vim's <S-CR>); Godot before 4.7 binds Shift+Enter to nothing
 4.6.3-stable::ctrl-o-dd c4b95cb2   # vim-core keeps the caret's column after a linewise delete, as Neovim's default 'nostartofline' does, so y goes after bar (bary); Vim's default 'startofline' puts the caret on the first non-blank (ybar); vim-core has no 'startofline'
 4.6.3-stable::undo-insert-session 85cd9be1   # u after an append leaves the caret past the end of the line instead of on its last character
-4.6.3-stable::xp-shift-enter 950733fc   # needs 2.0.0: key route: Shift+Enter types a newline (Vim's <S-CR>); Godot before 4.7 binds Shift+Enter to nothing
 4.7.2-stable::ctrl-o-dd c4b95cb2   # vim-core keeps the caret's column after a linewise delete, as Neovim's default 'nostartofline' does, so y goes after bar (bary); Vim's default 'startofline' puts the caret on the first non-blank (ybar); vim-core has no 'startofline'
 4.7.2-stable::undo-insert-session 85cd9be1   # u after an append leaves the caret past the end of the line instead of on its last character
 4.8-rc1::ctrl-o-dd c4b95cb2   # vim-core keeps the caret's column after a linewise delete, as Neovim's default 'nostartofline' does, so y goes after bar (bary); Vim's default 'startofline' puts the caret on the first non-blank (ybar); vim-core has no 'startofline'

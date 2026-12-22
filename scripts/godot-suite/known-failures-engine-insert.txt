@@ -39,7 +39,6 @@
 4.5-stable::x-pair-in-string 2e81778a   # the engine types Insert (1.x route): its auto-pair leaves ( unclosed in a string, where Godot closes it
 4.5-stable::x-quote-in-string 9c6696a3   # the engine types Insert (1.x route): its auto-pair doubles ' in a string, where Godot types one
 4.5-stable::x-undo-enter 9d34dfb2   # the engine types Insert (1.x route): Godot's Ctrl+Z after Enter in Insert leaves the typed ba on the new line
-4.5-stable::xp-shift-enter 950733fc   # needs 2.0.0: key route: Shift+Enter types a newline (Vim's <S-CR>); Godot before 4.7 binds Shift+Enter to nothing
 4.5-stable::xv-dot-pair-dot ce4f8241   # the engine types Insert (1.x route): . replays ( before a dot without its closer: foo(.bar()
 4.5-stable::xv-macro-pair-dot ce4f8241   # the engine types Insert (1.x route): a macro replays ( before a dot without its closer: foo(.bar()
 4.6.3-stable::ap-before-symbol 002f26b6   # the engine types Insert (1.x route): its auto-pair leaves ( unclosed before a symbol Godot closes it before: foo(x;
@@ -79,7 +78,6 @@
 4.6.3-stable::x-pair-in-string 2e81778a   # the engine types Insert (1.x route): its auto-pair leaves ( unclosed in a string, where Godot closes it
 4.6.3-stable::x-quote-in-string 9c6696a3   # the engine types Insert (1.x route): its auto-pair doubles ' in a string, where Godot types one
 4.6.3-stable::x-undo-enter 9d34dfb2   # the engine types Insert (1.x route): Godot's Ctrl+Z after Enter in Insert leaves the typed ba on the new line
-4.6.3-stable::xp-shift-enter 950733fc   # needs 2.0.0: key route: Shift+Enter types a newline (Vim's <S-CR>); Godot before 4.7 binds Shift+Enter to nothing
 4.6.3-stable::xv-dot-pair-dot ce4f8241   # the engine types Insert (1.x route): . replays ( before a dot without its closer: foo(.bar()
 4.6.3-stable::xv-macro-pair-dot ce4f8241   # the engine types Insert (1.x route): a macro replays ( before a dot without its closer: foo(.bar()
 4.7.2-stable::ap-before-symbol 002f26b6   # the engine types Insert (1.x route): its auto-pair leaves ( unclosed before a symbol Godot closes it before: foo(x;
