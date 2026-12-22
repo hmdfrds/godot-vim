@@ -624,6 +624,59 @@ fn a_popup_closed_without_typing_marks_no_later_edit() {
     );
 }
 
+/// What the popup follow does after a pass, by the user's part in it. The
+/// key an abbreviation or a `'textwidth'` break puts back is the user's
+/// (map.c `check_abbr()`); a mapping's right-hand side is not, also when it
+/// ends with the key typed last or `'timeoutlen'` ran it.
+#[test]
+fn the_completion_follow_takes_only_the_users_keys_for_typing() {
+    let typing = |log: &[String]| log.iter().any(|call| call == "arm");
+    // (what, config, keys, then the mapping timer, typing)
+    let rows = [
+        (
+            "an abbreviation",
+            "iabbrev fn function",
+            "ifn ",
+            false,
+            true,
+        ),
+        (
+            "a textwidth break",
+            "set textwidth=6",
+            "iabc defg",
+            false,
+            true,
+        ),
+        ("a mapping", "inoremap ;f foo", "i;f", false, false),
+        (
+            "a mapping ending in its key",
+            "inoremap ;o foo",
+            "i;o",
+            false,
+            false,
+        ),
+        (
+            "a mapping the timer ran",
+            "inoremap ;o foo\ninoremap ;ox bar",
+            "i;o",
+            true,
+            false,
+        ),
+        ("dot in Insert <C-o>", "", "ix<Esc>a<C-o>.", false, false),
+    ];
+    for (what, config, keys, timer, want) in rows {
+        let mut h = Harness::godot_typing_with(config, "");
+        h.follow_completion();
+        h.type_keys(keys);
+        if timer {
+            assert!(h.engine().has_pending_mapping(), "{what}");
+            h.timeout();
+        }
+        let log = &h.editor().completion_log;
+        assert_eq!(typing(log), want, "{what}: {:?} {log:?}", h.text());
+    }
+}
+
 /// A window command in a mapping that `'timeoutlen'` ran is carried out by
 /// the timer's entry, not by the next key.
 #[test]
