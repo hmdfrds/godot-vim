@@ -3,7 +3,7 @@
 # each with a reason after #. Same rules as known-failures.txt; rewrite
 # one version's lines with --profile engine-insert --bless.
 4.5-stable::ap-before-symbol 002f26b6   # the engine types Insert (1.x route): its auto-pair leaves ( unclosed before a symbol Godot closes it before: foo(x;
-4.5-stable::ctrl-o-dd c4b95cb2   # dd after Insert <C-o> keeps the cursor's column as with 'nostartofline' (vim-core's default, Neovim's), so it lands on r, the last character of bar, and Insert restarts past it (edit.c edit()): bary; Vim's default 'startofline' puts it on b: ybar
+4.5-stable::ctrl-o-dd c4b95cb2   # vim-core keeps the caret's column after a linewise delete, as Neovim's default 'nostartofline' does, so y goes after bar (bary); Vim's default 'startofline' puts the caret on the first non-blank (ybar); vim-core has no 'startofline'
 4.5-stable::ctrlz-insert-session f82d3186   # the engine types Insert (1.x route): Godot's Ctrl+Z in Insert does not take back the Insert's typing (foo ba left)
 4.5-stable::ctrlz-typing 59b63568   # the engine types Insert (1.x route): Godot's Ctrl+Z in Insert does not take back the Insert's typing (foo ba left)
 4.5-stable::ctrlz-typing-fast 59b63568   # the engine types Insert (1.x route): Godot's Ctrl+Z in Insert does not take back the Insert's typing (foo ba left)
@@ -30,7 +30,6 @@
 4.5-stable::shift-right c4a1cdb4   # the engine types Insert (1.x route): Shift+Right in Insert is Vim's word motion, not Godot's selection
 4.5-stable::un-cgu-ctrlz 672e338c   # the engine types Insert (1.x route): Godot's Ctrl+Z in Insert after cgu takes back one character, not the typing
 4.5-stable::un-godot-undo-inside 69ec4a5d   # the engine types Insert (1.x route): Godot's undo in Insert takes back one character, not foo
-4.5-stable::undo-ctrl-o b5632be3   # the engine types Insert (1.x route): u after Insert <C-o>x and bar leaves bar in place (afoobarc); the default route takes back the r only (afoobac)
 4.5-stable::undo-insert-session 85cd9be1   # u after an append leaves the caret past the end of the line instead of on its last character
 4.5-stable::x-ctrlz-insert 24640941   # the engine types Insert (1.x route): Godot's Ctrl+Z in Insert does not take back the Insert's typing before x
 4.5-stable::x-ctrlz-insert-session-fast f82d3186   # the engine types Insert (1.x route): Godot's Ctrl+Z in Insert does not take back the Insert's typing (foo ba left)
@@ -45,7 +44,7 @@
 4.5-stable::xv-macro-pair-dot ce4f8241   # the engine types Insert (1.x route): a macro replays ( before a dot without its closer: foo(.bar()
 4.6.3-stable::ap-before-symbol 002f26b6   # the engine types Insert (1.x route): its auto-pair leaves ( unclosed before a symbol Godot closes it before: foo(x;
 4.6.3-stable::comp-replace-no-stab ebdea036   # the engine types Insert (1.x route): Shift+Tab with the popup open goes to the engine, so the popup stays on its first row (Godot 4.6 and later, where Shift+Tab is no popup key)
-4.6.3-stable::ctrl-o-dd c4b95cb2   # dd after Insert <C-o> keeps the cursor's column as with 'nostartofline' (vim-core's default, Neovim's), so it lands on r, the last character of bar, and Insert restarts past it (edit.c edit()): bary; Vim's default 'startofline' puts it on b: ybar
+4.6.3-stable::ctrl-o-dd c4b95cb2   # vim-core keeps the caret's column after a linewise delete, as Neovim's default 'nostartofline' does, so y goes after bar (bary); Vim's default 'startofline' puts the caret on the first non-blank (ybar); vim-core has no 'startofline'
 4.6.3-stable::ctrlz-insert-session f82d3186   # the engine types Insert (1.x route): Godot's Ctrl+Z in Insert does not take back the Insert's typing (foo ba left)
 4.6.3-stable::ctrlz-typing 59b63568   # the engine types Insert (1.x route): Godot's Ctrl+Z in Insert does not take back the Insert's typing (foo ba left)
 4.6.3-stable::ctrlz-typing-fast 59b63568   # the engine types Insert (1.x route): Godot's Ctrl+Z in Insert does not take back the Insert's typing (foo ba left)
@@ -71,7 +70,6 @@
 4.6.3-stable::shift-right c4a1cdb4   # the engine types Insert (1.x route): Shift+Right in Insert is Vim's word motion, not Godot's selection
 4.6.3-stable::un-cgu-ctrlz 672e338c   # the engine types Insert (1.x route): Godot's Ctrl+Z in Insert after cgu takes back one character, not the typing
 4.6.3-stable::un-godot-undo-inside 69ec4a5d   # the engine types Insert (1.x route): Godot's undo in Insert takes back one character, not foo
-4.6.3-stable::undo-ctrl-o b5632be3   # the engine types Insert (1.x route): u after Insert <C-o>x and bar leaves bar in place (afoobarc); the default route takes back the r only (afoobac)
 4.6.3-stable::undo-insert-session 85cd9be1   # u after an append leaves the caret past the end of the line instead of on its last character
 4.6.3-stable::x-ctrlz-insert 24640941   # the engine types Insert (1.x route): Godot's Ctrl+Z in Insert does not take back the Insert's typing before x
 4.6.3-stable::x-ctrlz-insert-session-fast f82d3186   # the engine types Insert (1.x route): Godot's Ctrl+Z in Insert does not take back the Insert's typing (foo ba left)
@@ -86,7 +84,7 @@
 4.6.3-stable::xv-macro-pair-dot ce4f8241   # the engine types Insert (1.x route): a macro replays ( before a dot without its closer: foo(.bar()
 4.7.2-stable::ap-before-symbol 002f26b6   # the engine types Insert (1.x route): its auto-pair leaves ( unclosed before a symbol Godot closes it before: foo(x;
 4.7.2-stable::comp-replace-no-stab ebdea036   # the engine types Insert (1.x route): Shift+Tab with the popup open goes to the engine, so the popup stays on its first row (Godot 4.6 and later, where Shift+Tab is no popup key)
-4.7.2-stable::ctrl-o-dd c4b95cb2   # dd after Insert <C-o> keeps the cursor's column as with 'nostartofline' (vim-core's default, Neovim's), so it lands on r, the last character of bar, and Insert restarts past it (edit.c edit()): bary; Vim's default 'startofline' puts it on b: ybar
+4.7.2-stable::ctrl-o-dd c4b95cb2   # vim-core keeps the caret's column after a linewise delete, as Neovim's default 'nostartofline' does, so y goes after bar (bary); Vim's default 'startofline' puts the caret on the first non-blank (ybar); vim-core has no 'startofline'
 4.7.2-stable::ctrlz-insert-session f82d3186   # the engine types Insert (1.x route): Godot's Ctrl+Z in Insert does not take back the Insert's typing (foo ba left)
 4.7.2-stable::ctrlz-typing 59b63568   # the engine types Insert (1.x route): Godot's Ctrl+Z in Insert does not take back the Insert's typing (foo ba left)
 4.7.2-stable::ctrlz-typing-fast 59b63568   # the engine types Insert (1.x route): Godot's Ctrl+Z in Insert does not take back the Insert's typing (foo ba left)
@@ -112,7 +110,6 @@
 4.7.2-stable::shift-right c4a1cdb4   # the engine types Insert (1.x route): Shift+Right in Insert is Vim's word motion, not Godot's selection
 4.7.2-stable::un-cgu-ctrlz 672e338c   # the engine types Insert (1.x route): Godot's Ctrl+Z in Insert after cgu takes back one character, not the typing
 4.7.2-stable::un-godot-undo-inside 69ec4a5d   # the engine types Insert (1.x route): Godot's undo in Insert takes back one character, not foo
-4.7.2-stable::undo-ctrl-o b5632be3   # the engine types Insert (1.x route): u after Insert <C-o>x and bar leaves bar in place (afoobarc); the default route takes back the r only (afoobac)
 4.7.2-stable::undo-insert-session 85cd9be1   # u after an append leaves the caret past the end of the line instead of on its last character
 4.7.2-stable::x-ctrlz-insert 24640941   # the engine types Insert (1.x route): Godot's Ctrl+Z in Insert does not take back the Insert's typing before x
 4.7.2-stable::x-ctrlz-insert-session-fast f82d3186   # the engine types Insert (1.x route): Godot's Ctrl+Z in Insert does not take back the Insert's typing (foo ba left)
@@ -126,7 +123,7 @@
 4.7.2-stable::xv-macro-pair-dot ce4f8241   # the engine types Insert (1.x route): a macro replays ( before a dot without its closer: foo(.bar()
 4.8-rc1::ap-before-symbol 002f26b6   # the engine types Insert (1.x route): its auto-pair leaves ( unclosed before a symbol Godot closes it before: foo(x;
 4.8-rc1::comp-replace-no-stab ebdea036   # the engine types Insert (1.x route): Shift+Tab with the popup open goes to the engine, so the popup stays on its first row (Godot 4.6 and later, where Shift+Tab is no popup key)
-4.8-rc1::ctrl-o-dd c4b95cb2   # dd after Insert <C-o> keeps the cursor's column as with 'nostartofline' (vim-core's default, Neovim's), so it lands on r, the last character of bar, and Insert restarts past it (edit.c edit()): bary; Vim's default 'startofline' puts it on b: ybar
+4.8-rc1::ctrl-o-dd c4b95cb2   # vim-core keeps the caret's column after a linewise delete, as Neovim's default 'nostartofline' does, so y goes after bar (bary); Vim's default 'startofline' puts the caret on the first non-blank (ybar); vim-core has no 'startofline'
 4.8-rc1::ctrlz-insert-session f82d3186   # the engine types Insert (1.x route): Godot's Ctrl+Z in Insert does not take back the Insert's typing (foo ba left)
 4.8-rc1::ctrlz-typing 2bae2777   # the engine types Insert (1.x route): Godot's Ctrl+Z in Insert does not take back the Insert's typing (foo ba left)
 4.8-rc1::ctrlz-typing-fast 2bae2777   # the engine types Insert (1.x route): Godot's Ctrl+Z in Insert does not take back the Insert's typing (foo ba left)
@@ -152,7 +149,6 @@
 4.8-rc1::shift-right c4a1cdb4   # the engine types Insert (1.x route): Shift+Right in Insert is Vim's word motion, not Godot's selection
 4.8-rc1::un-cgu-ctrlz 672e338c   # the engine types Insert (1.x route): Godot's Ctrl+Z in Insert after cgu takes back one character, not the typing
 4.8-rc1::un-godot-undo-inside 69ec4a5d   # the engine types Insert (1.x route): Godot's undo in Insert takes back one character, not foo
-4.8-rc1::undo-ctrl-o b5632be3   # the engine types Insert (1.x route): u after Insert <C-o>x and bar leaves bar in place (afoobarc); the default route takes back the r only (afoobac)
 4.8-rc1::undo-insert-session 85cd9be1   # u after an append leaves the caret past the end of the line instead of on its last character
 4.8-rc1::x-ctrlz-insert 24640941   # the engine types Insert (1.x route): Godot's Ctrl+Z in Insert does not take back the Insert's typing before x
 4.8-rc1::x-ctrlz-insert-session-fast f82d3186   # the engine types Insert (1.x route): Godot's Ctrl+Z in Insert does not take back the Insert's typing (foo ba left)
