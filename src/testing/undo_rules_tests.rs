@@ -206,6 +206,16 @@ fn each_stream_undoes_and_redoes_in_vims_steps() {
         ),
         ("ifoo<C-o>x<Esc>", &["foobcdef", "fooabcdef", "abcdef"]),
         (":norm xxp<CR>", &["cbdef", "abcdef"]),
+        (":norm A;<CR>", &["abcdef;", "abcdef"]),
+        (
+            "ifoo<C-o>:norm A;<CR>bar<Esc>",
+            &["fooabcdefbar;", "fooabcdef;", "fooabcdef", "abcdef"],
+        ),
+        // A replay that starts with an undo: the undo is not its change.
+        ("x:norm ux<CR>", &["bcdef", "abcdef"]),
+        ("xx:norm ux<CR>", &["cdef", "bcdef", "abcdef"]),
+        ("xqquxq@q", &["bcdef", "abcdef"]),
+        ("x:norm uiQ<CR>", &["Qabcdef", "abcdef"]),
         ("3x", &["def", "abcdef"]),
         ("3iab<Esc>", &["ababababcdef", "abcdef"]),
         ("qqxxuq", &["bcdef", "abcdef"]),
