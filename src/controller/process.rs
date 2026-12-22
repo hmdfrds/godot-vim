@@ -83,7 +83,7 @@ pub(super) fn process_cycle_impl(
     let mut decision = route::route_key(&facts);
 
     if decision == route::Decision::Popup {
-        if let Some(outcome) = popup_stage(session, ctx, key, editor, &plan) {
+        if let Some(outcome) = traced_popup_stage(session, ctx, key, editor, &plan) {
             return outcome;
         }
         // The stage may have flushed a pending prefix: decide on what it left.
@@ -107,7 +107,7 @@ pub(super) fn process_cycle_impl(
         decision = route::route_key(&facts);
         if decision == route::Decision::Popup {
             // Kept as typed, the key is the popup's (1.9.0's flush).
-            if let Some(outcome) = popup_stage(session, ctx, key, editor, &plan) {
+            if let Some(outcome) = traced_popup_stage(session, ctx, key, editor, &plan) {
                 return outcome;
             }
             facts.popup_spent = true;
@@ -475,6 +475,25 @@ pub(super) fn finish_request_pass(
         handle_host_pending_ui_action(session, ctx, action, editor);
     }
     finish_undo_entry(session);
+}
+
+/// [`popup_stage`], with the key it takes in `:vimdebug trace`.
+fn traced_popup_stage(
+    session: &mut Entry<'_, GodotHost>,
+    ctx: &mut ControllerContext,
+    key: KeyEvent,
+    editor: &mut Gd<CodeEdit>,
+    plan: &crate::actions::resolve::OverlayPlan,
+) -> Option<PipelineOutcome> {
+    let caret = (editor.get_caret_line(), editor.get_caret_column());
+    let outcome = popup_stage(session, ctx, key, editor, plan)?;
+    let to_godot = matches!(outcome, PipelineOutcome::CompletionDeferred);
+    session
+        .host_mut()
+        .shell_state()
+        .trace_mut()
+        .push(super::trace::popup_record(key, to_godot, caret));
+    Some(outcome)
 }
 
 /// The popup stage: the overlay's rows, then Godot's own popup actions.
