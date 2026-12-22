@@ -158,8 +158,8 @@ pub(crate) fn whichwrap_lines(sets: &[IndentSet]) -> Vec<String> {
         .filter(|set| set.option == Option3::WhichWrap)
         .map(|set| {
             format!(
-                "{}:{}: '{}' flags [ and ] ignored: Godot moves the caret at the ends of a \
-                 line in Insert mode; the other flags apply",
+                "{}:{}: '{}' flags [ and ] are always on: Godot's Left and Right go past the \
+                 ends of a line in Insert mode; the other flags apply",
                 set.file, set.line, set.name
             )
         })
@@ -350,8 +350,8 @@ mod tests {
         assert_eq!(
             whichwrap_lines(&sets),
             [format!(
-                "{FILE}:2: 'ww' flags [ and ] ignored: Godot moves the caret at the ends of a \
-                 line in Insert mode; the other flags apply"
+                "{FILE}:2: 'ww' flags [ and ] are always on: Godot's Left and Right go past \
+                 the ends of a line in Insert mode; the other flags apply"
             )]
         );
         assert_eq!(report.warnings, 0);
