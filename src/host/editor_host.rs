@@ -1387,8 +1387,7 @@ mod tests {
         }
     }
 
-    /// 4.8 (seen on 4.8-dev7 and 4.8-rc1):
-    /// both File menus sit in a `DocumentEditorContainer`, the script's under
+    /// 4.8: both File menus sit in a `DocumentEditorContainer`, the script's under
     /// the `Script` main screen (a ScriptEditor), the shader's under the
     /// `Shader Editor` bottom panel, whose CodeEdit has no ScriptEditor
     /// ancestor. Both use the shared Shortcut objects.
