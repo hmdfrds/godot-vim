@@ -890,3 +890,25 @@ fn typing_and_joins_are_recorded_at_the_caret() {
         );
     }
 }
+
+/// With several carets an edit Godot makes keeps its text, and the caret is
+/// where Godot left it.
+#[test]
+fn an_edit_godot_makes_at_several_carets_is_kept() {
+    let mut h = Harness::godot_typing("aa\nbb\ncc\ndd");
+    h.type_keys("l");
+    h.editor_mut().add_caret(2, 1);
+    h.type_keys("i");
+    assert!(h.engine().state().multi_cursor().is_active());
+    h.note_host_key(true, false);
+    h.godot_edit(|m| {
+        m.remove_text(2, 0, 2, 1);
+        m.remove_text(0, 0, 0, 1);
+        m.set_caret_line(0);
+        m.set_caret_column(0);
+    });
+    h.pull_signal();
+    assert_eq!(h.text(), "a\nbb\nc\ndd");
+    assert_eq!((h.caret(), h.engine_cursor()), ((0, 0), (0, 0)));
+    assert_eq!(h.mode(), Mode::Insert);
+}

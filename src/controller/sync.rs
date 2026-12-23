@@ -1110,33 +1110,22 @@ fn reconcile<H: SyncHost>(
     lines: Option<(usize, usize)>,
 ) {
     let old = session.host().text().to_owned();
-    let cursor_byte = if session.engine().state().multi_cursor().is_active() {
-        // The diff must cover every caret's site, not stop at the primary.
-        usize::MAX
-    } else {
-        let (line, col) = session.host().port().caret();
-        LineIndex::new(&live).line_col_to_byte(&live, line, col)
-    };
+    let (line, col) = session.host().port().caret();
+    let caret = LineIndex::new(&live).line_col_to_byte(&live, line, col);
+    let several = session.engine().state().multi_cursor().is_active();
+    let engine = session.engine_mut();
     if let Some((start, end)) = lines {
-        let (line, col) = session.host().port().caret();
-        let caret = LineIndex::new(&live).line_col_to_byte(&live, line, col);
         let edit = ExternalEdit::new(
             Range::new(Offset::new(start), Offset::new(end)),
             "",
             Offset::new(caret),
             kind,
         );
-        let _ = session
-            .engine_mut()
-            .apply_external_edit_with_recording(edit, &old[start..end]);
+        let _ = engine.apply_external_edit_with_recording(edit, &old[start..end]);
+    } else if several {
+        super::reconcile::reconcile_at_all_carets(engine, &old, &live, caret, kind);
     } else {
-        super::reconcile::reconcile_external_text_change(
-            session.engine_mut(),
-            &old,
-            &live,
-            cursor_byte,
-            kind,
-        );
+        super::reconcile::reconcile_external_text_change(engine, &old, &live, caret, kind);
     }
     session.host_mut().adopt_text(live, version);
     sync_undo_nodes_after_external_edit(session, &old);

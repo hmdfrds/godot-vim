@@ -22,6 +22,7 @@ struct TextDiff<'a> {
 ///
 /// `cursor_byte` is the byte offset of the caret in `after_text` — used
 /// to bound the common-prefix so it doesn't extend past the edit point.
+/// `usize::MAX` leaves both ends unbounded.
 ///
 /// Returns `None` if texts are identical or the diff produces an inverted
 /// range (overlapping prefix/suffix).
@@ -47,9 +48,14 @@ fn diff_texts<'a>(
     // position in after_text, so bound suffix length by the bytes AFTER
     // the cursor in after_text. The second term prevents overlap with
     // the prefix in before_text.
+    let suffix_start = if cursor_byte > after_text.len() {
+        common_prefix
+    } else {
+        cursor_byte
+    };
     let max_suffix = after_text
         .len()
-        .saturating_sub(cursor_byte)
+        .saturating_sub(suffix_start)
         .min(before_text.len().saturating_sub(common_prefix));
     let raw_suffix = before_text
         .bytes()
@@ -122,6 +128,29 @@ pub(crate) fn reconcile_external_text_change(
     kind: ExternalEditKind,
 ) {
     let regions = decompose_multi_site_diff(before_text, after_text, cursor_byte);
+    reconcile_regions(engine, before_text, &regions, cursor_byte, kind);
+}
+
+/// Reconcile an edit made at several carets, with the primary one left at
+/// `caret` in `after_text`: every caret's site, not only the primary's.
+pub(super) fn reconcile_at_all_carets(
+    engine: &mut VimEngine,
+    before_text: &str,
+    after_text: &str,
+    caret: usize,
+    kind: ExternalEditKind,
+) {
+    let regions = decompose_multi_site_diff(before_text, after_text, usize::MAX);
+    reconcile_regions(engine, before_text, &regions, caret, kind);
+}
+
+fn reconcile_regions(
+    engine: &mut VimEngine,
+    before_text: &str,
+    regions: &[EditRegion<'_>],
+    cursor_byte: usize,
+    kind: ExternalEditKind,
+) {
     if regions.is_empty() {
         log::trace!("reconcile: no text change, skipping");
         return;
