@@ -768,3 +768,125 @@ fn an_expr_mapping_the_timer_resolves_is_evaluated() {
         [vim_core::execution::HostRequest::EvaluateMapping { .. }]
     ));
 }
+
+/// Delete Line or Cut given to Godot (`:sethandler`, or a shortcut the user
+/// assigned) from inside a line.
+fn godot_removes_lines(h: &mut Harness) {
+    use crate::bridge::host_typing::TypingPort;
+    use crate::controller::bindings::LineOp;
+    h.note_host_key(true, false);
+    h.godot_edit(|m| m.line_op(LineOp::Delete));
+    h.pull_signal();
+}
+
+/// Godot leaves the caret inside the line that moved up: that line's text is
+/// no part of the edit, so its marks stay and `.` takes a line alone.
+#[test]
+fn a_line_godot_removed_is_repeated_as_a_line() {
+    for (text, caret, live, end) in [
+        (
+            "abcdefgh\nxyz\ncdefg\n01234",
+            (0, 3),
+            "xyz\ncdefg\n01234",
+            "cdefg\n01234",
+        ),
+        (
+            "abcdefgh\nab\ncd\n01234",
+            (0, 3),
+            "ab\ncd\n01234",
+            "cd\n01234",
+        ),
+        ("aa\naa\naa\nb", (1, 1), "aa\naa\nb", "aa\nb"),
+    ] {
+        let mut h = Harness::godot_typing(text);
+        h.place_caret(caret.0 + 1, 1);
+        h.type_keys("ma");
+        h.place_caret(caret.0, caret.1);
+        h.type_keys("i");
+        godot_removes_lines(&mut h);
+        assert_eq!(h.text(), live);
+        h.type_keys("<Esc>");
+        let at = h.caret();
+        h.type_keys("`a");
+        assert_eq!(h.caret(), (caret.0, 1), "the mark below, {text:?}");
+        h.place_caret(at.0, 0);
+        h.type_keys(".");
+        assert_eq!(h.text(), end, "{text:?}");
+    }
+}
+
+/// The last line goes with the line break before it.
+#[test]
+fn the_last_line_godot_removed_takes_the_break_before_it() {
+    let mut h = Harness::godot_typing("aa\nbb\ncc");
+    h.type_keys("Gli");
+    godot_removes_lines(&mut h);
+    assert_eq!(h.text(), "aa\nbb");
+    h.type_keys("<Esc>u");
+    assert_eq!(h.text(), "aa\nbb\ncc");
+}
+
+/// Edits that end at the caret keep the place they had: what `.` makes of
+/// them, and the changed text's marks.
+#[test]
+fn typing_and_joins_are_recorded_at_the_caret() {
+    for (text, keys, live, marks, end) in [
+        (
+            "ab\ncd\nef",
+            "ji<BS><Esc>",
+            "abcd\nef",
+            [(0, 2), (0, 2)],
+            "abcdef",
+        ),
+        (
+            "ab\n\ncd\nef",
+            "jji<BS><Esc>",
+            "ab\ncd\nef",
+            [(1, 0), (1, 0)],
+            "ab\ncdef",
+        ),
+        (
+            "ab\n\ncd\nef",
+            "A<Del><Esc>",
+            "ab\ncd\nef",
+            [(0, 1), (0, 1)],
+            "ab\ncdef",
+        ),
+        (
+            "abcd\nabcd\nab",
+            "lla<BS><BS><Esc>",
+            "ad\nabcd\nab",
+            [(0, 1), (0, 1)],
+            "adbcd\nab",
+        ),
+        (
+            "ab\nab\nab\nab",
+            "i<S-Down>x<Esc>",
+            "xab\nab\nab",
+            [(0, 0), (0, 0)],
+            "xab\nxab",
+        ),
+        (
+            "\tf()\ng",
+            "A<CR>x<Esc>",
+            "\tf()\n\tx\ng",
+            [(0, 3), (1, 1)],
+            "\tf()\n\tx\ng\nx",
+        ),
+    ] {
+        let mut h = Harness::godot_typing(text);
+        h.type_keys(keys);
+        let got_live = h.text();
+        let mut got = [(0, 0); 2];
+        for (at, key) in got.iter_mut().zip(["`[", "`]"]) {
+            h.type_keys(key);
+            *at = h.caret();
+        }
+        h.type_keys("j0.");
+        assert_eq!(
+            (got_live.as_str(), got, h.text().as_str()),
+            (live, marks, end),
+            "{text:?} {keys}"
+        );
+    }
+}

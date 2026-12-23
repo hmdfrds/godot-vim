@@ -76,6 +76,36 @@ fn diff_texts<'a>(
     })
 }
 
+/// The whole lines taken out of `before` to give `after`, as a byte range:
+/// from a line's start through its line break, or for the last line from the
+/// line break before it. `None` for any other change.
+///
+/// Equal lines or line starts give the same text for several ranges. The one
+/// taken holds the caret's line before (`from`) and starts where the caret
+/// (`to`) was left, as Godot leaves it on the line that moves up, or at the
+/// end of the text when the last line went (text_edit.cpp `remove_line_at()`).
+pub(super) fn removed_lines(
+    before: &str,
+    after: &str,
+    from: usize,
+    to: usize,
+) -> Option<(usize, usize)> {
+    let len = before.len().checked_sub(after.len()).filter(|&n| n > 0)?;
+    let line = after.get(..to)?.rfind('\n').map_or(0, |i| i + 1);
+    let matches = |start: usize| {
+        before.as_bytes().get(..start) == after.as_bytes().get(..start)
+            && before.as_bytes().get(start + len..) == after.as_bytes().get(start..)
+    };
+    let end = line + len;
+    let ends_a_line = before.as_bytes().get(end - 1) == Some(&b'\n');
+    if ends_a_line && (line..end).contains(&from) && matches(line) {
+        return Some((line, end));
+    }
+    let last =
+        to == after.len() && before.as_bytes().get(to) == Some(&b'\n') && from > to && matches(to);
+    last.then_some((to, before.len()))
+}
+
 /// Diff `before_text` against `after_text` and reconcile with the engine
 /// via [`VimEngine::apply_external_edit_with_recording`].
 ///
@@ -511,6 +541,98 @@ mod tests {
             assert_eq!(rebuilt, *after, "{what} rebuilds the result");
         }
         assert_eq!(split_at_caret("same", "same", 2, 2), None);
+    }
+
+    #[test]
+    fn whole_lines_are_found_whatever_the_carets_column() {
+        for (what, before, after, from, to, want) in [
+            (
+                "same start below",
+                "abcdef\nab\ncd",
+                "ab\ncd",
+                3,
+                2,
+                Some((0, 7)),
+            ),
+            (
+                "other start below",
+                "abcdef\nxyz\ncd",
+                "xyz\ncd",
+                3,
+                3,
+                Some((0, 7)),
+            ),
+            ("several lines", "a\nbb\ncc\nd", "a\nd", 6, 2, Some((2, 8))),
+            (
+                "equal lines, first",
+                "aa\naa\naa",
+                "aa\naa",
+                1,
+                1,
+                Some((0, 3)),
+            ),
+            (
+                "equal lines, second",
+                "aa\naa\naa",
+                "aa\naa",
+                4,
+                4,
+                Some((3, 6)),
+            ),
+            (
+                "equal lines, last",
+                "aa\naa\naa",
+                "aa\naa",
+                7,
+                5,
+                Some((5, 8)),
+            ),
+            (
+                "empty lines, second",
+                "a\n\n\nb",
+                "a\n\nb",
+                3,
+                3,
+                Some((3, 4)),
+            ),
+            ("the last line", "aa\nbbb", "aa", 4, 2, Some((2, 6))),
+            ("the empty last line", "aa\n", "aa", 3, 2, Some((2, 3))),
+            (
+                "above the empty last line",
+                "aa\nbb\n",
+                "aa\n",
+                4,
+                3,
+                Some((3, 6)),
+            ),
+            ("multibyte", "é四\né\n", "é\n", 2, 2, Some((0, 6))),
+            ("the only line's text", "abc", "", 1, 0, None),
+            ("the last line's text", "aa\nbb", "aa\n", 4, 3, None),
+            ("inside a line", "abc\nd", "ac\nd", 2, 1, None),
+            ("Backspace joins", "ab\ncd", "abcd", 3, 2, None),
+            (
+                "Backspace below an empty line",
+                "a\n\nb",
+                "a\nb",
+                2,
+                1,
+                None,
+            ),
+            ("Delete at a line's end", "a\n\nb", "a\nb", 1, 1, None),
+            ("a part of two lines", "abcd\nefgh", "abgh", 2, 2, None),
+            ("replaced", "aa\nbb\ncc", "x\ncc", 1, 1, None),
+            (
+                "another line than the caret's",
+                "aa\nbb\ncc",
+                "aa\ncc",
+                0,
+                0,
+                None,
+            ),
+            ("text added", "a", "a\nb", 1, 3, None),
+        ] {
+            assert_eq!(removed_lines(before, after, from, to), want, "{what}");
+        }
     }
 
     fn session_typed(start: &str, caret: usize, keys: &str) -> vim_core::execution::HostSession {

@@ -899,6 +899,9 @@ fn text_step<H: SyncHost>(
         .flatten();
     let old = session.host().text().to_owned();
     let insert_like = mode.is_insert() || mode.is_replace();
+    let lines = note
+        .filter(|_| class == EditClass::GodotTyping)
+        .and_then(|n| lines_godot_removed(&old, &live, n, session.host().port().caret()));
     let typed = note
         .and_then(|n| n.typed.map(|t| (t, n.selection)))
         .filter(|_| class == EditClass::GodotTyping);
@@ -916,9 +919,9 @@ fn text_step<H: SyncHost>(
     if fenced {
         fence(session, live, version);
     } else if let Some((key, selection)) = typed {
-        reconcile_typed(session, live, version, key.key, selection);
+        reconcile_typed(session, live, version, key.key, selection, lines);
     } else {
-        reconcile(session, live, version, kind_for(class, insert_like));
+        reconcile(session, live, version, kind_for(class, insert_like), lines);
     }
     if let Some((selection, caret)) = restored {
         if !left_visual && session.engine().mode().is_visual_or_select() {
@@ -979,6 +982,7 @@ fn reconcile_typed<H: SyncHost>(
     version: u32,
     key: KeyEvent,
     selection: Option<((i32, i32), (i32, i32))>,
+    lines: Option<(usize, usize)>,
 ) {
     let old = session.host().text().to_owned();
     let (line, col) = session.host().port().caret();
@@ -1014,7 +1018,10 @@ fn reconcile_typed<H: SyncHost>(
         // Tab or Shift+Tab over a selection indents the lines it covers,
         // past its ends.
         (Some((start, end)), None) => {
-            let (mut from, mut old_end, mut new_end) = changed_span(&old, &live);
+            let (mut from, mut old_end, mut new_end) = lines.map_or_else(
+                || changed_span(&old, &live),
+                |(start, end)| (start, end, start),
+            );
             while !old.is_char_boundary(from) {
                 from -= 1;
             }
@@ -1030,7 +1037,10 @@ fn reconcile_typed<H: SyncHost>(
             );
         }
         (None, _) => {
-            let (start, old_end, new_end) = typed_span(&old, &live, caret_after);
+            let (start, old_end, new_end) = lines.map_or_else(
+                || typed_span(&old, &live, caret_after),
+                |(start, end)| (start, end, start),
+            );
             let _ = engine.reconcile_typed_edit(edit(start, old_end, &live[start..new_end]), key);
         }
     }
@@ -1038,6 +1048,30 @@ fn reconcile_typed<H: SyncHost>(
     session.host_mut().adopt_text(live, version);
     sync_undo_nodes_after_external_edit(session, &old);
     collapse_carets(session);
+}
+
+/// The whole lines a key made Godot remove (Cut, Delete Line), as a byte
+/// range of `old`: Godot keeps the caret's column on the line that moves up,
+/// so the caret does not end the edit. A selection cut as it stood is not
+/// this, even over whole lines.
+fn lines_godot_removed(
+    old: &str,
+    live: &str,
+    note: HostNote,
+    caret: (i32, i32),
+) -> Option<(usize, usize)> {
+    let index = LineIndex::new(old);
+    let at = |(line, col)| index.line_col_to_byte(old, line, col);
+    let mut from = at(note.caret);
+    if let Some((origin, head)) = note.selection {
+        let (a, b) = (at(origin), at(head));
+        from = a.min(b);
+        if a.abs_diff(b) == old.len().checked_sub(live.len())? {
+            return None;
+        }
+    }
+    let to = LineIndex::new(live).line_col_to_byte(live, caret.0, caret.1);
+    super::reconcile::removed_lines(old, live, from, to)
 }
 
 /// The changed span, placed to end at the caret Godot left: a key types
@@ -1073,6 +1107,7 @@ fn reconcile<H: SyncHost>(
     live: String,
     version: u32,
     kind: ExternalEditKind,
+    lines: Option<(usize, usize)>,
 ) {
     let old = session.host().text().to_owned();
     let cursor_byte = if session.engine().state().multi_cursor().is_active() {
@@ -1082,13 +1117,27 @@ fn reconcile<H: SyncHost>(
         let (line, col) = session.host().port().caret();
         LineIndex::new(&live).line_col_to_byte(&live, line, col)
     };
-    super::reconcile::reconcile_external_text_change(
-        session.engine_mut(),
-        &old,
-        &live,
-        cursor_byte,
-        kind,
-    );
+    if let Some((start, end)) = lines {
+        let (line, col) = session.host().port().caret();
+        let caret = LineIndex::new(&live).line_col_to_byte(&live, line, col);
+        let edit = ExternalEdit::new(
+            Range::new(Offset::new(start), Offset::new(end)),
+            "",
+            Offset::new(caret),
+            kind,
+        );
+        let _ = session
+            .engine_mut()
+            .apply_external_edit_with_recording(edit, &old[start..end]);
+    } else {
+        super::reconcile::reconcile_external_text_change(
+            session.engine_mut(),
+            &old,
+            &live,
+            cursor_byte,
+            kind,
+        );
+    }
     session.host_mut().adopt_text(live, version);
     sync_undo_nodes_after_external_edit(session, &old);
     collapse_carets(session);
