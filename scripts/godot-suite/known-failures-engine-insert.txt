@@ -13,11 +13,13 @@
 4.5-stable::dbg-perf-gate-popup e10bd4f6   # the profile turns the hidden setting on: the engine types, so the gate has no Godot-typed key
 4.5-stable::dbg-perf-gate-typing a34165ee   # the profile turns the hidden setting on: the engine types, so the gate has no Godot-typed key
 4.5-stable::doc-k:log   # CanvasItem RID and ObjectDB instances leak at exit after K on 4.5; cause unknown
+4.5-stable::dot-cut-selection 2bf9b0dd   # the engine types Insert (1.x route): Shift+Down in Insert is Vim's page move, not Godot's selection, so Ctrl+X cuts the last line, and . repeats that cut on the new last line from the caret's column
+4.5-stable::dot-line-delete-selection 648bcf27   # the engine types Insert (1.x route): Shift+Down in Insert is Vim's page move, not Godot's selection, so Delete Line takes the last line, and . on the new last line joins it to the line above
 4.5-stable::dot-other-ctrl-bs 0123d6e3   # the engine types Insert (1.x route): . repeats the edit Godot made, as many characters inside the line, not the key
 4.5-stable::dot-other-ctrl-del 1c513d83   # the engine types Insert (1.x route): . repeats the edit Godot made, as many characters inside the line, not the key
 4.5-stable::dot-other-ctrl-enter 13e7e6d5   # the engine types Insert (1.x route): . repeats the edit Godot made, as many characters inside the line, not the key
 4.5-stable::dot-over-bs de12b50d   # the engine types Insert (1.x route): Shift+Left in Insert is Vim's word move, not Godot's selection, and . types only the text after the moves
-4.5-stable::dot-over-cbs c0868684   # the engine types Insert (1.x route): Shift+Right in Insert is Vim's word move, not Godot's selection, so Ctrl+Backspace joins a line below, and . repeats that edit
+4.5-stable::dot-over-cbs 2f309d24   # the engine types Insert (1.x route): Shift+Right in Insert is Vim's word move, not Godot's selection, so Ctrl+Backspace joins a line below, and . repeats that edit
 4.5-stable::dot-over-cr 6dc5d6e4   # the engine types Insert (1.x route): Shift+Right in Insert is Vim's word move, not Godot's selection, so the key goes in lines below, and . types only the text after the moves
 4.5-stable::dot-over-ctrl-s-left 9aa21f54   # the engine types Insert (1.x route): a key over Godot's Ctrl+Shift+Left selection does not type over it, and . types only the Z
 4.5-stable::dot-over-del 65423139   # the engine types Insert (1.x route): Shift+Right in Insert is Vim's word move, not Godot's selection, so the key goes in lines below, and . types only the text after the moves
@@ -33,10 +35,11 @@
 4.5-stable::dot-over-s-right-tab 080c3506   # the engine types Insert (1.x route): Shift+Right in Insert is Vim's word move, not Godot's selection, so the key goes in lines below, and . types only the text after the moves
 4.5-stable::dot-over-s-up f0f16cc3   # the engine types Insert (1.x route): Shift+Up and Shift+Down in Insert are Vim's page moves, not Godot's selection, so Z goes in at the caret
 4.5-stable::dot-pair 2fd8f90d   # the engine types Insert (1.x route): . replays the ( without the closer Godot typed: foo(()
-4.5-stable::dot-stop-cut 38cf091f   # the engine types Insert (1.x route): . repeats the edit the cut made and goes on, with no message
+4.5-stable::dot-stop-cut ebcc681e   # the engine types Insert (1.x route): . repeats the edit the cut made and goes on, with no message
 4.5-stable::et-jx-undo 5eae6954   # the engine types Insert (1.x route): the engine holds j as a mapping prefix, so Ctrl+Z finds nothing typed and jx stays
 4.5-stable::j-macro-cbs 88a92e9d   # the engine types Insert (1.x route): @a replays Ctrl+Backspace as nothing, so bar stays on the second line
 4.5-stable::j-macro-pair-comment 31313dd7   # the engine types Insert (1.x route): its auto-pair closes ( in a comment, where Godot does not, live and in @a
+4.5-stable::mc-line-delete-mid 78f6bd02   # the engine types Insert (1.x route): @a replays a line command as nothing
 4.5-stable::mc-other-ctrl-bs f09cb077   # the engine types Insert (1.x route): @a replays a key only Godot has a rule for as nothing, so only the x goes in
 4.5-stable::mc-other-ctrl-del 2588b527   # the engine types Insert (1.x route): @a replays a key only Godot has a rule for as nothing, so only the x goes in
 4.5-stable::mc-other-ctrl-enter 465da04b   # the engine types Insert (1.x route): @a replays a key only Godot has a rule for as nothing, so only the x goes in
@@ -110,11 +113,13 @@
 4.6.3-stable::dbg-perf-gate-burst-map e6a1ca4c   # the profile turns the hidden setting on: the engine types, so the gate has no Godot-typed key
 4.6.3-stable::dbg-perf-gate-popup e10bd4f6   # the profile turns the hidden setting on: the engine types, so the gate has no Godot-typed key
 4.6.3-stable::dbg-perf-gate-typing a34165ee   # the profile turns the hidden setting on: the engine types, so the gate has no Godot-typed key
+4.6.3-stable::dot-cut-selection 2bf9b0dd   # the engine types Insert (1.x route): Shift+Down in Insert is Vim's page move, not Godot's selection, so Ctrl+X cuts the last line, and . repeats that cut on the new last line from the caret's column
+4.6.3-stable::dot-line-delete-selection 648bcf27   # the engine types Insert (1.x route): Shift+Down in Insert is Vim's page move, not Godot's selection, so Delete Line takes the last line, and . on the new last line joins it to the line above
 4.6.3-stable::dot-other-ctrl-bs 0123d6e3   # the engine types Insert (1.x route): . repeats the edit Godot made, as many characters inside the line, not the key
 4.6.3-stable::dot-other-ctrl-del 1c513d83   # the engine types Insert (1.x route): . repeats the edit Godot made, as many characters inside the line, not the key
 4.6.3-stable::dot-other-ctrl-enter 13e7e6d5   # the engine types Insert (1.x route): . repeats the edit Godot made, as many characters inside the line, not the key
 4.6.3-stable::dot-over-bs de12b50d   # the engine types Insert (1.x route): Shift+Left in Insert is Vim's word move, not Godot's selection, and . types only the text after the moves
-4.6.3-stable::dot-over-cbs c0868684   # the engine types Insert (1.x route): Shift+Right in Insert is Vim's word move, not Godot's selection, so Ctrl+Backspace joins a line below, and . repeats that edit
+4.6.3-stable::dot-over-cbs 2f309d24   # the engine types Insert (1.x route): Shift+Right in Insert is Vim's word move, not Godot's selection, so Ctrl+Backspace joins a line below, and . repeats that edit
 4.6.3-stable::dot-over-cr 6dc5d6e4   # the engine types Insert (1.x route): Shift+Right in Insert is Vim's word move, not Godot's selection, so the key goes in lines below, and . types only the text after the moves
 4.6.3-stable::dot-over-ctrl-s-left 9aa21f54   # the engine types Insert (1.x route): a key over Godot's Ctrl+Shift+Left selection does not type over it, and . types only the Z
 4.6.3-stable::dot-over-del 65423139   # the engine types Insert (1.x route): Shift+Right in Insert is Vim's word move, not Godot's selection, so the key goes in lines below, and . types only the text after the moves
@@ -130,10 +135,11 @@
 4.6.3-stable::dot-over-s-right-tab 080c3506   # the engine types Insert (1.x route): Shift+Right in Insert is Vim's word move, not Godot's selection, so the key goes in lines below, and . types only the text after the moves
 4.6.3-stable::dot-over-s-up f0f16cc3   # the engine types Insert (1.x route): Shift+Up and Shift+Down in Insert are Vim's page moves, not Godot's selection, so Z goes in at the caret
 4.6.3-stable::dot-pair 2fd8f90d   # the engine types Insert (1.x route): . replays the ( without the closer Godot typed: foo(()
-4.6.3-stable::dot-stop-cut 38cf091f   # the engine types Insert (1.x route): . repeats the edit the cut made and goes on, with no message
+4.6.3-stable::dot-stop-cut ebcc681e   # the engine types Insert (1.x route): . repeats the edit the cut made and goes on, with no message
 4.6.3-stable::et-jx-undo 5eae6954   # the engine types Insert (1.x route): the engine holds j as a mapping prefix, so Ctrl+Z finds nothing typed and jx stays
 4.6.3-stable::j-macro-cbs 88a92e9d   # the engine types Insert (1.x route): @a replays Ctrl+Backspace as nothing, so bar stays on the second line
 4.6.3-stable::j-macro-pair-comment 31313dd7   # the engine types Insert (1.x route): its auto-pair closes ( in a comment, where Godot does not, live and in @a
+4.6.3-stable::mc-line-delete-mid 78f6bd02   # the engine types Insert (1.x route): @a replays a line command as nothing
 4.6.3-stable::mc-other-ctrl-bs f09cb077   # the engine types Insert (1.x route): @a replays a key only Godot has a rule for as nothing, so only the x goes in
 4.6.3-stable::mc-other-ctrl-del 2588b527   # the engine types Insert (1.x route): @a replays a key only Godot has a rule for as nothing, so only the x goes in
 4.6.3-stable::mc-other-ctrl-enter 465da04b   # the engine types Insert (1.x route): @a replays a key only Godot has a rule for as nothing, so only the x goes in
@@ -207,11 +213,13 @@
 4.7.2-stable::dbg-perf-gate-burst-map e6a1ca4c   # the profile turns the hidden setting on: the engine types, so the gate has no Godot-typed key
 4.7.2-stable::dbg-perf-gate-popup e10bd4f6   # the profile turns the hidden setting on: the engine types, so the gate has no Godot-typed key
 4.7.2-stable::dbg-perf-gate-typing a34165ee   # the profile turns the hidden setting on: the engine types, so the gate has no Godot-typed key
+4.7.2-stable::dot-cut-selection 2bf9b0dd   # the engine types Insert (1.x route): Shift+Down in Insert is Vim's page move, not Godot's selection, so Ctrl+X cuts the last line, and . repeats that cut on the new last line from the caret's column
+4.7.2-stable::dot-line-delete-selection 648bcf27   # the engine types Insert (1.x route): Shift+Down in Insert is Vim's page move, not Godot's selection, so Delete Line takes the last line, and . on the new last line joins it to the line above
 4.7.2-stable::dot-other-ctrl-bs 0123d6e3   # the engine types Insert (1.x route): . repeats the edit Godot made, as many characters inside the line, not the key
 4.7.2-stable::dot-other-ctrl-del 1c513d83   # the engine types Insert (1.x route): . repeats the edit Godot made, as many characters inside the line, not the key
 4.7.2-stable::dot-other-ctrl-enter 13e7e6d5   # the engine types Insert (1.x route): . repeats the edit Godot made, as many characters inside the line, not the key
 4.7.2-stable::dot-over-bs de12b50d   # the engine types Insert (1.x route): Shift+Left in Insert is Vim's word move, not Godot's selection, and . types only the text after the moves
-4.7.2-stable::dot-over-cbs c0868684   # the engine types Insert (1.x route): Shift+Right in Insert is Vim's word move, not Godot's selection, so Ctrl+Backspace joins a line below, and . repeats that edit
+4.7.2-stable::dot-over-cbs 2f309d24   # the engine types Insert (1.x route): Shift+Right in Insert is Vim's word move, not Godot's selection, so Ctrl+Backspace joins a line below, and . repeats that edit
 4.7.2-stable::dot-over-cr 6dc5d6e4   # the engine types Insert (1.x route): Shift+Right in Insert is Vim's word move, not Godot's selection, so the key goes in lines below, and . types only the text after the moves
 4.7.2-stable::dot-over-ctrl-s-left 9aa21f54   # the engine types Insert (1.x route): a key over Godot's Ctrl+Shift+Left selection does not type over it, and . types only the Z
 4.7.2-stable::dot-over-del 65423139   # the engine types Insert (1.x route): Shift+Right in Insert is Vim's word move, not Godot's selection, so the key goes in lines below, and . types only the text after the moves
@@ -227,10 +235,11 @@
 4.7.2-stable::dot-over-s-right-tab 080c3506   # the engine types Insert (1.x route): Shift+Right in Insert is Vim's word move, not Godot's selection, so the key goes in lines below, and . types only the text after the moves
 4.7.2-stable::dot-over-s-up f0f16cc3   # the engine types Insert (1.x route): Shift+Up and Shift+Down in Insert are Vim's page moves, not Godot's selection, so Z goes in at the caret
 4.7.2-stable::dot-pair 2fd8f90d   # the engine types Insert (1.x route): . replays the ( without the closer Godot typed: foo(()
-4.7.2-stable::dot-stop-cut 38cf091f   # the engine types Insert (1.x route): . repeats the edit the cut made and goes on, with no message
+4.7.2-stable::dot-stop-cut ebcc681e   # the engine types Insert (1.x route): . repeats the edit the cut made and goes on, with no message
 4.7.2-stable::et-jx-undo 5eae6954   # the engine types Insert (1.x route): the engine holds j as a mapping prefix, so Ctrl+Z finds nothing typed and jx stays
 4.7.2-stable::j-macro-cbs 88a92e9d   # the engine types Insert (1.x route): @a replays Ctrl+Backspace as nothing, so bar stays on the second line
 4.7.2-stable::j-macro-pair-comment 31313dd7   # the engine types Insert (1.x route): its auto-pair closes ( in a comment, where Godot does not, live and in @a
+4.7.2-stable::mc-line-delete-mid 78f6bd02   # the engine types Insert (1.x route): @a replays a line command as nothing
 4.7.2-stable::mc-other-ctrl-bs f09cb077   # the engine types Insert (1.x route): @a replays a key only Godot has a rule for as nothing, so only the x goes in
 4.7.2-stable::mc-other-ctrl-del 2588b527   # the engine types Insert (1.x route): @a replays a key only Godot has a rule for as nothing, so only the x goes in
 4.7.2-stable::mc-other-ctrl-enter 465da04b   # the engine types Insert (1.x route): @a replays a key only Godot has a rule for as nothing, so only the x goes in
@@ -305,11 +314,13 @@
 4.8-rc1::dbg-perf-gate-burst-map e6a1ca4c   # the profile turns the hidden setting on: the engine types, so the gate has no Godot-typed key
 4.8-rc1::dbg-perf-gate-popup e10bd4f6   # the profile turns the hidden setting on: the engine types, so the gate has no Godot-typed key
 4.8-rc1::dbg-perf-gate-typing a34165ee   # the profile turns the hidden setting on: the engine types, so the gate has no Godot-typed key
+4.8-rc1::dot-cut-selection 2bf9b0dd   # the engine types Insert (1.x route): Shift+Down in Insert is Vim's page move, not Godot's selection, so Ctrl+X cuts the last line, and . repeats that cut on the new last line from the caret's column
+4.8-rc1::dot-line-delete-selection 648bcf27   # the engine types Insert (1.x route): Shift+Down in Insert is Vim's page move, not Godot's selection, so Delete Line takes the last line, and . on the new last line joins it to the line above
 4.8-rc1::dot-other-ctrl-bs 0123d6e3   # the engine types Insert (1.x route): . repeats the edit Godot made, as many characters inside the line, not the key
 4.8-rc1::dot-other-ctrl-del 1c513d83   # the engine types Insert (1.x route): . repeats the edit Godot made, as many characters inside the line, not the key
 4.8-rc1::dot-other-ctrl-enter 13e7e6d5   # the engine types Insert (1.x route): . repeats the edit Godot made, as many characters inside the line, not the key
 4.8-rc1::dot-over-bs de12b50d   # the engine types Insert (1.x route): Shift+Left in Insert is Vim's word move, not Godot's selection, and . types only the text after the moves
-4.8-rc1::dot-over-cbs c0868684   # the engine types Insert (1.x route): Shift+Right in Insert is Vim's word move, not Godot's selection, so Ctrl+Backspace joins a line below, and . repeats that edit
+4.8-rc1::dot-over-cbs 2f309d24   # the engine types Insert (1.x route): Shift+Right in Insert is Vim's word move, not Godot's selection, so Ctrl+Backspace joins a line below, and . repeats that edit
 4.8-rc1::dot-over-cr 6dc5d6e4   # the engine types Insert (1.x route): Shift+Right in Insert is Vim's word move, not Godot's selection, so the key goes in lines below, and . types only the text after the moves
 4.8-rc1::dot-over-ctrl-s-left 9aa21f54   # the engine types Insert (1.x route): a key over Godot's Ctrl+Shift+Left selection does not type over it, and . types only the Z
 4.8-rc1::dot-over-del 65423139   # the engine types Insert (1.x route): Shift+Right in Insert is Vim's word move, not Godot's selection, so the key goes in lines below, and . types only the text after the moves
@@ -325,10 +336,11 @@
 4.8-rc1::dot-over-s-right-tab 080c3506   # the engine types Insert (1.x route): Shift+Right in Insert is Vim's word move, not Godot's selection, so the key goes in lines below, and . types only the text after the moves
 4.8-rc1::dot-over-s-up f0f16cc3   # the engine types Insert (1.x route): Shift+Up and Shift+Down in Insert are Vim's page moves, not Godot's selection, so Z goes in at the caret
 4.8-rc1::dot-pair 2fd8f90d   # the engine types Insert (1.x route): . replays the ( without the closer Godot typed: foo(()
-4.8-rc1::dot-stop-cut 38cf091f   # the engine types Insert (1.x route): . repeats the edit the cut made and goes on, with no message
+4.8-rc1::dot-stop-cut ebcc681e   # the engine types Insert (1.x route): . repeats the edit the cut made and goes on, with no message
 4.8-rc1::et-jx-undo 5eae6954   # the engine types Insert (1.x route): the engine holds j as a mapping prefix, so Ctrl+Z finds nothing typed and jx stays
 4.8-rc1::j-macro-cbs 88a92e9d   # the engine types Insert (1.x route): @a replays Ctrl+Backspace as nothing, so bar stays on the second line
 4.8-rc1::j-macro-pair-comment 31313dd7   # the engine types Insert (1.x route): its auto-pair closes ( in a comment, where Godot does not, live and in @a
+4.8-rc1::mc-line-delete-mid 78f6bd02   # the engine types Insert (1.x route): @a replays a line command as nothing
 4.8-rc1::mc-other-ctrl-bs f09cb077   # the engine types Insert (1.x route): @a replays a key only Godot has a rule for as nothing, so only the x goes in
 4.8-rc1::mc-other-ctrl-del 2588b527   # the engine types Insert (1.x route): @a replays a key only Godot has a rule for as nothing, so only the x goes in
 4.8-rc1::mc-other-ctrl-enter 465da04b   # the engine types Insert (1.x route): @a replays a key only Godot has a rule for as nothing, so only the x goes in
