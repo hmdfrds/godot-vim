@@ -591,8 +591,9 @@ fn a_modified_buffer_is_confirmed_by_its_saved_version() {
     assert!(!written(&before, &saved(false, "a\n", disk), &[]));
 }
 
-/// 4.8-rc1 emits no `resource_saved` for a clean script's Save: the file
-/// alone decides, and no evidence is needed.
+/// Since 4.8 Godot's Save skips a clean script (`script_editor_plugin.cpp`
+/// `save_current_script()`) and emits no `resource_saved`: the file alone
+/// decides, and no evidence is needed.
 #[test]
 fn a_clean_buffer_is_confirmed_by_its_file_on_disk() {
     let clean = Before::default();
@@ -616,7 +617,7 @@ fn a_clean_buffer_is_confirmed_by_its_file_on_disk() {
 
 /// Another program changed a clean tab's file. Godot 4.5 writes the tab
 /// over it (written); 4.6 and 4.7 reload the tab from it, so tab and file
-/// agree although nothing was written; 4.8-rc1 keeps both (skipped).
+/// agree although nothing was written; 4.8 keeps both (skipped).
 #[test]
 fn a_clean_buffer_whose_file_changed_elsewhere() {
     let before = Before {
@@ -679,7 +680,7 @@ fn w_is_answered_in_finish_with_the_written_message() {
     assert_eq!(with_queue(|q| q.state()), HeadState::Idle);
 }
 
-/// A clean script's `:w` on 4.8-rc1: the menu call returns true, Godot
+/// A clean script's `:w` on 4.8: the menu call returns true, Godot
 /// emits no `resource_saved`, and the file holds the buffer.
 #[test]
 fn a_clean_w_with_the_file_equal_to_the_buffer_says_written() {
