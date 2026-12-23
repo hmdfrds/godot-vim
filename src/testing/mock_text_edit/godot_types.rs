@@ -14,9 +14,11 @@
 
 use super::{EditAction, MockTextEdit};
 use crate::bridge::godot_rules::{self, is_whitespace, IndentRules, NewLine};
-use crate::bridge::host_typing::TypingPort;
+use crate::bridge::host_typing::{Stroke, TextKey, TypingPort};
 use crate::bridge::port::TextEditorPort;
+use crate::controller::bindings::LineOp;
 use crate::types::CharLineCol;
+use vim_core::keymap::KeyEvent;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Region {
@@ -529,6 +531,130 @@ impl MockTextEdit {
         self.godot_remove_text((line, col), next);
     }
 
+    /// `TextEdit::_do_backspace` with `p_word`. A word break is a change
+    /// between blanks, word characters and the rest, where Godot asks the
+    /// text server.
+    fn godot_backspace_word(&mut self) {
+        let (line, col) = (self.carets[0].line, self.carets[0].column);
+        if self.has_selection() || col == 0 {
+            self.godot_backspace();
+            return;
+        }
+        let s = self.chars_of(line);
+        let mut at = col as usize;
+        while at > 0 && is_whitespace(s[at - 1]) {
+            at -= 1;
+        }
+        let end = at;
+        while at > 0 && !is_whitespace(s[at - 1]) && is_symbol(s[at - 1]) == is_symbol(s[end - 1]) {
+            at -= 1;
+        }
+        self.godot_remove_text((line, at as i32), (line, col));
+    }
+
+    /// `TextEdit::_delete` with `p_word`, words as in
+    /// [`Self::godot_backspace_word`].
+    fn godot_delete_word(&mut self) {
+        let (line, col) = (self.carets[0].line, self.carets[0].column);
+        let s = self.chars_of(line);
+        let from = col as usize;
+        if self.has_selection() || from + 1 >= s.len() {
+            self.godot_delete();
+            return;
+        }
+        let mut at = from;
+        while at < s.len() && is_whitespace(s[at]) {
+            at += 1;
+        }
+        let start = at;
+        while at < s.len() && !is_whitespace(s[at]) && is_symbol(s[at]) == is_symbol(s[start]) {
+            at += 1;
+        }
+        self.godot_remove_text((line, col), (line, at as i32));
+    }
+
+    /// `CodeEdit::move_lines_up` and `move_lines_down` for caret 0: the
+    /// carets go with their lines, a selection's end at column 0 too.
+    fn godot_move_lines(&mut self, down: bool) {
+        let lines = self.caret_lines();
+        let (from, to) = (*lines.start(), *lines.end());
+        if from == 0 && !down || to == self.lines.len() as i32 - 1 && down {
+            return;
+        }
+        let ends_below = self.has_selection() && self.selection_to_line(0) == to + 1;
+        if ends_below && down && to + 1 == self.lines.len() as i32 - 1 {
+            return;
+        }
+        self.begin_complex_operation();
+        let (first, last) = if down { (from, to + 1) } else { (from - 1, to) };
+        let mut moved = self.lines[first as usize..=last as usize].to_vec();
+        if down {
+            moved.rotate_right(1);
+        } else {
+            moved.rotate_left(1);
+        }
+        let end = self.lines[last as usize].len() as i32;
+        self.remove_text_record(first, 0, last, end);
+        self.insert_text_record(first, 0, &moved.join("\n"));
+        let by = if down { 1 } else { -1 };
+        let caret = &mut self.carets[0];
+        caret.line += by;
+        caret.selection.origin_line += by;
+        self.end_complex_operation();
+    }
+
+    /// `CodeEdit::delete_lines` with `TextEdit::remove_line_at`.
+    fn godot_delete_lines(&mut self) {
+        let lines = self.caret_lines();
+        let (from, to) = (*lines.start(), *lines.end());
+        let (caret_line, caret_col) = (self.carets[0].line, self.carets[0].column);
+        self.begin_complex_operation();
+        TextEditorPort::deselect(self);
+        let last = self.lines.len() as i32 - 1;
+        let len = |s: &Self, line: i32| s.lines[line as usize].len() as i32;
+        let (at, col) = if last == 0 {
+            let end = len(self, 0);
+            self.remove_text_record(0, 0, 0, end);
+            (0, 0)
+        } else if to == last {
+            let (up, end) = (to - 1, len(self, to));
+            let up_end = len(self, up);
+            self.remove_text_record(up, up_end, to, end);
+            if from < to {
+                self.remove_text_record(from, 0, to - 1, up_end);
+            }
+            (
+                from.min(self.lines.len() as i32 - 1),
+                if from < to { 0 } else { up_end },
+            )
+        } else {
+            self.remove_text_record(from, 0, to + 1, 0);
+            (from, if caret_line == to { caret_col } else { 0 })
+        };
+        TextEditorPort::set_caret_line(self, at);
+        TextEditorPort::set_caret_column(self, col);
+        self.end_complex_operation();
+    }
+
+    /// `CodeEdit::duplicate_selection`.
+    fn godot_duplicate_selection(&mut self) {
+        if !self.has_selection() {
+            self.godot_duplicate_lines();
+            return;
+        }
+        let text = self.selected_text();
+        let (line, col) = (self.selection_from_line(0), self.selection_from_col(0));
+        self.godot_insert_text(&text, line, col, true, false);
+    }
+
+    /// `CodeEdit::duplicate_lines`.
+    fn godot_duplicate_lines(&mut self) {
+        let (from, to) = (self.selection_from_line(0), self.selection_to_line(0));
+        let mut text = self.lines[from as usize..=to as usize].join("\n");
+        text.push('\n');
+        self.godot_insert_text(&text, from, 0, true, false);
+    }
+
     /// `CodeEdit::do_indent`.
     pub(crate) fn godot_do_indent(&mut self) {
         if self.has_selection() {
@@ -718,6 +844,52 @@ impl TypingPort for MockTextEdit {
 
     fn unindent(&mut self) {
         self.godot_unindent_lines();
+    }
+
+    fn text(&self) -> String {
+        self.get_text()
+    }
+
+    /// Godot's defaults off macOS (input_map.cpp, script_text_editor.cpp).
+    fn bound(&self, key: KeyEvent) -> Option<Stroke> {
+        Some(match &*key.to_vim_notation() {
+            "<C-BS>" => Stroke::Text(TextKey::BackspaceWord),
+            "<C-Del>" => Stroke::Text(TextKey::DeleteWord),
+            "<C-CR>" => Stroke::Text(TextKey::NewLineBelow),
+            "<C-S-CR>" => Stroke::Text(TextKey::NewLineAbove),
+            "<M-Up>" => Stroke::Line(LineOp::MoveUp),
+            "<M-Down>" => Stroke::Line(LineOp::MoveDown),
+            "<C-S-k>" => Stroke::Line(LineOp::Delete),
+            "<C-S-d>" => Stroke::Line(LineOp::DuplicateSelection),
+            "<C-M-Down>" => Stroke::Line(LineOp::DuplicateLines),
+            _ => return None,
+        })
+    }
+
+    fn push_text_key(&mut self, action: TextKey, _: KeyEvent) -> bool {
+        if let Some(left) = &mut self.pushes_handled {
+            if *left == 0 {
+                return false;
+            }
+            *left -= 1;
+        }
+        match action {
+            TextKey::BackspaceWord => self.godot_backspace_word(),
+            TextKey::DeleteWord => self.godot_delete_word(),
+            TextKey::NewLineBelow => self.godot_new_line(NewLine::Below),
+            TextKey::NewLineAbove => self.godot_new_line(NewLine::Above),
+        }
+        true
+    }
+
+    fn line_op(&mut self, op: LineOp) {
+        match op {
+            LineOp::MoveUp => self.godot_move_lines(false),
+            LineOp::MoveDown => self.godot_move_lines(true),
+            LineOp::Delete => self.godot_delete_lines(),
+            LineOp::DuplicateSelection => self.godot_duplicate_selection(),
+            LineOp::DuplicateLines => self.godot_duplicate_lines(),
+        }
     }
 
     fn accept(&mut self) {}

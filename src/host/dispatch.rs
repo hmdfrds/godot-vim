@@ -428,9 +428,8 @@ pub(crate) fn execute(
             host_failure(request.id(), "E774: operatorfunc (g@) not yet supported")
         }
         HostRequest::ExecuteNorm { .. } => {
-            // :norm is handled as a compound action in effect dispatch, not
-            // as a host request. If it arrives here, something is unexpected.
-            log::warn!("ExecuteNorm arrived as host request — expected compound action path");
+            // `VimSession` runs `:normal` itself (`execute_norm_command`).
+            log::warn!("ExecuteNorm reached the host, expected VimSession to run it");
             host_failure(
                 request.id(),
                 ":norm host request routing not expected in Godot editor",

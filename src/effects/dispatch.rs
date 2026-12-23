@@ -20,13 +20,13 @@ use vim_core::effects::EffectKind;
 use vim_core::primitives::Offset;
 
 use super::{
-    compound::{CompoundAction, LineNumber, WindowNavAction},
+    compound::{CompoundAction, WindowNavAction},
     cursor, messages, mode, navigation, registers, scroll, search, undo,
 };
 use crate::bridge::codec::{usize_to_i32, DocumentView, LineIndex};
 use crate::bridge::port::{FoldCapable, IdeCapable, NavigationCapable, TextEditorPort};
 use crate::state::ShellState;
-use crate::types::{MatchRange, RemapPolicy};
+use crate::types::MatchRange;
 
 /// Cap for substitute preview matches to avoid UI lag on large files.
 const MAX_SUBSTITUTE_PREVIEW_MATCHES: usize = 100;
@@ -275,7 +275,7 @@ const HANDLED_EFFECTS: &[EffectKind] = &[
     // Pass 2: registers
     EffectKind::SetRegister,
     EffectKind::CopyToClipboard,
-    // Pass 2: compound actions
+    // Pass 2: run before dispatch
     EffectKind::NormCommand,
     EffectKind::OperatorFilter,
     // Pass 2: engine-internal (enriched logging)
@@ -374,9 +374,8 @@ const HANDLED_EFFECTS: &[EffectKind] = &[
 /// `SetSelection` is present, `SetCursor` is suppressed (Godot's `select()`
 /// already positions the caret). Validated by `SelectionPairing` state machine.
 ///
-/// Returns any [`CompoundAction`]s (e.g., `:norm`) that require the caller
-/// to re-drive the engine. The controller processes these in
-/// `apply_effects` → `process_compound_action`.
+/// Returns any [`CompoundAction`]s. `VimSession` carries out window commands
+/// and `:normal` itself, so there are none in an engine pass.
 pub(crate) fn dispatch(
     effects: Vec<Effect>,
     editor: &mut (impl FoldCapable + IdeCapable + NavigationCapable),
@@ -753,7 +752,7 @@ pub(crate) fn dispatch(
 }
 
 /// Route a single pass-2 effect to its domain handler. Compound actions
-/// (`:norm`, window nav) are collected for the controller to handle after
+/// (window nav) are collected for the controller to handle after
 /// dispatch completes.
 pub(crate) fn dispatch_pass2_effect(
     effect: Effect,
@@ -887,19 +886,9 @@ pub(crate) fn dispatch_pass2_effect(
             dispatch_register_effect(effect, clipboard);
         }
 
-        // ── Compound actions (require re-driving the engine) ────────────
-        Effect::NormCommand {
-            start_line,
-            end_line,
-            keys,
-            remap,
-        } => {
-            compound_actions.push(CompoundAction::NormCommand {
-                start_line: LineNumber::new(start_line.get()),
-                end_line: LineNumber::new(end_line.get()),
-                keys: keys.to_string(),
-                remap: RemapPolicy::from(remap),
-            });
+        // `VimSession` runs `:normal` itself (`execute_norm_command`).
+        Effect::NormCommand { .. } => {
+            log::warn!("NormCommand reached effect dispatch, expected VimSession to run it");
         }
         Effect::OperatorFilter { .. } => {
             log::warn!(

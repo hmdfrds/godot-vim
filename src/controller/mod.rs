@@ -32,8 +32,6 @@ pub(crate) mod view;
 pub(crate) mod vimdebug;
 
 pub(crate) use pipeline_outcome::PipelineOutcome;
-#[cfg(test)]
-pub(crate) use process::drain_timeout;
 
 use std::collections::HashSet;
 
@@ -412,7 +410,7 @@ impl VimController {
     #[must_use]
     pub(crate) fn new() -> Self {
         let mut engine = VimEngine::new();
-        engine.set_host_owned_options(indent::host_owned());
+        indent::own_options(&mut engine);
         // The undo store's size, unless a vimrc sets another.
         engine
             .options_mut()
@@ -1028,9 +1026,13 @@ impl VimController {
 
     /// Where the key about to run the engine came from (`None` once it
     /// ran): Godot types a replayed key only for its own `gui_input`.
-    pub(crate) fn set_key_stage(&mut self, stage: Option<crate::bridge::host_typing::KeyStage>) {
+    pub(crate) fn set_key_stage(
+        &mut self,
+        stage: Option<crate::bridge::host_typing::KeyStage>,
+        line_keys: bindings::LineKeys,
+    ) {
         if let ControllerPhase::Attached { session } = &mut self.phase {
-            session.host_mut().set_key_stage(stage);
+            session.host_mut().set_key_stage(stage, line_keys);
         }
     }
 
@@ -1918,13 +1920,14 @@ impl VimController {
     }
 
     /// Force-resolve a pending mapping after timeout, then drain expanded keys.
-    pub(crate) fn resolve_mapping_timeout(&mut self, editor: &mut Gd<CodeEdit>) {
+    /// `leaving` when the buffer is being detached.
+    pub(crate) fn resolve_mapping_timeout(&mut self, editor: &mut Gd<CodeEdit>, leaving: bool) {
         let ControllerPhase::Attached { ref mut session } = self.phase else {
             log::warn!("resolve_mapping_timeout: not attached");
             return;
         };
         let mut entry = sync::begin_entry(session, sync::Reason::Timeout);
-        process::resolve_mapping_timeout_impl(&mut entry, &mut self.ctx, editor);
+        process::resolve_mapping_timeout_impl(&mut entry, &mut self.ctx, editor, leaving);
     }
 
     /// A left-button event on the attached editor, before Godot handles

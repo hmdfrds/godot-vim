@@ -22,6 +22,17 @@ pub(crate) enum Prefix {
     EngineHeld,
 }
 
+/// Who took the key.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Taker {
+    Route(KeyRoute),
+    /// The completion popup, by an `editor.completion` row or one of Godot's
+    /// own popup keys. `to_godot` when Godot was left to move the row.
+    Popup {
+        to_godot: bool,
+    },
+}
+
 /// What the pull after a key passed to Godot found.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum PullResult {
@@ -35,7 +46,7 @@ pub(crate) enum PullResult {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Record {
     pub(crate) key: KeyEvent,
-    pub(crate) route: KeyRoute,
+    pub(crate) taker: Taker,
     pub(crate) prefix: Option<Prefix>,
     /// The agreed version when the key went to Godot, and the note's seq.
     pub(crate) noted: Option<(u32, u64)>,
@@ -46,13 +57,16 @@ pub(crate) struct Record {
 
 impl Record {
     fn passed_to_godot(&self) -> bool {
-        matches!(self.route, KeyRoute::Godot | KeyRoute::HostTypes(_))
+        matches!(
+            self.taker,
+            Taker::Route(KeyRoute::Godot | KeyRoute::HostTypes(_))
+        )
     }
 
     fn line(&self) -> String {
-        let route = match self.route {
-            KeyRoute::Engine => "engine".to_owned(),
-            KeyRoute::HostTypes(class) => format!(
+        let route = match self.taker {
+            Taker::Route(KeyRoute::Engine) => "engine".to_owned(),
+            Taker::Route(KeyRoute::HostTypes(class)) => format!(
                 "godot types ({})",
                 match class {
                     HostKeyClass::Typing => "typing",
@@ -60,8 +74,10 @@ impl Record {
                     HostKeyClass::Move => "move",
                 }
             ),
-            KeyRoute::Godot => "godot".to_owned(),
-            KeyRoute::Swallow => "swallowed".to_owned(),
+            Taker::Route(KeyRoute::Godot) => "godot".to_owned(),
+            Taker::Route(KeyRoute::Swallow) => "swallowed".to_owned(),
+            Taker::Popup { to_godot: true } => "godot (popup row)".to_owned(),
+            Taker::Popup { to_godot: false } => "popup".to_owned(),
         };
         let prefix = match self.prefix {
             None => "",
@@ -154,7 +170,7 @@ impl Trace {
         if let Some(r) = self.latest_mut() {
             if !r.passed_to_godot() && r.caret_after.is_none() {
                 r.caret_after = Some(caret);
-                if pending_mapping && r.route == KeyRoute::Engine {
+                if pending_mapping && r.taker == Taker::Route(KeyRoute::Engine) {
                     r.prefix = Some(Prefix::EngineHeld);
                 }
             }
@@ -183,8 +199,23 @@ pub(crate) fn record(facts: &RouteFacts, route: KeyRoute, caret: (i32, i32)) -> 
     let typed_prefix = matches!(route, KeyRoute::HostTypes(_)) && facts.claim == KeyClaim::Prefix;
     Record {
         key: facts.key,
-        route,
+        taker: Taker::Route(route),
         prefix: typed_prefix.then_some(Prefix::GodotTyped),
+        noted: None,
+        pull: None,
+        caret_before: caret,
+        caret_after: None,
+    }
+}
+
+/// The record for a key the popup stage took. `caret` is where it was before
+/// the stage ran.
+#[must_use]
+pub(crate) const fn popup_record(key: KeyEvent, to_godot: bool, caret: (i32, i32)) -> Record {
+    Record {
+        key,
+        taker: Taker::Popup { to_godot },
+        prefix: None,
         noted: None,
         pull: None,
         caret_before: caret,
@@ -218,7 +249,7 @@ mod tests {
     fn engine_key(c: char) -> Record {
         Record {
             key: KeyEvent::char(c),
-            route: KeyRoute::Engine,
+            taker: Taker::Route(KeyRoute::Engine),
             prefix: None,
             noted: None,
             pull: None,
@@ -250,7 +281,7 @@ mod tests {
     fn a_pull_fills_the_record_of_its_note() {
         let mut trace = Trace::default();
         let mut r = engine_key('x');
-        r.route = KeyRoute::HostTypes(HostKeyClass::Typing);
+        r.taker = Taker::Route(KeyRoute::HostTypes(HostKeyClass::Typing));
         trace.push(r);
         trace.note(7, 1);
         trace.entry_ended((0, 0), false);
@@ -259,6 +290,23 @@ mod tests {
         assert_eq!(
             trace.records().next().map(Record::line).as_deref(),
             Some("x godot types (typing), noted at v7, pull: GodotTyping, caret 0:0 -> 0:1")
+        );
+    }
+
+    #[test]
+    fn a_popup_key_has_its_record() {
+        let mut trace = Trace::default();
+        trace.push(popup_record(KeyEvent::enter(), false, (7, 33)));
+        trace.entry_ended((7, 37), false);
+        trace.push(popup_record(KeyEvent::char('n'), true, (7, 37)));
+        trace.entry_ended((7, 37), false);
+        let lines: Vec<_> = trace.records().map(Record::line).collect();
+        assert_eq!(
+            lines,
+            [
+                "<CR> popup, caret 7:33 -> 7:37",
+                "n godot (popup row), caret 7:37 -> 7:37",
+            ]
         );
     }
 }

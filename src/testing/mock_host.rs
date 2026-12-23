@@ -560,6 +560,9 @@ pub(crate) struct Harness {
     orphaned_undo_groups: usize,
     /// Where the last press put the caret: a drag selects from there.
     press_at: (i32, i32),
+    /// Each engine pass is followed by the completion popup
+    /// ([`Self::follow_completion`]).
+    follows: bool,
 }
 
 impl Harness {
@@ -571,7 +574,7 @@ impl Harness {
 
     /// The same on `engine`, such as one a controller loaded configs into.
     pub(crate) fn with_engine(mut engine: VimEngine, text: &str) -> Self {
-        engine.set_host_owned_options(crate::controller::indent::host_owned());
+        crate::controller::indent::own_options(&mut engine);
         let opts = engine.options_mut();
         opts.set_undolevels(Some(crate::state::undo_store::DEFAULT_UNDOLEVELS));
         // `sync_indent_from_editor` with Godot's defaults.
@@ -585,6 +588,7 @@ impl Harness {
             session,
             orphaned_undo_groups: 0,
             press_at: (0, 0),
+            follows: false,
         }
     }
 
@@ -665,7 +669,7 @@ impl Harness {
             if crate::controller::left_to_normal(entry.engine()) {
                 break;
             }
-            run_key(&mut entry, vim_core::keymap::KeyEvent::escape());
+            let _ = run_key(&mut entry, vim_core::keymap::KeyEvent::escape());
         }
         drop(entry);
         self.finish_entry();
@@ -751,7 +755,11 @@ impl Harness {
             session.host_mut().state.globals_mut().clear_message();
             let mut entry = begin_entry(session, Reason::Key);
             let Some(class) = host_types(&mut entry, key) else {
-                run_key(&mut entry, key);
+                let before = pass_start(&entry);
+                let result = run_key(&mut entry, key);
+                if self.follows {
+                    follow_pass(&mut entry, &before, key.as_char(), result.typed);
+                }
                 drop(entry);
                 self.finish_entry();
                 continue;
@@ -813,7 +821,7 @@ impl Harness {
             let session = &mut self.session;
             session.host_mut().state.globals_mut().clear_message();
             let mut entry = begin_entry(session, Reason::Key);
-            run_key(&mut entry, key);
+            let _ = run_key(&mut entry, key);
             drop(entry);
             self.finish_entry();
         }
@@ -836,7 +844,7 @@ impl Harness {
                 .globals_mut()
                 .set_quiet_action(quiet);
             let mut entry = begin_entry(session, Reason::Key);
-            run_key(&mut entry, key);
+            let _ = run_key(&mut entry, key);
             drop(entry);
             self.finish_entry();
             mappings.disarm(self.session.engine_mut());
@@ -862,10 +870,11 @@ impl Harness {
             if entry.engine().has_host_prefix() {
                 entry.engine_mut().commit_host_prefix();
             } else {
-                crate::controller::drain_timeout(&mut entry);
+                let result = entry.process_timeout();
+                run_window_actions(&mut entry, &result);
             }
         }
-        run_key(&mut entry, key);
+        let _ = run_key(&mut entry, key);
         drop(entry);
         self.finish_entry();
     }
@@ -892,11 +901,23 @@ impl Harness {
         sync::note_host_key(&mut self.session, insert_like, popup_open, None);
     }
 
+    /// From here on `finish_engine_pass`'s completion follow runs too, with
+    /// the popup open.
+    pub(crate) fn follow_completion(&mut self) {
+        self.follows = true;
+        self.editor_mut().popup_open = true;
+    }
+
     /// The mapping timer fired: `VimController::resolve_mapping_timeout`,
     /// which leaves the status line as the last key left it.
     pub(crate) fn timeout(&mut self) {
         let mut entry = begin_entry(&mut self.session, Reason::Timeout);
-        crate::controller::drain_timeout(&mut entry);
+        let before = pass_start(&entry);
+        let result = entry.process_timeout();
+        if self.follows {
+            follow_pass(&mut entry, &before, None, result.typed);
+        }
+        run_window_actions(&mut entry, &result);
         drop(entry);
         self.finish_entry();
     }
@@ -1398,7 +1419,13 @@ fn godot_handles(editor: &mut MockTextEdit, key: vim_core::keymap::KeyEvent) {
             let origin = SyncPort::selection(editor).map_or(from, |s| s.origin);
             let len = |line: i32| codec::usize_to_i32(editor.get_line(line).chars().count());
             let last = editor.get_line_count() - 1;
+            // An arrow drops a selection at its end (`_move_caret_left()`).
+            let ends = SyncPort::selection(editor)
+                .filter(|_| !shift)
+                .map(|s| (s.origin.min(s.caret), s.origin.max(s.caret)));
             let to = match key.key() {
+                Key::Left if ends.is_some() => ends.map_or(from, |e| e.0),
+                Key::Right if ends.is_some() => ends.map_or(from, |e| e.1),
                 Key::Left if from.1 > 0 => (from.0, from.1 - 1),
                 Key::Left if from.0 > 0 => (from.0 - 1, len(from.0 - 1)),
                 Key::Right if from.1 < len(from.0) => (from.0, from.1 + 1),
@@ -1495,11 +1522,23 @@ fn write_back_carets(entry: &mut Entry<'_, MockHost>) {
 }
 
 /// `process_cycle_impl`'s engine call, `:close` included.
-fn run_key(entry: &mut Entry<'_, MockHost>, key: vim_core::keymap::KeyEvent) {
-    use vim_core::execution::host_api::{DeferredAction, WindowNavAction};
+fn run_key(
+    entry: &mut Entry<'_, MockHost>,
+    key: vim_core::keymap::KeyEvent,
+) -> vim_core::execution::host_api::ProcessResult {
     import_carets(entry);
     let result = entry.process_key(key);
     write_back_carets(entry);
+    run_window_actions(entry, &result);
+    result
+}
+
+/// `process::run_deferred_actions`, for the Close it queues.
+fn run_window_actions(
+    entry: &mut Entry<'_, MockHost>,
+    result: &vim_core::execution::host_api::ProcessResult,
+) {
+    use vim_core::execution::host_api::{DeferredAction, WindowNavAction};
     for action in &result.deferred_actions {
         if matches!(action, DeferredAction::WindowNav(WindowNavAction::Close))
             && entry.host().defer_files
@@ -1507,4 +1546,29 @@ fn run_key(entry: &mut Entry<'_, MockHost>, key: vim_core::keymap::KeyEvent) {
             entry.host_mut().queue_close_window();
         }
     }
+}
+
+/// The caret and the version a pass starts from, `GodotHost::pass_start`.
+fn pass_start(entry: &Entry<'_, MockHost>) -> (crate::effects::completion::Caret, u32) {
+    let host = entry.host();
+    (
+        crate::effects::completion::Caret::of(&host.text_cache, host.cursor_offset),
+        host.version,
+    )
+}
+
+/// `GodotHost::follow_completion` for the mock.
+fn follow_pass(
+    entry: &mut Entry<'_, MockHost>,
+    (before, version): &(crate::effects::completion::Caret, u32),
+    key: Option<char>,
+    typed: bool,
+) {
+    use crate::effects::completion::{follow_engine_edit, Caret, Edit};
+    let mode = entry.engine().mode();
+    let host = entry.host_mut();
+    let after = Caret::of(&host.text_cache, host.cursor_offset);
+    let edit = Edit::classify(host.version != *version, before, &after, key);
+    let insert_like = mode.is_insert() || mode.is_replace();
+    follow_engine_edit(&mut host.editor, edit, &after, insert_like, typed, true);
 }

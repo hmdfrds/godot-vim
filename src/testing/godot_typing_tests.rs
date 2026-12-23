@@ -623,3 +623,292 @@ fn a_popup_closed_without_typing_marks_no_later_edit() {
         Some(EditClass::Other)
     );
 }
+
+/// A macro keeps every caret key Godot moved, and one that moved nothing:
+/// Vim records each typed key (getchar.c `gotchars()`).
+#[test]
+fn a_macro_keeps_the_caret_keys_godot_moved() {
+    // (recorded on the first line, text after the replay on the second)
+    let rows = [
+        ("A<Left>x<Esc>", "abxc\nabxc"),
+        ("i<Right>x<Esc>", "axbc\naxbc"),
+        ("A<Home>x<Esc>", "xabc\nxabc"),
+        ("i<End>x<Esc>", "abcx\nabcx"),
+        ("Ax<Left>y<Esc>", "abcyx\nabcyx"),
+    ];
+    for (keys, want) in rows {
+        let mut h = Harness::godot_typing("abc\nabc");
+        h.type_keys(&format!("qq{keys}qj0@q"));
+        assert_eq!(h.text(), want, "{keys}");
+    }
+    let mut h = Harness::godot_typing("abc\na");
+    h.type_keys("jqqa<Right>x<Esc>qk0@q");
+    assert_eq!(h.text(), "abxc\nax", "<Right> at the end of the text");
+}
+
+/// `'whichwrap'` holds `[` and `]`, as Godot's Left and Right always wrap.
+#[test]
+fn a_macro_wraps_at_a_lines_ends_as_the_live_key_did() {
+    let mut h = Harness::godot_typing("abc\nabc\nabc");
+    h.type_keys("qqA<Right>x<Esc>q@q");
+    assert_eq!(h.text(), "abc\nxabc\nxabc");
+
+    let mut h = Harness::godot_typing("abc\nabc\nabc");
+    h.type_keys("G0qqi<Left>x<Esc>q0@q");
+    assert_eq!(h.text(), "abcx\nabcx\nabc");
+}
+
+/// A key that only moved the popup's row is no caret key of the macro; the
+/// same key with the popup closed is.
+#[test]
+fn a_macro_leaves_out_a_key_that_moved_the_popups_row() {
+    for popup in [true, false] {
+        let mut h = Harness::godot_typing("abc");
+        h.type_keys("qqAx");
+        h.editor_mut().popup_open = popup;
+        h.type_keys("<Down>");
+        h.editor_mut().popup_open = false;
+        h.type_keys("<Esc>q");
+        let recorded = h.register('q').unwrap_or_default();
+        assert_eq!(recorded == "Ax\u{1b}", popup, "{recorded:?}");
+    }
+}
+
+/// Shift+arrows select in Godot and are word moves in Vim: the macro moves
+/// as far instead, and an unmoved one adds nothing.
+#[test]
+fn a_macro_moves_as_far_as_the_shift_keys_did() {
+    let mut h = Harness::godot_typing("abcdef\nabcdef");
+    h.type_keys("qqA<S-Left><S-Left><Left>x<Esc>q");
+    let line = h.line(0);
+    h.type_keys("j0@q");
+    assert_eq!(h.line(1), line);
+    assert_eq!(line, "abcdxef");
+
+    let mut h = Harness::godot_typing("abc\na");
+    h.type_keys("jqqa<S-Right><Right>x<Esc>qk0@q");
+    assert_eq!(h.text(), "abxc\nax");
+}
+
+/// What the popup follow does after a pass, by the user's part in it. The
+/// key an abbreviation or a `'textwidth'` break puts back is the user's
+/// (map.c `check_abbr()`); a mapping's right-hand side is not, also when it
+/// ends with the key typed last or `'timeoutlen'` ran it.
+#[test]
+fn the_completion_follow_takes_only_the_users_keys_for_typing() {
+    let typing = |log: &[String]| log.iter().any(|call| call == "arm");
+    // (what, config, keys, then the mapping timer, typing)
+    let rows = [
+        (
+            "an abbreviation",
+            "iabbrev fn function",
+            "ifn ",
+            false,
+            true,
+        ),
+        (
+            "a textwidth break",
+            "set textwidth=6",
+            "iabc defg",
+            false,
+            true,
+        ),
+        ("a mapping", "inoremap ;f foo", "i;f", false, false),
+        (
+            "a mapping ending in its key",
+            "inoremap ;o foo",
+            "i;o",
+            false,
+            false,
+        ),
+        (
+            "a mapping the timer ran",
+            "inoremap ;o foo\ninoremap ;ox bar",
+            "i;o",
+            true,
+            false,
+        ),
+        ("dot in Insert <C-o>", "", "ix<Esc>a<C-o>.", false, false),
+    ];
+    for (what, config, keys, timer, want) in rows {
+        let mut h = Harness::godot_typing_with(config, "");
+        h.follow_completion();
+        h.type_keys(keys);
+        if timer {
+            assert!(h.engine().has_pending_mapping(), "{what}");
+            h.timeout();
+        }
+        let log = &h.editor().completion_log;
+        assert_eq!(typing(log), want, "{what}: {:?} {log:?}", h.text());
+    }
+}
+
+/// A window command in a mapping that `'timeoutlen'` ran is carried out by
+/// the timer's entry, not by the next key.
+#[test]
+fn a_mapping_the_timer_ran_closes_its_window() {
+    let mut h = Harness::deferring_files("abc");
+    h.source_between_entries("nnoremap Q <C-w>c\nnoremap QQ x");
+    h.feed("Q");
+    assert!(h.take_file_requests().is_empty());
+    h.timeout();
+    assert_eq!(h.take_file_requests().len(), 1);
+}
+
+/// An `<expr>` mapping that `'timeoutlen'` resolves asks the host for its
+/// value; the request was dropped before.
+#[test]
+fn an_expr_mapping_the_timer_resolves_is_evaluated() {
+    let mut h = Harness::new("abc");
+    h.source_between_entries("nnoremap <expr> Q 'x'\nnnoremap QQ dd");
+    h.feed("Q");
+    h.timeout();
+    assert!(matches!(
+        h.requests(),
+        [vim_core::execution::HostRequest::EvaluateMapping { .. }]
+    ));
+}
+
+/// Delete Line or Cut given to Godot (`:sethandler`, or a shortcut the user
+/// assigned) from inside a line.
+fn godot_removes_lines(h: &mut Harness) {
+    use crate::bridge::host_typing::TypingPort;
+    use crate::controller::bindings::LineOp;
+    h.note_host_key(true, false);
+    h.godot_edit(|m| m.line_op(LineOp::Delete));
+    h.pull_signal();
+}
+
+/// Godot leaves the caret inside the line that moved up: that line's text is
+/// no part of the edit, so its marks stay and `.` takes a line alone.
+#[test]
+fn a_line_godot_removed_is_repeated_as_a_line() {
+    for (text, caret, live, end) in [
+        (
+            "abcdefgh\nxyz\ncdefg\n01234",
+            (0, 3),
+            "xyz\ncdefg\n01234",
+            "cdefg\n01234",
+        ),
+        (
+            "abcdefgh\nab\ncd\n01234",
+            (0, 3),
+            "ab\ncd\n01234",
+            "cd\n01234",
+        ),
+        ("aa\naa\naa\nb", (1, 1), "aa\naa\nb", "aa\nb"),
+    ] {
+        let mut h = Harness::godot_typing(text);
+        h.place_caret(caret.0 + 1, 1);
+        h.type_keys("ma");
+        h.place_caret(caret.0, caret.1);
+        h.type_keys("i");
+        godot_removes_lines(&mut h);
+        assert_eq!(h.text(), live);
+        h.type_keys("<Esc>");
+        let at = h.caret();
+        h.type_keys("`a");
+        assert_eq!(h.caret(), (caret.0, 1), "the mark below, {text:?}");
+        h.place_caret(at.0, 0);
+        h.type_keys(".");
+        assert_eq!(h.text(), end, "{text:?}");
+    }
+}
+
+/// The last line goes with the line break before it.
+#[test]
+fn the_last_line_godot_removed_takes_the_break_before_it() {
+    let mut h = Harness::godot_typing("aa\nbb\ncc");
+    h.type_keys("Gli");
+    godot_removes_lines(&mut h);
+    assert_eq!(h.text(), "aa\nbb");
+    h.type_keys("<Esc>u");
+    assert_eq!(h.text(), "aa\nbb\ncc");
+}
+
+/// Edits that end at the caret keep the place they had: what `.` makes of
+/// them, and the changed text's marks.
+#[test]
+fn typing_and_joins_are_recorded_at_the_caret() {
+    for (text, keys, live, marks, end) in [
+        (
+            "ab\ncd\nef",
+            "ji<BS><Esc>",
+            "abcd\nef",
+            [(0, 2), (0, 2)],
+            "abcdef",
+        ),
+        (
+            "ab\n\ncd\nef",
+            "jji<BS><Esc>",
+            "ab\ncd\nef",
+            [(1, 0), (1, 0)],
+            "ab\ncdef",
+        ),
+        (
+            "ab\n\ncd\nef",
+            "A<Del><Esc>",
+            "ab\ncd\nef",
+            [(0, 1), (0, 1)],
+            "ab\ncdef",
+        ),
+        (
+            "abcd\nabcd\nab",
+            "lla<BS><BS><Esc>",
+            "ad\nabcd\nab",
+            [(0, 1), (0, 1)],
+            "adbcd\nab",
+        ),
+        (
+            "ab\nab\nab\nab",
+            "i<S-Down>x<Esc>",
+            "xab\nab\nab",
+            [(0, 0), (0, 0)],
+            "xab\nxab",
+        ),
+        (
+            "\tf()\ng",
+            "A<CR>x<Esc>",
+            "\tf()\n\tx\ng",
+            [(0, 3), (1, 1)],
+            "\tf()\n\tx\ng\nx",
+        ),
+    ] {
+        let mut h = Harness::godot_typing(text);
+        h.type_keys(keys);
+        let got_live = h.text();
+        let mut got = [(0, 0); 2];
+        for (at, key) in got.iter_mut().zip(["`[", "`]"]) {
+            h.type_keys(key);
+            *at = h.caret();
+        }
+        h.type_keys("j0.");
+        assert_eq!(
+            (got_live.as_str(), got, h.text().as_str()),
+            (live, marks, end),
+            "{text:?} {keys}"
+        );
+    }
+}
+
+/// With several carets an edit Godot makes keeps its text, and the caret is
+/// where Godot left it.
+#[test]
+fn an_edit_godot_makes_at_several_carets_is_kept() {
+    let mut h = Harness::godot_typing("aa\nbb\ncc\ndd");
+    h.type_keys("l");
+    h.editor_mut().add_caret(2, 1);
+    h.type_keys("i");
+    assert!(h.engine().state().multi_cursor().is_active());
+    h.note_host_key(true, false);
+    h.godot_edit(|m| {
+        m.remove_text(2, 0, 2, 1);
+        m.remove_text(0, 0, 0, 1);
+        m.set_caret_line(0);
+        m.set_caret_column(0);
+    });
+    h.pull_signal();
+    assert_eq!(h.text(), "a\nbb\nc\ndd");
+    assert_eq!((h.caret(), h.engine_cursor()), ((0, 0), (0, 0)));
+    assert_eq!(h.mode(), Mode::Insert);
+}

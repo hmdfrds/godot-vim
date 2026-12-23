@@ -12,6 +12,7 @@
 //! event of an overridden action counts, defaults included.
 
 use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
 
 use godot::classes::{
     EditorInterface, EditorSettings, InputEvent, InputEventKey, InputMap, MenuBar, Node, Os,
@@ -19,6 +20,7 @@ use godot::classes::{
 };
 use godot::global::Key;
 use godot::prelude::*;
+use vim_core::keymap::{Key as VimKey, KeyEvent};
 
 /// Shortcut paths whose shortcuts act while the script editor has focus.
 /// The shader editor uses `script_text_editor/` too, and from 4.7 its own
@@ -41,6 +43,46 @@ pub(crate) const LINE_OPS: [&str; 6] = [
     "script_text_editor/duplicate_selection",
     "script_text_editor/duplicate_lines",
 ];
+
+/// The CodeEdit function a line shortcut runs (`CodeTextEditor::input`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum LineOp {
+    MoveUp,
+    MoveDown,
+    Delete,
+    DuplicateSelection,
+    DuplicateLines,
+}
+
+impl LineOp {
+    /// `None` for `join_lines` too: the 4.5 API has no such method.
+    fn of_shortcut(name: &str) -> Option<Self> {
+        Some(match name {
+            "script_text_editor/move_up" => Self::MoveUp,
+            "script_text_editor/move_down" => Self::MoveDown,
+            "script_text_editor/delete_line" => Self::Delete,
+            "script_text_editor/duplicate_selection" => Self::DuplicateSelection,
+            "script_text_editor/duplicate_lines" => Self::DuplicateLines,
+            _ => return None,
+        })
+    }
+}
+
+/// The keys of the line operations, as the engine names them.
+pub(crate) type LineKeys = Rc<[(KeyEvent, LineOp)]>;
+
+/// Whether two names are the same key: a letter with a modifier may come in
+/// either case, by whether the platform sent its character.
+pub(crate) fn same_key(a: KeyEvent, b: KeyEvent) -> bool {
+    a == b
+        || matches!(
+            (a.key(), b.key()),
+            (VimKey::Char(x), VimKey::Char(y))
+                if a.modifiers() == b.modifiers()
+                    && !a.modifiers().is_empty()
+                    && x.eq_ignore_ascii_case(&y)
+        )
+}
 
 /// Godot's actions that type or delete text in a TextEdit.
 pub(crate) const TEXT_ACTIONS: [&str; 13] = [
@@ -103,7 +145,7 @@ impl Combo {
     }
 
     /// How a shortcut or action stores the event.
-    fn of_binding(event: &Gd<InputEventKey>) -> Option<Self> {
+    pub(crate) fn of_binding(event: &Gd<InputEventKey>) -> Option<Self> {
         let (code, physical) = if event.get_keycode() == Key::NONE {
             (event.get_physical_keycode(), true)
         } else {
@@ -122,7 +164,7 @@ impl Combo {
     }
 
     /// The key as the engine names it, for messages.
-    pub(crate) fn key_event(self) -> Option<vim_core::keymap::KeyEvent> {
+    pub(crate) fn key_event(self) -> Option<KeyEvent> {
         let code = Key::try_from_ord(i32::try_from(self.code).ok()?)?;
         crate::bridge::input::translate_key(
             code,
@@ -181,7 +223,9 @@ pub(crate) struct UserBinding {
 pub(crate) struct Bindings {
     user: HashMap<Combo, UserBinding>,
     bound: HashSet<Combo>,
-    line_ops: HashSet<Combo>,
+    /// By key, the position in [`LINE_OPS`] of the operation Godot runs.
+    line_ops: HashMap<Combo, usize>,
+    line_keys: LineKeys,
     /// Keys a reachable editor shortcut binds, with the names of every
     /// such shortcut.
     shortcuts: HashMap<Combo, String>,
@@ -201,13 +245,14 @@ impl Bindings {
     /// `kept` are default events a 4.5 menu Shortcut still has, with the
     /// item's name (`None` on 4.6+, whose shortcuts carry their own
     /// defaults); `actions` the events of every `ui_*` action; `overrides`
-    /// the events of built-in actions the user changed, by action.
+    /// the events of built-in actions the user changed, by action;
+    /// `line_ops` the events of [`LINE_OPS`], by position there.
     pub(crate) fn build(
         shortcuts: &[ShortcutRead],
         kept: Option<&HashMap<Combo, String>>,
         actions: &[Combo],
         overrides: &[(String, Combo)],
-        line_ops: &[Combo],
+        line_ops: &[(usize, Combo)],
     ) -> Self {
         let mut user = HashMap::new();
         let mut names: HashMap<Combo, Vec<String>> = HashMap::new();
@@ -249,10 +294,24 @@ impl Bindings {
                 all_events: true,
             });
         }
+        let mut ops: HashMap<Combo, usize> = HashMap::new();
+        for &(at, combo) in line_ops {
+            // Godot runs the first operation the key is bound to.
+            ops.entry(combo)
+                .and_modify(|first| *first = at.min(*first))
+                .or_insert(at);
+        }
+        let line_keys = ops
+            .iter()
+            .filter_map(|(combo, &at)| {
+                Some((combo.key_event()?, LineOp::of_shortcut(LINE_OPS[at])?))
+            })
+            .collect();
         Self {
             user,
             bound,
-            line_ops: line_ops.iter().copied().collect(),
+            line_ops: ops,
+            line_keys,
             shortcuts: names
                 .into_iter()
                 .map(|(combo, mut list)| {
@@ -293,7 +352,12 @@ impl Bindings {
     }
 
     pub(crate) fn is_line_op(&self, typed: &[Combo; 2]) -> bool {
-        typed.iter().any(|c| self.line_ops.contains(c))
+        typed.iter().any(|c| self.line_ops.contains_key(c))
+    }
+
+    /// What a replayed key runs when it names a line operation.
+    pub(crate) fn line_keys(&self) -> LineKeys {
+        Rc::clone(&self.line_keys)
     }
 }
 
@@ -447,19 +511,20 @@ pub(crate) fn read() -> Bindings {
                 continue;
             };
             let read = shortcut_read(name, &shortcut);
-            if LINE_OPS.contains(&read.name.as_str()) {
-                line_ops.extend(read.events.iter().copied());
+            if let Some(at) = LINE_OPS.iter().position(|op| *op == read.name) {
+                line_ops.extend(read.events.iter().map(|e| (at, *e)));
             }
             shortcuts.push(read);
         }
         None
     } else {
         let changed = entries(&settings, "shortcuts", "shortcuts");
-        for name in LINE_OPS {
-            match changed.iter().find(|(n, _)| n == name) {
-                Some((_, events)) => line_ops.extend(events.iter().copied()),
-                None => line_ops.extend(default_line_ops(name, macos)),
-            }
+        for (at, name) in LINE_OPS.into_iter().enumerate() {
+            let events = match changed.iter().find(|(n, _)| n == name) {
+                Some((_, events)) => events.clone(),
+                None => default_line_ops(name, macos),
+            };
+            line_ops.extend(events.into_iter().map(|e| (at, e)));
         }
         shortcuts.extend(changed.into_iter().filter(|(name, _)| reachable(name)).map(
             |(name, events)| ShortcutRead {
@@ -613,6 +678,62 @@ mod tests {
         }
     }
 
+    fn line_keys(ops: &[(usize, Combo)]) -> Vec<(String, LineOp)> {
+        let b = Bindings::build(&[], None, &[], &[], ops);
+        let mut keys: Vec<(String, LineOp)> = b
+            .line_keys()
+            .iter()
+            .map(|(k, op)| (k.to_vim_notation().to_string(), *op))
+            .collect();
+        keys.sort_by(|a, b| a.0.cmp(&b.0));
+        keys
+    }
+
+    #[test]
+    fn the_default_line_keys_name_their_operation() {
+        for macos in [false, true] {
+            let ops: Vec<(usize, Combo)> = LINE_OPS
+                .iter()
+                .enumerate()
+                .flat_map(|(at, name)| {
+                    default_line_ops(name, macos)
+                        .into_iter()
+                        .map(move |c| (at, c))
+                })
+                .collect();
+            let keys = line_keys(&ops);
+            assert_eq!(keys.len(), 5, "{keys:?}");
+            if !macos {
+                let of = |name: &str| keys.iter().find(|(k, _)| k == name).map(|k| k.1);
+                assert_eq!(of("<M-Up>"), Some(LineOp::MoveUp));
+                assert_eq!(of("<M-Down>"), Some(LineOp::MoveDown));
+                assert_eq!(of("<C-S-k>"), Some(LineOp::Delete));
+                assert_eq!(of("<C-S-d>"), Some(LineOp::DuplicateSelection));
+                assert_eq!(of("<C-M-Down>"), Some(LineOp::DuplicateLines));
+            }
+        }
+    }
+
+    /// `CodeTextEditor::input` tests the shortcuts in the order of
+    /// `LINE_OPS`; Join Lines has no method in the 4.5 API.
+    #[test]
+    fn a_key_of_two_line_operations_runs_the_first() {
+        let key = c(J, true, true, false);
+        assert_eq!(line_keys(&[(4, key), (2, key)])[0].1, LineOp::Delete);
+        assert_eq!(line_keys(&[(2, key), (4, key)])[0].1, LineOp::Delete);
+        assert_eq!(line_keys(&[(4, key), (3, key)]), []);
+    }
+
+    #[test]
+    fn a_letter_with_a_modifier_is_the_same_key_in_either_case() {
+        use vim_core::keymap::Modifiers;
+        let k = |c, m| KeyEvent::new(VimKey::Char(c), m);
+        let cs = Modifiers::CTRL | Modifiers::SHIFT;
+        assert!(same_key(k('k', cs), k('K', cs)));
+        assert!(!same_key(k('k', cs), k('k', Modifiers::CTRL)));
+        assert!(!same_key(k('k', Modifiers::NONE), k('K', Modifiers::NONE)));
+    }
+
     #[test]
     fn user_keys_keep_their_shortcut_and_whether_defaults_count() {
         let shortcuts = [ShortcutRead {
@@ -667,7 +788,6 @@ mod tests {
 
     #[test]
     fn a_combo_names_its_key_as_the_engine_does() {
-        use vim_core::keymap::KeyEvent;
         assert_eq!(
             c(Key::A.ord().into(), true, false, false).key_event(),
             Some(KeyEvent::ctrl('a'))

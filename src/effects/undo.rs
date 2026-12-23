@@ -44,9 +44,14 @@ pub(crate) fn place_undo_caret(
         return;
     };
     let line_index = LineIndex::new(new_text);
-    let last_byte = new_text.len().saturating_sub(1);
+    // The empty line after a final line break is a line of its own.
+    let last = if new_text.ends_with('\n') {
+        new_text.len()
+    } else {
+        new_text.len().saturating_sub(1)
+    };
     let pos = |offset: &vim_core::primitives::Offset| {
-        line_index.byte_to_line_col(new_text, offset.get().min(last_byte))
+        line_index.byte_to_line_col(new_text, offset.get().min(last))
     };
 
     editor.remove_secondary_carets();

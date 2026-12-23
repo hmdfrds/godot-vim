@@ -80,7 +80,7 @@ mod tests {
                  mapping, or `inoremap j<CR>` stops firing while the popup is open",
             ),
             (
-                "resolve_mapping_timeout_impl(session, ctx, editor);\n            let mode",
+                "resolve_mapping_timeout_impl(session, ctx, editor, false);\n            let mode",
                 "a pending mapping prefix must flush before a popup key acts, or \
                  `inoremap jk` + `Obj` + Enter accepts for \"Ob\" and then appends the j",
             ),

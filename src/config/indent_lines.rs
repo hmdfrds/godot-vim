@@ -158,8 +158,8 @@ pub(crate) fn whichwrap_lines(sets: &[IndentSet]) -> Vec<String> {
         .filter(|set| set.option == Option3::WhichWrap)
         .map(|set| {
             format!(
-                "{}:{}: '{}' flags [ and ] ignored: Godot moves the caret at the ends of a \
-                 line in Insert mode; the other flags apply",
+                "{}:{}: '{}' flags [ and ] are always on: Godot's Left and Right go past the \
+                 ends of a line in Insert mode; the other flags apply",
                 set.file, set.line, set.name
             )
         })
@@ -343,19 +343,19 @@ mod tests {
         let mut policy = LoadPolicy::new(ProjectVimrc::Sandbox);
         let mut controller = VimController::new();
         let config =
-            ConfigText::new(FILE, "set ww=b,s\nset ww+=[,]").with_trust(Tier::Trusted.tag());
+            ConfigText::new(FILE, "set ww=b,s,h\nset ww+=[,]").with_trust(Tier::Trusted.tag());
         let report = controller.load_config(config, &mut policy);
         let sets = policy.take_indent_sets();
         assert!(ignored_lines(&sets, TABS_4).is_empty());
         assert_eq!(
             whichwrap_lines(&sets),
             [format!(
-                "{FILE}:2: 'ww' flags [ and ] ignored: Godot moves the caret at the ends of a \
-                 line in Insert mode; the other flags apply"
+                "{FILE}:2: 'ww' flags [ and ] are always on: Godot's Left and Right go past \
+                 the ends of a line in Insert mode; the other flags apply"
             )]
         );
         assert_eq!(report.warnings, 0);
-        assert_eq!(controller.engine().options().whichwrap(), "b,s");
+        assert_eq!(controller.engine().options().whichwrap(), "b,s,h,[,]");
     }
 
     #[test]

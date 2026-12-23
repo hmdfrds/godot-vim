@@ -419,8 +419,7 @@ fn undo_clamps_cursor_beyond_text_length() {
     assert_editor!(mock, text: "ab");
 
     // Cursor should be clamped to a valid position within the text.
-    // place_undo_caret clamps to text_len.saturating_sub(1) = 1,
-    // which is line 0, col 1.
+    // place_undo_caret clamps to the last character: line 0, col 1.
     let line = mock.get_caret_line();
     let col = mock.get_caret_column();
     assert!(line >= 0, "caret line should be non-negative");
@@ -432,6 +431,64 @@ fn undo_clamps_cursor_beyond_text_length() {
     // The clamped offset is min(9999, 2-1) = 1 -> line 0, col 1.
     assert_eq!(line, 0);
     assert_eq!(col, 1);
+}
+
+// ── The empty line after a final line break is a line ──────────────────
+
+#[test]
+fn undo_puts_the_caret_on_the_empty_last_line() {
+    let mut mock = MockTextEdit::new("aa\nbb\n");
+    let mut ctx = DispatchCtx::new();
+    ctx.dispatch(
+        &mut mock,
+        effects![begin_undo; delete(5, 6); set_cursor(3); end_undo(1)],
+    );
+    assert_editor!(mock, text: "aa\nbb");
+
+    ctx.dispatch(&mut mock, effects![undo_steps(1, 6)]);
+    assert_editor!(mock, text: "aa\nbb\n");
+    assert_eq!((mock.get_caret_line(), mock.get_caret_column()), (2, 0));
+}
+
+#[test]
+fn redo_puts_the_caret_on_the_empty_last_line() {
+    let mut mock = MockTextEdit::new("aa\nbb\ncc\n");
+    let mut ctx = DispatchCtx::new();
+    ctx.dispatch(
+        &mut mock,
+        effects![begin_undo; delete(6, 9); set_cursor(6); end_undo(1)],
+    );
+    ctx.dispatch(&mut mock, effects![undo_steps(1, 7)]);
+    assert_eq!((mock.get_caret_line(), mock.get_caret_column()), (2, 1));
+
+    ctx.dispatch(&mut mock, effects![redo_steps(1, 6)]);
+    assert_editor!(mock, text: "aa\nbb\n");
+    assert_eq!((mock.get_caret_line(), mock.get_caret_column()), (2, 0));
+}
+
+#[test]
+fn undo_puts_a_secondary_caret_on_the_empty_last_line() {
+    let mut mock = MockTextEdit::new("aa\nbb\n");
+    let mut ctx = DispatchCtx::new();
+    ctx.dispatch(
+        &mut mock,
+        effects![begin_undo; replace(0, 2, "AA"); set_cursor(0); end_undo(1)],
+    );
+    let undo_fx = vec![vim_core::effects::Effect::Undo {
+        count: 1,
+        steps: vec![UndoNavStep {
+            node_id: NodeId::new(1),
+            cursors: smallvec![Offset::new(0), Offset::new(6)],
+        }],
+    }];
+    ctx.dispatch_multi(&mut mock, undo_fx, 2);
+
+    assert_editor!(mock, text: "aa\nbb\n");
+    assert_eq!(mock.get_caret_count(), 2);
+    assert_eq!(
+        (mock.get_caret_line_for(1), mock.get_caret_column_for(1)),
+        (2, 0)
+    );
 }
 
 // ── A change that changes nothing reaches Godot as nothing ─────────────

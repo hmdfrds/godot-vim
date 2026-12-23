@@ -96,6 +96,13 @@ pub(super) fn note_typed() {
     STATE.with_borrow_mut(|s| s.typed_since = true);
 }
 
+/// A mapping or a replay edited the text: a completion timer Godot started
+/// for the keys before it (the prefix the mapping took back) is cancelled
+/// until Godot types again.
+pub(crate) fn forget_typed() {
+    STATE.with_borrow_mut(|s| s.typed_since = false);
+}
+
 /// Run `request`, a popup request godot-vim makes itself, which the watch
 /// lets through.
 pub(crate) fn own_request<R>(request: impl FnOnce() -> R) -> R {
@@ -230,6 +237,19 @@ mod tests {
         note_typed();
         set_cancel(true);
         set_cancel(false);
+        assert!(completion_requested());
+        note_typed();
+        assert!(!completion_requested());
+    }
+
+    /// `inoremap ;i pri`: Godot's timer for the `;` fires after the mapping
+    /// put `pri` in its place.
+    #[test]
+    fn a_timer_from_before_a_mapping_opens_no_popup() {
+        reset();
+        set_cancel(false);
+        note_typed();
+        forget_typed();
         assert!(completion_requested());
         note_typed();
         assert!(!completion_requested());

@@ -142,6 +142,8 @@ pub(crate) struct GodotHost {
     pass_undo: crate::effects::pass_undo::PassUndo,
     /// Where the key running the engine came from, while it runs.
     key_stage: Option<super::host_typing::KeyStage>,
+    /// The keys of the line operations, while a key runs the engine.
+    line_keys: crate::controller::bindings::LineKeys,
 
     /// Visible rows and columns, kept while their inputs are unchanged:
     /// Godot's `get_visible_line_count` and the font queries cost more than
@@ -334,7 +336,7 @@ impl VimHost for GodotHost {
             text_cache,
         );
 
-        // Compound actions (NormCommand, WindowNav) are now handled by
+        // Compound actions (WindowNav) are now handled by
         // VimSession (Phase 3.0) at the HostRequest level. Any remaining
         // compound actions are logged by dispatch() itself.
 
@@ -375,10 +377,11 @@ impl VimHost for GodotHost {
             pass_undo,
             text_cache,
             line_index,
+            line_keys,
             ..
         } = self;
         let outcome = super::host_typing::type_key(
-            &mut super::host_typing::CodeEditTyping(editor),
+            &mut super::host_typing::CodeEditTyping(editor, line_keys),
             ready,
             request,
             |typing| {
@@ -696,6 +699,7 @@ impl GodotHost {
             sync: crate::state::sync::HostSync::default(),
             pass_undo: crate::effects::pass_undo::PassUndo::default(),
             key_stage: None,
+            line_keys: crate::controller::bindings::LineKeys::default(),
             view_metrics: ViewMetrics::default(),
         }
     }
@@ -789,14 +793,9 @@ impl GodotHost {
 
     /// Re-derive Godot's completion popup from what this engine pass did.
     /// Runs once the engine's carets are in the editor, so caret 0 is final.
-    /// `typed` is the character key of the pass, if it was one; `replayed`
-    /// says the pass ran keys the user did not type.
-    pub(crate) fn follow_completion(
-        &mut self,
-        insert_like: bool,
-        typed: Option<char>,
-        replayed: bool,
-    ) {
+    /// `key` is the character key of the pass, if it was one; `typed` says
+    /// the user typed the last key it ran.
+    pub(crate) fn follow_completion(&mut self, insert_like: bool, key: Option<char>, typed: bool) {
         let after_offset = self.line_index.line_col_to_byte(
             &self.text_cache,
             self.editor.get_caret_line(),
@@ -804,13 +803,16 @@ impl GodotHost {
         );
         let after = Caret::of(&self.text_cache, after_offset);
         let (before, version) = &self.pass_start;
-        let edit = Edit::classify(self.editor.get_version() != *version, before, &after, typed);
+        let edit = Edit::classify(self.editor.get_version() != *version, before, &after, key);
+        if !typed && edit != Edit::None {
+            crate::plugin::forget_typed();
+        }
         crate::effects::completion::follow_engine_edit(
             &mut CodeEditPort(&mut self.editor, &mut self.pending_ui_actions),
             edit,
             &after,
             insert_like,
-            crate::effects::completion::is_replay(replayed, typed, &after),
+            typed,
             self.code_complete_enabled,
         );
     }
@@ -824,9 +826,15 @@ impl GodotHost {
 
     // ── Configuration setters ───────────────────────────────────────────
 
-    /// Where the key about to run the engine came from; `None` once it ran.
-    pub(crate) fn set_key_stage(&mut self, stage: Option<super::host_typing::KeyStage>) {
+    /// Where the key about to run the engine came from, `None` once it ran,
+    /// and the keys of the line operations.
+    pub(crate) fn set_key_stage(
+        &mut self,
+        stage: Option<super::host_typing::KeyStage>,
+        line_keys: crate::controller::bindings::LineKeys,
+    ) {
         self.key_stage = stage;
+        self.line_keys = line_keys;
     }
 
     /// Godot's pairs, for the closer Enter moves below a split pair.

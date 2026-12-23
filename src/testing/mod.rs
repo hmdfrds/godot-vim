@@ -46,7 +46,7 @@ mod corpus_tests;
 pub(crate) mod source_scan;
 
 #[cfg(test)]
-pub(crate) use mock_text_edit::MockTextEdit;
+pub(crate) use mock_text_edit::{GodotTypes, MockTextEdit};
 
 #[cfg(test)]
 pub(crate) use mock_host::Harness;
