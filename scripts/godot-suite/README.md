@@ -230,6 +230,12 @@ hashes of the Godot functions those rules follow.
 a tag with `scripts/godot-rules.txt`; when one changed it prints what to
 run (the corpus, the `rp-` rows) before `--store TAG`.
 
+## Replays
+
+[REPLAYS.md](REPLAYS.md) lists what `.`, counts, macros and mappings type,
+whether Godot or the engine types it, by which rule, and the cases that hold
+it. Keep it with a change to either side.
+
 ## Pins
 
 ```

@@ -5,6 +5,217 @@ fresh install.
 
 ## From v1.11.1
 
+2.0 changes who types in Insert mode and which side gets a key both Vim and
+Godot use. No setting is renamed or removed.
+
+### What 1.11.1 got wrong with your text
+
+- **`dd` on the last line of a script keeps the final line break.** 1.11.1
+  deleted it with the line. The same goes for a count from a line above, `dj`,
+  `dk`, `dG`, Visual lines and `:d`. The caret goes to the line above, as in
+  Vim, so `ddp` puts the line back and `ddP` swaps the last two lines.
+- **`$de` on the header of a closed fold leaves the body alone.** With the
+  caret on the header's last character, `de` and `c3w` also deleted the hidden
+  lines.
+- **`u` takes back `ys`, `ds`, `cs` and Visual `S`.** 1.11.1 left the brackets
+  as they were and undid the step before instead. In `a (foo) b`, `x` on the
+  `f`, then `cs)]` and `u` gave `a [foo] b`, and a second `u` did not help. Now
+  `u` gives `a (oo) b`, and a second one the first text.
+- **A mark stays on its line when the line gets shorter.** After `$ma`, with the
+  line then shortened or emptied, `` `a `` went into the next line, and an `x`
+  deleted there. Now it goes to the last character of the mark's own line. When
+  the line grows again, the mark is back at its column.
+- **`dw` on the only word of an indented line keeps the indent** also when the
+  next line is empty. 1.11.1 took the indent too.
+- **`>w` on the last word of a line indents that line only.** 1.11.1 also
+  indented the next line if that one was indented.
+- **Ctrl-T then Ctrl-U in Insert takes back only what you typed.** On `foo`,
+  `A bar<C-t><C-u>` left `fo`.
+- **A Godot key pressed in Insert with several carets keeps its edit.** It
+  could be lost, with "Recovered from internal error" and a jump to Normal
+  mode.
+
+### What your fingers will notice
+
+- **A second operator key cancels the first**, as in Vim. `y>w`, `d=w`,
+  `dgUw` and `gUdw` change no text: the `w` only moves the caret. 1.11.1 ran
+  one of the two operators or both, so `gUdw` deleted the word.
+- **`2dd` on the last line of a script does nothing**, as in Vim. The same goes
+  for `2yy` and `3cc`. 1.11.1 took that one line. From a line above it, a count
+  that is too large still takes the lines there are.
+- **`J` and `gJ` on a closed fold do nothing.** 1.11.1 joined the first hidden
+  line to the header. Open the fold with `zo` first.
+- **A failed search keeps Visual mode**, as in Vim. `V/nothing<CR>` ended it in
+  1.11.1.
+- **Insert `<C-o>` at the end of a line acts on the last character**, as in Vim.
+  On `abc`, `A<C-o>x` gives `ab`; 1.11.1 deleted nothing. `A<C-o>~` changes the
+  case of the last letter, and on `abc def`, `A<C-o>db` gives `abc f`, where
+  1.11.1 gave `abc `.
+- **`w` stops on every empty line**, as in Vim. 1.11.1 skipped every second
+  one.
+- **`.` and macros repeat Godot's own editing keys.** Ctrl+Backspace,
+  Ctrl+Enter, Delete Line, Move Down, Duplicate, and a key typed over a
+  Shift+Home or Shift+End selection did nothing in a repeat. Now they act on the
+  line the repeat is on. After a selection, `.` selects forward from the caret,
+  as Vim's `.` does after a Visual command. Join Lines and Cut (Shift+Delete)
+  cannot be repeated: the macro or `.` stops there and says so.
+
+Smaller changes at the end of a script:
+
+- `u` puts the caret back on the last line after a `dd` there, and on the
+  empty line below it after a `dd` or `yyp` there. 1.11.1 left it one line
+  higher.
+- `dap` on the last function leaves the caret on the line above, not on the
+  empty line at the end. `cap` there also takes the blank line above the
+  function, as in Vim.
+
+### Insert mode
+
+**Insert mode types through Godot.** Auto-indent, brackets, completion,
+Backspace and Tab work as without the plugin. A few keys are typed by Vim's
+engine with Godot's rules: Replace mode, Vim multi-cursor, Visual-block
+insert, an abbreviation trigger and a comment line past `textwidth`.
+
+What you may notice, as keys typed live:
+
+- Enter between a pair puts the closer on its own line below the indented
+  one (`foo(`, `y`, `)`). 1.11.1 left it on the caret's line. This also
+  fixes `{` then Enter in a script or shader (#20).
+- Enter and `o` after a colon indent one level more also when a comment
+  follows it (`if x: # c`).
+- Home stops at the indent first, and a second Home goes to the first
+  column. 1.11.1 went straight to the first column, as Vim's `<Home>` does.
+- Shift+Left and Shift+Right select a character and the next key types over
+  the selection. 1.11.1 moved a word, as Vim's `<S-Left>` does.
+- Left at the start of a line goes to the end of the line above, and Right
+  at the end goes to the line below.
+- On a wrapped line, Up and Down move by screen row.
+- `"""` in GDScript closes to `""""""`, and `/*` in a shader closes to
+  `/**/`. Where Vim's engine types (the list above) neither is closed: it
+  pairs single characters only.
+- Ctrl+Shift+P opens the Command Palette, Ctrl+Shift+Down adds a caret,
+  and Ctrl+Shift+V and Shift+Insert paste. Vim's Ctrl keys now need exactly
+  Ctrl, so Ctrl+Shift+W no longer deletes a word.
+- A mapping's text no longer opens the completion popup.
+- Ctrl+Z while you type takes back the typed run, and after Esc the whole
+  Insert, not one piece of it.
+- Shift+Enter is Vim's Enter on Godot 4.5 and 4.6, where Godot binds it to
+  nothing, and Godot's own new line on 4.7 and later.
+
+Fixed on the Vim side of Insert:
+
+- A second Ctrl-U deletes back past the start of the Insert, and the first
+  one stops at the indent. Ctrl-U now obeys `'backspace'`: without `start`
+  in it, text from before the Insert stays. Backspace itself is Godot's and
+  ignores the option.
+- Esc expands an abbreviation typed just before it. Ctrl+C ends an Insert
+  without its count: `3ifoo<C-c>` types one `foo`.
+- Page Down typed before the completion popup opens moves the caret down a
+  page, as in Godot. In 1.11.1 it did not.
+- `<C-o>` followed by an Ex command (`<C-o>:set tw?<CR>`) returns to Insert.
+- `u` takes back an Insert with a `<C-o>` command in steps: the text typed
+  after the command, the command, the text before it. On `abc`,
+  `ifoo<C-o>xbar<Esc>` gives `foobarbc`, `u` then gives `foobc`, and a second
+  one `fooabc`. In 1.11.1 the first `u` changed nothing there, and at the end of
+  a line it took back everything at once.
+- Esc right after Enter removes an indent you did not use, as it did after
+  `o`. After either, `j` and `k` go to the column the indent had, as in Vim;
+  type `0` first for the first column.
+
+**`.`, counts, macros and mappings type through Godot too.** The keys are
+typed again where the caret is, so the repeat follows the line it lands on:
+
+- `3A(x<Esc>` nests, `a(x(x(x)))`, as typing it three times does.
+- `.` repeats Delete, Ctrl-W and Ctrl-T as keys. After an arrow it repeats only
+  what you typed since, as in Vim.
+- `.` after an accepted completion repeats the accepted word, also for a
+  click on a popup row. If the accept replaced text after the caret, `.`
+  replaces as many characters there, up to the end of the line.
+- Ctrl+Z after a `.`, a macro or a mapping undoes all of it in one step.
+- A macro keeps the arrows, Home, End and page keys you press in Insert, as
+  before. Its Left, Right and Home move as Godot's do. Up and Down move by
+  text line, `<PageUp>` and `<PageDown>` by Vim's page, and `<C-Left>` and
+  `<C-Right>` by Vim's words, which can stop at another column than Godot's.
+
+**`:normal` ends as Vim's does.** `:norm A;` is back in Normal mode, where
+1.11.1 stayed in Insert. Without a range it runs once, from the caret. It is
+one undo step, also over a range and under `:g`.
+
+[A list of what a replay types and who types it](https://github.com/hmdfrds/godot-vim/blob/main/scripts/godot-suite/REPLAYS.md)
+is kept beside the tests.
+
+**An Insert mapping's first key shows at once.** With `inoremap jk <Esc>`,
+Godot types the `j` as you press it. `k` takes it back and runs the mapping;
+any other key keeps the `j`. This works with the completion popup open.
+
+**An `<expr>` Insert mapping runs when `'timeoutlen'` ends the wait.** With
+`inoremap <expr> j "Q"` and `inoremap jk Z`, `j` and a pause typed nothing in
+1.11.1. Now it types `Q`.
+
+**Completion ends with Insert.** A popup Godot opens just after Esc is
+closed, and Insert Ctrl-A no longer opens one for the text it puts back.
+
+**An input method is off outside Insert, Replace and the command line.**
+Godot turned it back on in Normal mode each time it drew the caret. This has
+not been tried with a real input method yet: please report how yours does.
+
+### Keys
+
+**Each key goes to one side: Vim, Godot or nothing.** To move a key, use
+these, in the order GodotVim asks them:
+
+1. **Your own mapping** wins, except on a key an open completion popup uses.
+   In a docked editor it now also wins on Godot's line operations: Alt+Up,
+   Alt+Down, Delete Line, Duplicate Selection, Duplicate Lines, and Join
+   Lines on Godot 4.7 and later.
+2. **`:sethandler`**, per key and mode. It now wins over Passthrough Keys,
+   and a key given to Vim never reaches Godot: with `sethandler <C-s> a:vim`,
+   Ctrl+S no longer saves in Insert or Normal, nor with `v:vim` in Visual.
+   1.11.1 saved in all three.
+3. **Passthrough Keys**, in Editor Settings, gives a key to Godot in every
+   mode. This is the simplest way to hand one over, and the only one that
+   works when the project's own vimrc is read under the Sandbox.
+4. **A shortcut you assigned** in Editor Settings > Shortcuts goes to Godot.
+   In 1.11.1 Vim took it when it knew the key.
+5. **Vim Keys Priority**, a new setting, on by default: a key Vim uses stays
+   with Vim when Godot binds it by default too. Off, it goes to Godot.
+
+Esc, Ctrl+C and Ctrl+[ stay with Vim through 4 and 5.
+
+**A changed built-in action gives Godot all its keys.** Editor Settings >
+Shortcuts > Built-in Actions (`ui_undo`, `ui_text_select_all` and the like)
+does not record which keys are Godot's own and which are yours. Once you
+change such an action, all its keys count as assigned by you, on every Godot
+version. Add Ctrl+X to Select All and Ctrl+A goes to Godot too. Editor
+shortcuts, such as Save, do not have this limit. A change to a shortcut
+applies from the next key.
+
+**Unused keys no longer type into the script.** `Q`, `\` and other keys Vim
+does nothing with are swallowed in Normal, Visual and Operator-pending (#36).
+So are Tab in Visual, and Shift+Enter in Normal and Visual.
+
+**A key Vim waits for goes to Vim.** After `<C-r>`, an operator or `f`, the
+next key never acts on the completion popup, and the popup closes. `<C-r>`
+then Enter no longer accepts a completion.
+
+**Mappings follow Vim's state.** A Normal mapping of `~` no longer applies to
+the second key of `g~`, an `onoremap` applies after an operator
+(`d<C-j>`), and an `xnoremap` applies in Visual, where 1.11.1 ignored it.
+
+**Select mode.** Typing over the selection types the key once (`gh` then `x`
+on `def` gives `xef`, not `xxef`). Ctrl+S saves and stays in Select, Ctrl+Z
+undoes, and Tab does nothing; 1.11.1 changed to Visual instead.
+
+**Keys typed behind a save wait for it.** Keys typed while `:w`, a close or a
+tab switch is under way run after it, in Vim, so a Ctrl+Z typed then does not
+reach Godot. `<C-w>` commands from Visual end Visual first.
+
+**`:sethandler` needs a `<...>` key.** A line without a key, such as
+`sethandler i:vim`, was skipped without a word and is now an error: `E521:
+sethandler needs a key first, as in <C-a> i:vim`. A bare letter, as in
+`sethandler J n:host`, was an error before and still is: use a mapping, or
+Passthrough Keys. `x:` means Visual only, `s:` Select only and `v:` both.
+
 **Panel keys in the script editor go through Vim.** If your config turns
 on `panelmap preset` or has `panelmap` lines for `panel` or `editor.nav`,
 those keys no longer act before Vim sees them in the script editor. Typed
@@ -17,7 +228,109 @@ own that starts with the key still wins, and `:panelmap` lists the keys.
 Visual, Operator-pending, Insert and the other modes are unchanged.
 `panelunmap panel <C-h>` gives the key back to Vim and Godot. Each project
 tells you this once, in Output and as a toast, when the config gives the
-script editor at least one key. Going back to 1.11.1 keeps every setting.
+script editor at least one key.
+
+### What GodotVim tells you, once
+
+- **After the upgrade**, the first key you type in a script lists the Vim
+  keys your own shortcuts now give to Godot, in Output and a toast. Once per
+  Godot minor version, since each has its own Editor Settings. Nothing shows
+  if there are none.
+- **The first time you press a key both sides use**, such as Ctrl+O (Vim's
+  jump back, Godot's Open Scene), Output names the side that got it and how
+  to hand it to the other. Once per key and side in each project.
+- **A Passthrough Keys entry Godot would get anyway** in that mode is named,
+  once per entry and mode in each project. It may still matter in the other
+  modes.
+
+These notices start with Passthrough Keys because only one vimrc is read. A
+project's `res://.godot-vimrc` wins over your `user://.godot-vimrc`, and
+under the default Sandbox its `sethandler` lines are refused. Where that is
+so, the notice says it. To use `:sethandler` there, set Project Vimrc to
+`Trusted`, or to `Disabled` to read your `user://.godot-vimrc`, or name your
+own file in Config File Path.
+
+### Options
+
+**More options follow Godot.** `softtabstop`, `smarttab`, `autoindent`,
+`smartindent` and `cindent` have no effect: Godot types those keys. The `[`
+and `]` flags of `whichwrap` are always on, as Godot's Left and Right always
+wrap. `:set sts=4` answers `Owned by the editor, not set: 'softtabstop'`. A
+vimrc line is named in Output once and the rest of it applies. `expandtab`,
+`shiftwidth` and `tabstop` follow Godot as before.
+
+**`:set startofline` is an error**, `E519: Option not supported: startofline`,
+where it was ignored without a word. GodotVim always keeps the caret's column,
+as Neovim does by default. In a vimrc the error is listed in Output and the
+lines after it are still read.
+
+### Folds and the view
+
+**A jump into a closed fold opens it.** A search, a mark, `G`, `{n}%` or `b`
+that lands inside a closed fold opens it with the caret on the target. 1.11.1
+left the fold closed and put the caret on the line after it. This also happens
+in a mapping, `nnoremap Q /foo<CR>x`, also one that waits for `'timeoutlen'`.
+Vim leaves the fold closed after a mapping, but Godot cannot show a caret
+inside a closed fold.
+
+**`o` on a closed fold opens a line below the fold**, not inside it.
+
+**`dj` onto a closed fold, and `dk` from its header, take the whole fold and
+nothing more**, as in Vim. 1.11.1 left an extra empty line behind.
+
+**Ctrl-D and Ctrl-U count a closed fold as one row**, and `H`, `M`, `L` and
+the scroll keys count wrapped rows.
+
+**`'scrolloff'` holds in more places.** `zt`, `zb` and Visual mode keep that
+many rows from the edge. A mouse drag does not, as in Vim.
+
+### Going back
+
+**To get 1.x typing back**, run `:vimdebug engineinsert on`. Vim's engine
+then types Insert mode from the next time you enter it, until you close the
+editor; `off` gives it back to Godot. Left at the start of a line and Right at
+its end still go to the next line over, where 1.11.1 stayed on the line. To
+keep it on, close Godot and add this line to the `[resource]` section of its
+`editor_settings-4.X.tres`:
+
+```
+plugins/GodotVim/debug/engine_insert = true
+```
+
+The setting is not shown in the Editor Settings dialog, and Godot keeps that
+file per minor version, so 4.6 and 4.7 each need the line. Both go away in
+2.1.0, so please report what made you need them, with the output of
+`:vimdebug trace`, which prints the last 512 keys and where each one went.
+
+**Going back to 1.11.1 keeps every setting.** 1.11.1 ignores Vim Keys
+Priority, `debug/engine_insert` and the new entries in
+`godot_vim_notices.cfg`.
+
+### Known differences
+
+What `.` and macros cannot repeat is listed under
+[Known limits](REFERENCE.md#known-limits).
+
+- **The empty line at the end of a script.** Godot shows one after the final
+  line break. Vim has no such line and stops on the last line of text. Here
+  `G`, `j` and other motions still go onto it, as in 1.11.1. So `Gdd` removes
+  only the final line break: use `Gkdd` to delete the last line of text. And
+  `dj` on the last line of text deletes that line, where Vim does nothing.
+- **A floating script editor.** With the script editor in its own window,
+  Godot's line operations (Move Up, Move Down, Delete Line, Duplicate
+  Selection, Duplicate Lines, and Join Lines on 4.7 and later) run before a
+  mapping of the same keys. Docked, the mapping wins.
+- `Ax<C-o>dd` keeps the caret's column, so with `bar` on the next line the
+  next key goes after it. Vim goes to the first non-blank, because its
+  `'startofline'` is on by default. GodotVim does not have that option.
+- `u` after an append leaves the caret just past the end of the line, not on
+  its last character, as in 1.11.1.
+- The header of a closed fold is ordinary text, as Godot draws it: `w` walks
+  its words, and `dw`, `cw`, `x`, `dd`, `yy`, `cc`, `>>` and Visual lines there
+  act on the header only. A count goes on into the hidden lines: `2dd` takes
+  the header and the first of them. Vim takes the whole fold.
+- After Ctrl-D, Ctrl-U and the other scroll keys the caret can stay on the
+  top line. Vim keeps it `'scrolloff'` rows down.
 
 ## From v1.11.0
 
@@ -132,7 +445,7 @@ still writes a copy.
 then saves every open script with unsaved changes too, after formatting
 every open tab by the settings above. The message names each file Godot
 wrote with it: `...written; Godot also saved res://main.tscn, res://b.gd`.
-On Godot 4.8-rc1 a `:w` in a built-in script with no unsaved changes writes
+On Godot 4.8 a `:w` in a built-in script with no unsaved changes writes
 nothing and says `not written`.
 
 **Shaders and text files save and close from Vim.** `:w`, `:q`, `:wq` and
@@ -316,8 +629,9 @@ the `x`.
 **Insert `<C-o>` no longer shows "Internal: orphaned undo group
 recovered".** The command after `<C-o>` runs while the Insert session is
 still open, and GodotVim took that for a lost undo group and dropped the
-session's start. `u` after such a session still leaves its text, until
-vim-core keeps what you type after the command in the session.
+session's start. `u` after such a session still left its text. Since 2.0.0 it
+takes back the text typed after the command, then the command, then the text
+before it.
 
 **Ctrl+Z after a `u` that changed nothing undoes one step.** After `x`,
 `x`, a `guu` on a line already in lower case and `u`, Ctrl+Z also undid
@@ -341,7 +655,8 @@ Save).
 text.** When the motion runs into the end of a text with no newline after
 it, `d}` deletes, `y}` yanks and `gq}` formats up to and including the last
 character, and so does an operator with `)`, as in Vim. They left that
-character out.
+character out. In a text that does end in a newline, `d}` from the start
+of the last paragraph takes its lines whole, where Vim leaves an empty line.
 
 ## From v1.9.2
 
@@ -417,7 +732,7 @@ a message instead.
    whatever **Editor Settings > Shortcuts** says for Completion Accept
    (`ui_text_completion_accept`) and Completion Replace
    (`ui_text_completion_replace`), read on every key press. On Godot 4.6.2
-   and later plain Enter and Tab accept and their Shift forms replace; on 4.4
+   and later plain Enter and Tab accept and their Shift forms replace; on 4.5
    to 4.6.1 it is the other way round, and GodotVim follows either. Keypad
    Enter, Shift+Enter, Shift+Tab, Page Up and Page Down now do what Godot does
    with the popup open, and so does any key you add there.
@@ -431,7 +746,7 @@ a message instead.
 
 3. **Delete the lines v1.8 asked you to add.** `require_selection=` is
    ignored now, and a `<CR>` or `<Tab>` row on `editor.completion` still wins
-   over your Shortcuts, so on Godot 4.4 to 4.6.1 it would accept where Godot
+   over your Shortcuts, so on Godot 4.5 to 4.6.1 it would accept where Godot
    replaces:
 
    ```vim
@@ -442,7 +757,7 @@ a message instead.
 4. **To keep Enter a newline and accept with Tab only** (what keeping just
    the `<Tab>` line above gave you), delete that line too and, in Editor
    Settings > Shortcuts, remove Enter and keypad Enter from Completion Accept
-   (on Godot 4.4 to 4.6.1, from Completion Replace). It is Godot's own
+   (on Godot 4.5 to 4.6.1, from Completion Replace). It is Godot's own
    setting, so it also holds with the plugin off.
    `panelunmap editor.completion <Tab>` no longer frees Tab while the popup is
    open; the Shortcuts do. Enter and Tab act on an open popup first, and

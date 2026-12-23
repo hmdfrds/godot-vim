@@ -149,6 +149,33 @@ Vim's stay in sync. The status bar shows the count, for example
 [Text objects](docs/REFERENCE.md#text-objects) ·
 [Registers and macros](docs/REFERENCE.md#registers-and-macros)
 
+### Godot types, Vim commands
+
+In Insert mode your keys go to Godot's own script editor, so auto-indent,
+brackets, completion, Backspace, Tab and Shift+arrow selection work as without
+the plugin. GodotVim records what Godot typed, so `.`, counts and macros
+repeat it, [with a few limits](docs/REFERENCE.md#known-limits). A few keys are
+typed by Vim's engine with Godot's rules, such as those in Replace mode and
+with several cursors.
+
+Each key goes to one side, Vim or Godot. Outside Insert and Replace, a key
+neither of them uses goes to nobody instead of typing into the script. Vim's
+keys come first. To change that:
+
+- **Give a key to Godot**: add it to **Input > Passthrough Keys** in the
+  plugin's settings, as in `<C-a>,<C-v>`.
+- **Assign a shortcut** in Editor Settings > Shortcuts, and it goes to Godot
+  without any other step.
+- **Give Godot every key it binds**: turn off **Input > Vim Keys Priority**.
+- **Choose per mode**: `sethandler <C-a> n:host i:vim` in your vimrc.
+
+A mapping of your own wins over all four, except on a key the open completion
+popup uses. The first time you press a key both sides use, Output says who got
+it and how to change it.
+
+[Insert mode](docs/REFERENCE.md#insert-mode) ·
+[Which side gets a key](docs/REFERENCE.md#which-side-gets-a-key)
+
 ### Built for Godot
 
 - **`:run`** and **`:runcurrent`** launch scenes, **`:stop`** stops them
@@ -200,7 +227,7 @@ preview. `:g`, `:v`, `:norm`, `:sort`, `:retab` and `:center` are all available.
 Undo is a tree, not a line: `:undolist` lists the branches, `:undotree` draws
 one, `g-` and `g+` walk it, and `:earlier` and `:later` take a count, a time
 (`10s`, `5m`, `1h`) or a save point (`1f`). Folds respond to `zo`, `zc`, `za`,
-`zM` and `zR`. Marks are local and global, and `:marks`, `:jumps`, `:changes`,
+`zM` and `zR`, and a search or jump into a closed fold opens it. Marks are local and global, and `:marks`, `:jumps`, `:changes`,
 `:reg` and `:messages` show the current state.
 
 [Ex commands](docs/REFERENCE.md#standard-ex-commands) ·
@@ -335,7 +362,8 @@ Settings live under **Editor Settings > Plugins > Godot Vim** (turn on **Advance
 |---------|---------------|
 | The plugin is not in the plugin list | `addons/godot_vim/` must hold `plugin.cfg`, `godot_vim.gdextension`, and `bin/` with the library for your platform. Release zips include it; a git clone does not. If `addons/` is missing entirely after an asset library install, **Ignore asset root** was unchecked. |
 | No keys work at all | **Enabled** must be `true`. It is a per-user editor setting, so it applies to every project you open with this installation, and **Project Settings > Plugins** is what turns the plugin off for one project only. **Cursor > Enabled** is a different setting and only affects the cursor overlay. |
-| One key does nothing | Check **Input > Passthrough Keys**. A key listed there is handed straight to Godot on purpose. Passthrough Keys apply only in the script editor, not in docks. |
+| One key does nothing, or does Godot's action | Check **Input > Passthrough Keys**: a key listed there goes to Godot on purpose, in the script editor only, not in docks. A shortcut you assigned in Editor Settings > Shortcuts goes to Godot too. `:vimdebug trace` prints where each of the last 512 keys went. See [Which side gets a key](docs/REFERENCE.md#which-side-gets-a-key). |
+| Typing in Insert mode goes wrong | Try `:vimdebug engineinsert on`, then enter Insert again: Vim's engine types instead of Godot, as in 1.x. If that helps, please [report it](https://github.com/hmdfrds/godot-vim/issues) with the output of `:vimdebug trace`, because the switch is removed in 2.1.0. |
 | A key works on QWERTY but not for you | Layout matters. In `panelmap` lines the `<physical>` flag matches the US-QWERTY key position; without it the binding follows the character your layout produces. Several past defects reproduced only on Colemak, Dvorak or AZERTY. |
 | A dock or panel key does nothing | Panel keys are off until the active vimrc has the line `panelmap preset` (or **Panel keys** is ticked in `:mappings`); `:panelmap` ends with `panel preset: on` or `off`. Ctrl+h/j/k/l move between panels from Normal mode only. Run `:panelmap` with no argument from the editor. It lists every live binding by surface (`dock`, `dock.filesystem`, `panel`, and so on) plus every config line that was rejected and why. Find [the surface your dock is](docs/REFERENCE.md#surfaces-and-why-deeper-wins) and check the key is bound there. `:` only works in the script editor, because the command line is part of it, so `:panelmap {key}` answers for the script editor, not for the dock. |
 | A `panelmap` line looks ignored | `:panelmap` with no argument lists every live binding plus every config line that was rejected and why. If yours is not listed, it was refused at load (Output, `E48`), came from a file other than the active config (counted in the status bar), or its verb is misspelled (`panelmp` is never claimed as a panel line). Set **Log Level** to `Warn` to watch rejections as the file loads. |
@@ -349,7 +377,8 @@ Settings live under **Editor Settings > Plugins > Godot Vim** (turn on **Advance
 | A headless `godot --import` of a fresh checkout crashes on exit (signal 11, exit code 134) | A Godot bug that hits any GDExtension that registers classes ([godotengine/godot#111048](https://github.com/godotengine/godot/issues/111048)). When a project has no `.godot/` folder yet, the first scan loads the extension, and Godot crashes if it quits right after. The import has finished by then. Run it a second time: `.godot/extension_list.cfg` now lists the extension and Godot exits cleanly. |
 
 **Filing a bug.** Set **Log Level** to `Debug`, reproduce the problem, and paste
-the Output panel into the issue. Include your Godot version, your OS and your
+the Output panel into the issue. For a key that did the wrong thing, add the
+output of `:vimdebug trace`. Include your Godot version, your OS and your
 keyboard layout. [docs/DEBUGGING.md](docs/DEBUGGING.md) explains the
 one-line-per-keystroke log format and carries ready-made `grep` patterns, which
 is usually faster than reading a long log top to bottom.
