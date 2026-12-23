@@ -14,6 +14,7 @@ Complete reference for settings, commands, modes, motions, operators, text objec
 - [Search and Replace](#search-and-replace)
 - [Marks and Jumps](#marks-and-jumps)
 - [Insert Mode](#insert-mode)
+- [Which Side Gets a Key](#which-side-gets-a-key)
 - [Visual Block](#visual-block)
 - [Standard Ex Commands](#standard-ex-commands)
 - [Undo Tree](#undo-tree)
@@ -153,7 +154,93 @@ The full composable Vim grammar. Operators compose with motions and text objects
 
 ## Insert Mode
 
-All standard insert-mode keybindings:
+### Who types
+
+**Godot types Insert mode.** A key Vim does not use there goes to Godot's
+script editor, which types it by its own rules: auto-indent, brackets, the
+completion popup, Backspace, Tab, Home and Shift+arrow selection work as
+without the plugin. GodotVim records what Godot typed, so `.`, counts and
+macros repeat it, except the keys under [Known limits](#known-limits).
+
+Vim's engine types these itself, with Godot's rules:
+
+- Replace mode, several carets, and Visual-block insert;
+- an abbreviation, and the key that ends it;
+- the key that makes a comment line break at `textwidth`;
+- text a Vim command puts in: `Ctrl-R`, `Ctrl-A`, `Ctrl-E`, `Ctrl-Y`,
+  `Ctrl-V`, and a key `:sethandler` gives to Vim.
+
+The engine follows **Auto Brace Complete** and Godot's list of pairs, turned
+on or off at any time. It pairs only the single-character ones, such as `()`,
+`[]`, `{}`, `""` and `''`: where it types, a shader's `/*` or GDScript's
+`"""` stays open. In Replace mode nothing is paired.
+
+**Repeats.** `.`, a count, a macro and a mapping type their keys again one at a
+time, on the line the repeat is on:
+
+| Key | In a repeat |
+|---|---|
+| characters, Backspace, Tab, Shift+Tab, Ctrl+Backspace, Ctrl+Delete, Ctrl+Enter, Ctrl+Shift+Enter, Move Up, Move Down, Delete Line, Duplicate Selection, Duplicate Lines | Godot types it, by the shortcut it has now |
+| Enter, `o`, `O`, Home, Left, Right | the engine types it by Godot's rules |
+| Delete, the other caret keys, Vim's Ctrl keys | the engine types it by Vim's rules: Up and Down go by text line, Page Up and Page Down by Vim's page |
+| Join Lines, Cut (Shift+Delete) | nobody can type it, and the repeat stops |
+
+A repeat that stops says `Replay stopped: <S-Del> needs the host` ("the host"
+is Godot). The text typed so far stays, Insert ends, and the rest of the keys
+and of a count is dropped. To finish, go back into Insert on that line and type
+that key and the rest yourself. A mapping or `:normal` skips such a key and goes
+on.
+
+For a key typed over a Shift selection, the repeat selects again first. A macro
+selects on its own line: Shift+End to the end, Shift+Home to the first
+non-blank, Shift+Left and Shift+Right as many characters as before or as the
+line has. `.` selects forward from the caret, also after Shift+Left or
+Shift+Home, as Vim's `.` does after a Visual command. A selection over several
+lines takes as many lines again.
+
+An accepted completion is repeated as its text. A repeat is one undo step.
+
+**Insert mappings.** Godot types the first key of a mapping such as
+`inoremap jk <Esc>` at once. If the mapping completes, that text is taken
+back; otherwise it stays.
+
+**Input methods** are off in Normal, Visual, Select and Operator-pending, and
+on in Insert, Replace and the command line.
+
+To have the engine type all of Insert mode, see
+[`:vimdebug engineinsert`](#when-a-key-does-the-wrong-thing).
+
+### Known limits
+
+- A macro leaves out the keys you gave to Godot: a shortcut you assigned, a
+  Passthrough Key and a `:sethandler ... host` key. Once you change the keys of
+  a built-in action, such as the one for Ctrl+Backspace, all its keys count as
+  assigned, its default included. A macro also leaves out F-keys, Cmd keys on
+  macOS, and Ctrl+Z: `ifoo<C-z>bar` replays as `foobar`. The macro goes on
+  without them. `.` does repeat the edit made by a key you gave to Godot.
+  To find such a key, press it in Insert and run
+  [`:vimdebug trace`](#when-a-key-does-the-wrong-thing): it is listed as `godot`,
+  a recorded one as `godot types`. Ctrl+Z is an exception: it is listed as
+  `godot types` too.
+- `.` after a key like that cut or deleted whole lines takes as many whole
+  lines. If the caret is further right than it was the first time, the start of
+  its line stays and joins the next line.
+- In a repeat, `Ctrl-Left` and `Ctrl-Right` go by Vim's words, which can stop
+  at another column than Godot's. A selection made with Ctrl+Shift+Left or
+  Ctrl+Shift+Right is repeated as a number of characters, not as words.
+- Down or Up after End goes to the end of the line in a macro, as in Vim.
+  Typed, it goes to the column End reached, as in Godot.
+- `<C-o>dd` keeps the caret's column where Vim goes to the first non-blank.
+  GodotVim has no `'startofline'`: `:set startofline` gives `E519: Option not
+  supported`.
+- `u` after an append leaves the caret just past the end of the line, not on
+  its last character.
+
+### Vim's keys
+
+These keys are Vim's in Insert mode, with Esc, `Ctrl-[`, `Ctrl-C` and
+Insert (which toggles Replace). They need exactly Ctrl: Ctrl+Shift+W or
+Ctrl+Shift+V is Godot's.
 
 | Key | Action |
 |-----|--------|
@@ -174,14 +261,8 @@ All standard insert-mode keybindings:
 | `Ctrl-P` | Previous completion candidate, opening the popup if closed |
 | `Ctrl-Space` | Open the completion popup, or query it again: Godot's Completion Query, in Insert, Replace and Virtual Replace, also when Code Complete Enabled is off |
 
-Auto-pairs for keys the engine types come from vim-core: while **Auto Brace
-Complete** is on, it pairs the single-character pairs the attached `CodeEdit`
-is set to (`get_auto_brace_completion_pairs()`, such as `()`, `[]`, `{}`, `""`
-and `''`), steps over a typed closer, and removes both halves on Backspace
-between them; turning the setting off or on takes effect at once. It does not
-read comment or string state, and it does not close a multi-character pair,
-such as the shader editor's `/*` or GDScript's `"""`. Enter between any pair
-moves the closer below, as Godot's own Enter does.
+A first `Ctrl-U` stops at the indent, and the next one goes on. `Ctrl-U` obeys
+`'backspace'`; Backspace is Godot's and does not.
 
 ### The completion popup
 
@@ -197,8 +278,8 @@ adds four:
 
 | Key | While the popup is visible |
 |-----|----------------------------|
-| `Enter`, keypad `Enter`, `Tab` | Insert the highlighted row (Godot's Completion Accept). On Godot 4.4 to 4.6.1 these are Completion Replace instead |
-| `Shift+Enter`, `Shift+Tab` | Insert the highlighted row and overwrite the rest of the word after the caret (Completion Replace). On Godot 4.4 to 4.6.1 these are Completion Accept |
+| `Enter`, keypad `Enter`, `Tab` | Insert the highlighted row (Godot's Completion Accept). On Godot 4.5 to 4.6.1 these are Completion Replace instead |
+| `Shift+Enter`, `Shift+Tab` | Insert the highlighted row and overwrite the rest of the word after the caret (Completion Replace). On Godot 4.5 to 4.6.1 these are Completion Accept |
 | `Up`, `Down`, `PageUp`, `PageDown` | Move the highlight |
 | `End` | Close the popup, then move to the end of the line |
 | `Ctrl-Space` | Query again |
@@ -212,7 +293,7 @@ Godot's keys come from **Editor Settings > Shortcuts** (`ui_text_completion_acce
 `ui_page_up`, `ui_page_down`, `ui_text_caret_line_end`), read on every key
 press, so a change there applies at once, with or without the plugin. To keep
 Enter a newline and accept with Tab only, remove Enter and keypad Enter from
-Completion Accept (on Godot 4.4 to 4.6.1, from Completion Replace). Add a key
+Completion Accept (on Godot 4.5 to 4.6.1, from Completion Replace). Add a key
 there and it accepts. Enter and Tab act on a visible popup first, and
 Ctrl+Space always does, so an Insert mapping of one of them does not fire
 then; to let it fire, remove the key from Completion Accept, Completion
@@ -229,9 +310,120 @@ When an Insert mapping waits for its next key, such as the `j` of
 mapping. Any other popup key first inserts the waiting `j`, as `timeoutlen`
 running out would, and then acts on the popup.
 
-An `Enter` or `Tab` that accepts does not expand an abbreviation. After a
-replace, `.` repeats the inserted text but not the text the replace removed
-after the caret; a macro replays both.
+An `Enter` or `Tab` that accepts does not expand an abbreviation. `.`, a count
+and a macro repeat the accepted text. If the accept replaced text after the
+caret, they remove as many characters there, up to the end of the line, even
+where the word is longer or shorter than the first one. This holds for a click
+on a popup row too.
+
+The popup opens for keys you type. Text a mapping, a macro, `.` or `Ctrl-A`
+puts in does not open it, and closes one that is open. An abbreviation counts
+as typing. A popup Godot's delay opens after Esc is closed.
+
+---
+
+## Which Side Gets a Key
+
+In a script or shader editor each key goes to Vim, to Godot, or to neither.
+GodotVim asks these in order, and the first that applies decides:
+
+| | The key | Goes to |
+|---|---|---|
+| 1 | Vim is waiting for it: a register after `<C-r>`, an operator's motion, the rest of a mapping, or a save under way | Vim |
+| 2 | The open completion popup uses it | the popup |
+| 3 | A mapping of yours starts with it | Vim |
+| 4 | [`:sethandler`](#sethandler) names it in this mode | the side it names |
+| 5 | It is in **Passthrough Keys** | Godot |
+| 6 | Completion Query (Ctrl+Space) in Insert or Replace | the popup |
+| 7 | Shift+Enter in Insert | Vim's Enter on Godot 4.5 and 4.6, Godot's new line on 4.7 and later |
+| 8 | A shortcut you assigned in **Editor Settings > Shortcuts** | Godot |
+| 9 | An F key, or a key with Meta | Godot |
+| 10 | Vim uses it | Vim. With **Vim Keys Priority** off, Godot if Godot binds it too |
+| 11 | None of the above, outside Insert and Replace, and it would type or edit text | nobody |
+| 12 | Anything else, all other Insert typing included | Godot |
+
+- Esc, Ctrl+C and Ctrl+[ skip 8, and Vim Keys Priority does not apply to
+  them.
+- The first key of an Insert mapping is the exception to 1 and 3: Godot types
+  it at once.
+- A popup key ends a mapping that is waiting for more keys.
+- With the script editor floating in its own window, Godot's line operations
+  (Move Up, Move Down, Delete Line, Duplicate Selection, Duplicate Lines, and
+  Join Lines on 4.7 and later) run before a mapping of the same keys. Docked,
+  the mapping wins.
+- A change in Editor Settings > Shortcuts applies from the next key. Godot
+  does not record which keys of a changed built-in action (`ui_undo` and the
+  like) are its defaults, so all of them count as assigned by you.
+- The first time a key both sides use is pressed, Output says which side got
+  it and how to hand it to the other, once per project.
+
+**To give a key to Godot**, add it to **Passthrough Keys** (Editor Settings >
+Plugins > Godot Vim > Input), as in `<C-a>,<C-v>`. It applies in every mode of
+the script editor, and works whatever vimrc is read.
+
+### `:sethandler`
+
+For one mode, or to keep a key for Vim, use `:sethandler` on the command line
+or in a vimrc:
+
+```vim
+" Normal: Godot. Insert: Vim.
+sethandler <C-a> n:host i:vim
+" Every mode: Vim, so Ctrl+S does not save.
+sethandler <C-s> a:vim
+" Normal, Visual and Select: Godot.
+sethandler <C-d> n-v:host
+```
+
+| Part | Values |
+|---|---|
+| key | one key in `<...>` form. `sethandler J n:host` and a line with no key give `E521: sethandler needs a key first` |
+| modes | `n` Normal, `i` Insert, `v` Visual and Select, `x` Visual only, `s` Select only, `o` Operator-pending, `a` all. Join several with `-` |
+| handler | `vim`, or `host` (also `ide`) for Godot |
+
+It applies to keys you type, not to keys a mapping runs. A key given to Vim
+never reaches Godot, even when Vim does nothing with it. That holds in a repeat
+too: with `sethandler <C-BS> i:vim`, a macro that holds Ctrl+Backspace stops
+there with a message. A key given to Godot in Insert is
+[not recorded in a macro](#known-limits).
+
+**Which vimrc is read matters here.** Only one is: the file in Config File
+Path, else `res://.godot-vimrc`, else `user://.godot-vimrc`. A project
+`res://.godot-vimrc` that is not disabled wins over yours, and the default
+Sandbox refuses `sethandler` lines in it. In such a project use Passthrough
+Keys, or set **Security > Project Vimrc** to `Trusted`, or to `Disabled` to
+read `user://.godot-vimrc`, or name your own file in Config File Path.
+
+### When a key does the wrong thing
+
+`:vimdebug trace` prints the last 512 keys to Output, oldest first:
+
+```
+i engine, caret 19:0 -> 19:0
+f godot types (typing), noted at v3, pull: GodotTyping, caret 19:0 -> 19:1
+```
+
+Each line has the key, where it went, whether it began a mapping, what
+GodotVim found in the text afterwards, and the caret before and after, counted
+from 0. `engine` is Vim, `godot` and `godot types` are Godot, `popup` and
+`godot (popup row)` are the completion popup, and `swallowed` is nobody.
+`:vimdebug trace clear` empties the list.
+
+`:vimdebug engineinsert on` lets Vim's engine type Insert mode, as 1.x did,
+from the next time you enter Insert until you close the editor. Left at the
+start of a line and Right at its end still go to the next line over, where 1.x
+stayed on the line. `off` gives it back to Godot, and without an argument it
+shows the current choice. To keep it on, close Godot and add this line to the
+`[resource]` section of `editor_settings-4.X.tres`:
+
+```
+plugins/GodotVim/debug/engine_insert = true
+```
+
+This setting is not listed in Editor Settings. Like every Editor Setting it is
+stored per Godot minor version, so each needs its own line. The command and
+the setting are for 2.0 and **go away in 2.1.0**, so please report what made
+you use them, with the trace.
 
 ---
 
@@ -280,8 +472,13 @@ In addition to the [Godot-specific commands](#custom-commands), the following st
 | `:[range]left [indent]` | Left-align lines |
 | `:[range]right [width]` | Right-align lines |
 | `:[range]center [width]` | Center lines |
-| `:[range]norm {commands}` | Execute normal-mode commands on each line |
+| `:[range]norm {commands}` | Execute normal-mode commands on each line of the range, or once from the caret without one. A command left unfinished ends with it, so `:norm A;` is back in Normal mode. One undo step, also under `:g` |
 | `:[range]!{cmd}` | Filter range through external command |
+
+A script that ends in a line break has an empty line after it in Godot, and
+these commands still count that line, which Vim does not have: `:$d` removes
+only the final line break, `:$y` yanks the empty line, `:m$` moves below it,
+and `:%norm` and `:g` run on it too.
 
 ### Information
 
@@ -393,6 +590,23 @@ Undo, redo, and time-based navigation.
 | `zM` | Close all folds in buffer |
 | `zR` | Open all folds in buffer |
 
+The folds are Godot's, such as indented blocks and `#region`.
+
+- A search, a mark, `G`, `{n}%` or `b` that lands inside a closed fold opens
+  it, also from a mapping. Vim leaves the fold closed after a
+  mapping, but Godot cannot show a caret inside one.
+- `j`, `k`, `Ctrl-D` and `Ctrl-U` count a closed fold as one line, and `o` on
+  one opens a line below it.
+- An operator with `j` or `k` takes a closed fold whole at either end, as in
+  Vim: `dj` from the line above, `dk` from the header. Its count includes the
+  hidden lines, so `d2j` from the line above takes no more than `dj`.
+- The header of a closed fold is ordinary text, as Godot draws it, where Vim
+  takes the whole fold. `w` and `e` walk its words and then go to the line after
+  the fold. An operator with `w`, `W`, `e` or `E` stops at the header's end.
+- `dd`, `yy`, `cc`, `>>` and Visual lines count lines of text there, hidden ones
+  too: `dd` takes the header, `2dd` the header and the first hidden line.
+- `J` and `gJ` on the header do nothing.
+
 ---
 
 ## Vim Options (`:set`)
@@ -409,7 +623,7 @@ The following Vim options are supported via `:set`, `:setlocal`, and `.godot-vim
 | `expandtab` / `et` | `bool` | (from Godot) | Use spaces instead of tabs. Follows Godot, see below |
 | `tabstop` / `ts` | `int` | (from Godot) | Number of spaces a tab counts for. Follows Godot, see below |
 | `shiftwidth` / `sw` | `int` | (from Godot) | Number of spaces for indent. Follows Godot, see below |
-| `scrolloff` / `so` | `int` | `5` | Minimum lines above/below cursor |
+| `scrolloff` / `so` | `int` | `5` | Minimum lines above/below cursor, also for `zt`, `zb` and in Visual mode. A mouse drag ignores it, and after `Ctrl-D`, `Ctrl-U` and the other scroll keys the caret can stay on the top line |
 | `textwidth` / `tw` | `int` | `0` | Width at which typing in Insert mode breaks lines, when `formatoptions` allows it (`t` for text, `c` for comments). The break happens when you type a non-blank character past this display column (a tab counts as `tabstop` columns, a wide character as 2), at the last blank before the cursor. `0` never breaks while typing; `gq` then formats at 79. Seeded from the **Textwidth** setting; changing that setting later wins over an earlier `:set tw` or `:setlocal tw` in every script, and unrelated Editor Settings changes leave it alone. A script's filetype plugin decides what may wrap: in GDScript only comments do, see [Filetype Plugins](#filetype-plugins). `wrapmargin` is not supported. |
 | `formatoptions` / `fo` | `string` | `tcqj` | Vim's flags for automatic formatting. `t` wraps text and `c` wraps comments (inserting the comment leader) at `textwidth`, `q` lets `gq` format comments, `l` leaves lines that were already long when the insert started. Also acted on: `w`, `2`, `v`, `b`, `1`, `p`; `M` and `B` by `gq` only. Accepted but without effect yet: `r`, `o`, `/`, `a`, `n`, `m`, `]`, `j`. An unknown letter is refused with `E539`. Takes `+=`, `-=` and `^=`, one flag at a time: `:set fo-=t`. Set per script by the filetype plugins. |
 | `comments` / `com` | `string` | `s1:/*,mb:*,ex:*/,://,b:#,:%,:XCOMM,n:>,fb:-` | Vim's comment leaders, used by `c` and `q` in `formatoptions` and by `gq`. Same syntax as Vim (`b:#`, `s1:/*,mb:*,ex:*/`). Takes `+=`, `-=` and `^=` on whole items. Set per script by the filetype plugins. |
@@ -420,7 +634,7 @@ The following Vim options are supported via `:set`, `:setlocal`, and `.godot-vim
 | `inccommand` / `icm` | `string` | `nosplit` | Highlight substitute match regions as you type |
 | `clipboard` | `string` | `""` | Clipboard integration |
 | `iskeyword` / `isk` | `string` | (default) | Characters considered part of a word |
-| `whichwrap` / `ww` | `string` | `b,s` | Keys that wrap across lines |
+| `whichwrap` / `ww` | `string` | `b,s,[,]` | Keys that wrap across lines. The `[` and `]` flags are always on, because in Insert mode Godot's Left and Right always wrap, and no `:set` turns them off |
 | `virtualedit` / `ve` | `string` | `""` | Allow cursor beyond end of line |
 | `selection` / `sel` | `string` | `inclusive` | Visual selection behavior |
 
@@ -437,6 +651,13 @@ or `ts` that differs from Godot is named in Output
 (`user://.godot-vimrc:3: 'sw' ignored: Godot sets indentation (...)`) and
 counted in the status bar, once per file content in each project; the rest
 of the line still applies.
+
+**`softtabstop`, `smarttab`, `autoindent`, `smartindent` and `cindent` have no
+effect**, because Godot types Tab, Backspace and Enter. A `:set` of one
+answers `Owned by the editor, not set: 'softtabstop'` and changes nothing. In
+a vimrc it is named in Output once, and the rest of the line applies. Use
+Godot's own settings instead, such as **Editor Settings > Text Editor >
+Behavior > Indent > Auto Indent**.
 
 ---
 
@@ -611,8 +832,8 @@ frame, so it never trails the text it sits on.
 
 | Setting | Key | Type | Default | Description |
 |---------|-----|------|---------|-------------|
-| Passthrough Keys | `plugins/GodotVim/input/passthrough_keys` | `string` | `""` | Comma-separated keys the script editor hands to Godot instead of Vim (e.g. `<C-v>,<C-a>`). Docks never check it. |
-| Vim Keys Priority | `plugins/GodotVim/input/vim_keys_priority` | `bool` | `true` | In the script editor, a key Vim acts on goes to Vim even when Godot binds it too. Off, such a key goes to Godot (Ctrl+A selects all instead of incrementing). A key you map, a shortcut you assign in Editor Settings, and Esc, Ctrl+C and Ctrl+[ are not affected. |
+| Passthrough Keys | `plugins/GodotVim/input/passthrough_keys` | `string` | `""` | Comma-separated keys the script editor hands to Godot instead of Vim, in every mode (e.g. `<C-v>,<C-a>`). A mapping of the key and a `:sethandler` line win over it. Docks never check it. |
+| Vim Keys Priority | `plugins/GodotVim/input/vim_keys_priority` | `bool` | `true` | In the script editor, a key Vim acts on goes to Vim even when Godot binds it too. Off, such a key goes to Godot (Ctrl+A selects all instead of incrementing). A key you map, a shortcut you assign in Editor Settings, and Esc, Ctrl+C and Ctrl+[ are not affected. See [Which Side Gets a Key](#which-side-gets-a-key). |
 | Back As Escape | `plugins/GodotVim/input/back_as_escape` | `bool` | `true` | Android only, and listed only there: in the script editor the Back key and gesture back act as Esc. Off, Back does what the Android editor does with it. |
 
 Godot builds the settings tree from the key path, so these render under
@@ -680,7 +901,7 @@ Godot-specific ex-commands, in addition to standard Vim commands.
 | `:perf gate` | | Check the counters since `:perf reset`: at most one whole-text read per key Godot typed, and no whole-text copy for keys the engine ran from a mapping |
 | `:vimdebug` | | Toggle debug annotations |
 | `:vimdebug trace [clear]` | | Print the last 512 keys to Output: each key's route, the mapping prefix it starts and who holds it, the version Godot was given it at, what the pull after it found, and the caret before and after; `clear` empties the list |
-| `:vimdebug engineinsert [on\|off]` | | `on` lets the engine type Insert mode, as 1.x did, and `off` gives it back to Godot, from the next Insert entry, for this editor run; with no argument, show the choice and its sources. The hidden Editor Setting `plugins/GodotVim/debug/engine_insert` (stored per Godot minor) sets it for later runs |
+| `:vimdebug engineinsert [on\|off]` | | `on` lets the engine type Insert mode, as 1.x did, and `off` gives it back to Godot, from the next Insert entry, for this editor run; with no argument, show the choice and its sources. The hidden Editor Setting `plugins/GodotVim/debug/engine_insert` (stored per Godot minor) sets it for later runs. Both are removed in 2.1.0 ([details](#when-a-key-does-the-wrong-thing)) |
 | `gd` | | Go to the definition of the symbol under the cursor |
 | `K` | | Show Godot's documentation tooltip for the symbol under the cursor |
 
@@ -736,6 +957,7 @@ Place a `.godot-vimrc` file at your project root (`res://.godot-vimrc`) or user 
 | `omap` / `onoremap` | Operator-pending mode mapping |
 | `cmap` / `cnoremap` | Command-line mode mapping |
 | `map` / `noremap` | Normal + Visual + Operator-pending |
+| `sethandler` | Give a key to Vim or to Godot, per mode ([details](#sethandler)). Refused in a project vimrc under the Sandbox |
 | `panelmap` | Bind a key outside the script editor: docks, panels, FileSystem, debugger, completion popup ([details](#panel-key-bindings-panelmap)) |
 | `panelunmap` | Remove a panel binding |
 | `panelmap preset` | Turn on the shipped panel keys ([details](#the-panel-preset)) |
@@ -1104,8 +1326,9 @@ Godot's in every mode.
 - **None**: no line numbers
 
 In Relative and Hybrid a closed fold counts as one line, as it does for `j`
-and `k`, so the number beside a line is the count that reaches it. The rest
-follows Godot: **Text Editor > Appearance > Gutters > Show Line Numbers**
+and `k`, so the number beside a line is the count that reaches it. After an
+operator the count includes hidden lines, so `d2j` over a closed fold can end
+before the line numbered 2. The rest follows Godot: **Text Editor > Appearance > Gutters > Show Line Numbers**
 decides whether the column is there, and its width, zero padding, minimum
 digit count and per-line colours are Godot's. Clicking a number selects
 that line, as in Godot, and enters Visual Line mode on it, an empty line and
