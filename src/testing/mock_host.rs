@@ -1234,6 +1234,11 @@ impl Harness {
         self.journal().counters
     }
 
+    /// The text of the last agreement, which the current node holds.
+    pub(crate) fn agreed_text(&self) -> String {
+        self.session.host().text_cache.clone()
+    }
+
     /// The label of Godot's live version.
     pub(crate) fn live_label(&self) -> Option<crate::state::undo_journal::Label> {
         self.journal().label(self.editor().get_version())

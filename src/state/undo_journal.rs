@@ -130,6 +130,11 @@ impl Journal {
             .map(|(v, l)| (*v, *l))
     }
 
+    /// Whether a version has this node's text.
+    pub(crate) fn names(&self, node: NodeId) -> bool {
+        self.labels.values().any(|l| l.node == node)
+    }
+
     pub(crate) fn floor(&self) -> Option<u32> {
         self.floor
     }
