@@ -128,7 +128,11 @@ mod deferred_delivery_contract {
     /// is immediate. `Node` is not `RefCounted`, so a queued `Variant` grants
     /// it nothing and the connect flag is the entire safety argument.
     /// `deferred_connection_sites_are_pinned` is what keeps that true.
-    const SAFE_BY_IMMEDIATE_CONNECTION: &[(&str, &str)] = &[("on_child_entered_tree", "Gd<Node>")];
+    const SAFE_BY_IMMEDIATE_CONNECTION: &[(&str, &str)] = &[
+        // Connected to nothing: the behaviour suite calls it directly.
+        ("debug_undo_counters", "Gd<CodeEdit>"),
+        ("on_child_entered_tree", "Gd<Node>"),
+    ];
 
     /// Every file in `src/plugin/`, with its count of `connect_deferred(`
     /// occurrences. Complete because `connect_deferred` is `pub(super)`, so

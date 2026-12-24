@@ -100,7 +100,7 @@ runner reads `id`, `oracle` and `fixture` with grep.
 | `disk` | false | snapshots also hold the case file's text on disk |
 | `min_godot` | | below this version the case prints `SKIP` |
 | `oracle` | | `"vanilla"`: compare with vanilla Godot's recording for this exact Godot |
-| `compare` | `["text", "caret", "popup", "focus"]` | fields compared with vanilla; `carets` goes with `caret`. `dirty`, `selection` and `folded` are taken only when `compare`, `expect` or `by_godot` names them |
+| `compare` | `["text", "caret", "popup", "focus"]` | fields compared with vanilla; `carets` goes with `caret`. `dirty`, `selection` and `folded` are taken only when `compare`, `expect` or `by_godot` names them, `undo` when `expect` or `by_godot` does |
 | `expect` | | `{"snapshot": {"field": value}}`, stated values |
 | `by_godot` | | `{"4.5-stable": {"snapshot": {"field": value}}}`, merged over `expect` on that version |
 | `note` | | why the expectation is what it is; required for a stated difference from vanilla |
@@ -166,11 +166,13 @@ after it is sent.
 | `dirty` | `get_version() != get_saved_version()`: what the tab's `(*)` shows | stated, and with vanilla when named in `compare` |
 | `selection` | `null` when nothing is selected, else Godot's selection mode (`none`, `shift`, `pointer`, `word`, `line`) and `[origin_row, origin_col, caret_row, caret_col]` per caret with a selection: `["none", [0, 5, 1, 6]]` | stated, and with vanilla when named in `compare` |
 | `folded` | `get_folded_lines()`, sorted, counted as `caret` counts rows | stated, and with vanilla when named in `compare` |
+| `undo` | how often Godot's undo met Vim's undo history in the case's CodeEdit since godot-vim attached to it, from `GodotVimCore.debug_undo_counters`: `label_hit`, `label_miss`, `split_ok`, `split_miss`, `route_miss`, `route_preattach`, `label_wrong`, `label_unchecked`, `native_eligible`, all nine; `null` in vanilla and when godot-vim counts nothing | stated only |
 
 A stated `mode` never passes on a message: when the bar shows "3 lines
 yanked" the reading is `null` and the case says so. State `bar` where a
 message is the point. Option counts, node names, undo state and geometry
-are never recorded. `dirty`, `selection` and `folded` are taken only in the
+are never recorded, except the `undo` counters, stated only. `dirty`,
+`selection`, `folded` and `undo` are taken only in the
 cases that name them, so no other case's recording or digest changes.
 
 ## Expectations

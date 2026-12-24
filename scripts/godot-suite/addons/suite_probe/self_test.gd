@@ -189,6 +189,14 @@ func _opt_fields() -> void:
 	_check(C.same(C.opt_fields({"expect": {"undone": {"dirty": false}}}), ["dirty"]), "expect names dirty")
 	_check(C.same(C.opt_fields({"by_godot": {"4.5-stable": {"end": {"selection": null, "dirty": true}}}}), ["dirty", "selection"]), "by_godot names both")
 	_check(C.same(C.opt_fields({"compare": ["folded"]}), ["folded"]), "compare names folded")
+	var zeros := {}
+	for f in C.UNDO_COUNTERS:
+		zeros[f] = 0
+	var c := {"id": "t", "desc": "d", "keys": "x", "expect": {"end": {"undo": zeros}}}
+	_check(C.same(C.opt_fields(c), ["undo"]) and C.check_case(c) == "", "expect names undo")
+	_check(not C.compare(c, {"end": {"undo": null}}, c["expect"], null)["reasons"].is_empty(), "no counters is not zero counters")
+	_check(C.check_case({"id": "t", "desc": "d", "keys": "x", "expect": {"end": {"undo": {"label_hit": 1}}}}) != "", "undo without every counter is refused")
+	_check(C.check_case({"id": "t", "desc": "d", "keys": "x", "compare": ["undo"]}) != "", "undo is not compared with vanilla")
 
 
 func _corpus() -> void:

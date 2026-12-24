@@ -596,7 +596,18 @@ func _snap() -> Dictionary:
 		s["selection"] = S.selection(ce, row_base)
 	if "folded" in _opt:
 		s["folded"] = S.folded(ce, row_base)
+	if "undo" in _opt:
+		s["undo"] = _undo_counters()
 	return s
+
+
+# null when godot-vim is absent or counts nothing.
+func _undo_counters() -> Variant:
+	for core in get_tree().root.find_children("*", "GodotVimCore", true, false):
+		if core.has_method("debug_undo_counters"):
+			var counters: Dictionary = core.call("debug_undo_counters", ce)
+			return null if counters.is_empty() else counters
+	return null
 
 
 # Always through Input, whatever the delivery: a headless viewport reads the
