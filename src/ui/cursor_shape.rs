@@ -87,6 +87,20 @@ pub(crate) fn compute_cursor_geometry(
 
     let rect = editor.get_rect_at_line_column(line, col);
     if is_invalid_rect(rect) {
+        let at_caret = (line, col) == (editor.get_caret_line(), editor.get_caret_column());
+        // Godot has no rect for a line whose characters are all scrolled off
+        // to the left, such as a new line's indent (text_edit.cpp
+        // `last_visible_char`), but it draws the caret there.
+        if at_caret && editor.is_caret_visible() {
+            if let Some(y) = drawn_caret_row(shaped_cache, editor, &font, font_size, line) {
+                return Some(CursorGeometry {
+                    pos: Vector2::new(editor.get_caret_draw_pos().x, y),
+                    height: line_height,
+                    width: fallback_char_width,
+                    logical: (line, col),
+                });
+            }
+        }
         log::trace!("cursor_geom: invalid rect at line={} col={}", line, col);
         return None;
     }
@@ -144,6 +158,22 @@ pub(crate) fn compute_cursor_geometry(
         width,
         logical: (line, col),
     })
+}
+
+/// Top of the caret's row, from where Godot drew the caret: `draw_pos.y` is
+/// the bottom of the text, which is centred in the row.
+fn drawn_caret_row(
+    shaped_cache: &mut ShapedTextCache,
+    editor: &Gd<CodeEdit>,
+    font: &Gd<Font>,
+    font_size: i32,
+    line: i32,
+) -> Option<f32> {
+    let (rid, ts) = shaped_cache.get_or_shape(editor, font, font_size, line)?;
+    let text_height = ts.shaped_text_get_size(rid).y;
+    let above = ((editor.safe_line_height() as f32 - text_height) / 2.0).floor();
+    let y = editor.get_caret_draw_pos().y - text_height - above;
+    is_sane_coord(y).then_some(y)
 }
 
 /// Shared context for shaped-text operations, reducing repeated parameter
