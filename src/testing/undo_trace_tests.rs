@@ -38,7 +38,7 @@ fn escape(s: &str) -> String {
 
 /// trace.gd's `reading()`.
 fn reading(mock: &MockTextEdit, op: &str) -> String {
-    let carets: Vec<String> = if matches!(op, "insert" | "remove") {
+    let carets: Vec<String> = if matches!(op, "insert" | "remove" | "fill") {
         vec!["*".to_owned()]
     } else {
         mock.carets_with_selection()
@@ -95,6 +95,23 @@ fn mock_trace(steps: &str) -> Vec<String> {
             "undo" => mock.undo(),
             "redo" => mock.redo(),
             "tag" => mock.tag_saved_version(),
+            "clear" => {
+                mock.clear_undo_history();
+                mock.tag_saved_version();
+            }
+            "fill" => {
+                for _ in 0..n(0) {
+                    mock.deselect();
+                    mock.set_caret_line(0);
+                    mock.set_caret_column(0);
+                    mock.insert_text("x", 0, 0);
+                }
+            }
+            "undo_n" => {
+                for _ in 0..n(0) {
+                    mock.undo();
+                }
+            }
             "caret" => {
                 mock.deselect();
                 mock.remove_secondary_carets();
