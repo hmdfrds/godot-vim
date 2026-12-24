@@ -167,7 +167,7 @@ keys come first. To change that:
 - **Assign a shortcut** in Editor Settings > Shortcuts, and it goes to Godot
   without any other step.
 - **Give Godot its own shortcuts back**, such as Ctrl+A for Select All: turn off
-  **Input > Vim Keys Priority**.
+  **Input > Vim Keys Priority**. Vim's command-line keys stay with Vim.
 - **Choose per mode**: `sethandler <C-a> n:host i:vim` in your vimrc.
 
 A mapping of your own wins over all four, except on a key the open completion

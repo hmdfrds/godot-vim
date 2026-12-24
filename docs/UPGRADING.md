@@ -179,7 +179,8 @@ these, in the order GodotVim asks them:
 4. **A shortcut you assigned** in Editor Settings > Shortcuts goes to Godot.
    In 1.11.1 Vim took it when it knew the key.
 5. **Vim Keys Priority**, a new setting, on by default: a key Vim uses stays
-   with Vim when Godot binds it by default too. Off, it goes to Godot.
+   with Vim when Godot binds it by default too. Off, it goes to Godot, except
+   on the command line.
 
 Esc, Ctrl+C and Ctrl+[ stay with Vim through 4 and 5.
 

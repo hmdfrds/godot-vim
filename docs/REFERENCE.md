@@ -348,7 +348,7 @@ GodotVim asks these in order, and the first that applies decides:
 | 7 | Shift+Enter in Insert | the same as Enter: Godot types it on 4.7 and later, Vim's engine on 4.5 and 4.6 and with `:vimdebug engineinsert on`. Assigned to a shortcut by you: Godot |
 | 8 | You assigned it to a shortcut in **Editor Settings > Shortcuts** | Godot |
 | 9 | An F key, or a key with Meta | Godot |
-| 10 | Vim uses it | Vim. With **Vim Keys Priority** off, Godot if Godot binds it too |
+| 10 | Vim uses it | Vim. With **Vim Keys Priority** off, Godot if Godot binds it too, except on the command line |
 | 11 | None of the above, outside Insert and Replace, and it would type or edit text | nobody |
 | 12 | Anything else, all other Insert typing included | Godot |
 
@@ -852,7 +852,7 @@ frame, so it never trails the text it sits on.
 | Setting | Key | Type | Default | Description |
 |---------|-----|------|---------|-------------|
 | Passthrough Keys | `plugins/GodotVim/input/passthrough_keys` | `string` | `""` | Comma-separated keys the script editor hands to Godot instead of Vim, in every mode (e.g. `<C-v>,<C-a>`). A mapping of the key and a `:sethandler` line win over it. Docks never check it. |
-| Vim Keys Priority | `plugins/GodotVim/input/vim_keys_priority` | `bool` | `true` | In the script editor, a key Vim acts on goes to Vim even when Godot binds it too. Off, such a key goes to Godot (Ctrl+A selects all instead of incrementing). Enter, Space, Tab and Backspace keep their Vim meaning outside Insert. A key you map, a shortcut you assign in Editor Settings, and Esc, Ctrl+C and Ctrl+[ are not affected. See [Which Side Gets a Key](#which-side-gets-a-key). |
+| Vim Keys Priority | `plugins/GodotVim/input/vim_keys_priority` | `bool` | `true` | In the script editor, a key Vim acts on goes to Vim even when Godot binds it too. Off, such a key goes to Godot (Ctrl+A selects all instead of incrementing), except on the command line. Enter, Space, Tab and Backspace keep their Vim meaning outside Insert. A key you map, a shortcut you assign in Editor Settings, and Esc, Ctrl+C and Ctrl+[ are not affected. See [Which Side Gets a Key](#which-side-gets-a-key). |
 | Back As Escape | `plugins/GodotVim/input/back_as_escape` | `bool` | `true` | Android only, and listed only there: in the script editor the Back key and gesture back act as Esc. Off, Back does what the Android editor does with it. |
 
 Godot builds the settings tree from the key path, so these render under

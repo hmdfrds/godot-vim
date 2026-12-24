@@ -23,8 +23,8 @@
 //!    bind it (4.7+ `ui_text_newline`) and Godot types, the facts were read
 //!    for `<CR>` already ([`RouteFacts::read`]);
 //! 7. a Godot shortcut the user assigned, and F keys and Meta chords;
-//! 8. a key the engine claims: the engine while `vim_keys_priority` is on,
-//!    otherwise Godot when Godot binds it;
+//! 8. a key the engine claims: the engine while `vim_keys_priority` is on
+//!    or on the command line, otherwise Godot when Godot binds it;
 //! 9. a key the engine leaves: swallowed where Godot would type or edit in
 //!    a mode that does not type (#36), else Godot.
 //!
@@ -346,7 +346,10 @@ pub(crate) fn decide(f: &RouteFacts) -> (Decision, Rule) {
         return (Route(Godot), Rule::FKeyOrMeta);
     }
     if f.claim != KeyClaim::Host {
-        let to_godot = !f.vim_keys_priority && f.godot.godot_binds && !protected;
+        let to_godot = !f.vim_keys_priority
+            && f.mode != Mode::CommandLine
+            && f.godot.godot_binds
+            && !protected;
         return (Route(if to_godot { Godot } else { Engine }), Rule::Claim);
     }
     (Route(unclaimed(f)), Rule::Unclaimed)
@@ -428,9 +431,9 @@ pub(crate) fn key_notice(f: &RouteFacts) -> Option<KeyNotice> {
     let to_godot = |route| matches!(route, KeyRoute::Godot | KeyRoute::HostTypes(_));
     match rule {
         Rule::Claim if f.godot.shortcut && f.godot.godot_binds && !is_escape_class(f.key) => {
-            Some(KeyNotice::Contested {
-                to_vim: route == KeyRoute::Engine,
-            })
+            let to_vim = route == KeyRoute::Engine;
+            // Off, the setting is not why the command line keeps the key.
+            (to_vim == f.vim_keys_priority).then_some(KeyNotice::Contested { to_vim })
         }
         Rule::Passthrough => {
             let without = RouteFacts {
@@ -712,6 +715,24 @@ mod tests {
         assert_eq!(route_key(&f), GODOT);
         f.godot.godot_binds = false;
         assert_eq!(route_key(&f), ENGINE, "off, but Godot binds nothing");
+    }
+
+    /// Vim's keys on the command line stay Vim's: Godot would act on the script.
+    #[test]
+    fn the_checkbox_leaves_the_command_line_to_vim() {
+        let mut engine = VimEngine::new();
+        typed(&mut engine, ":s");
+        for key in [KeyEvent::ctrl('u'), KeyEvent::ctrl('w')] {
+            let mut f = facts(&engine, key);
+            assert_eq!(f.mode, Mode::CommandLine);
+            // Held as after `<C-r>`, the key is the engine's in any case.
+            assert_eq!(f.hold, None);
+            f.godot.godot_binds = true;
+            f.godot.shortcut = true;
+            f.vim_keys_priority = false;
+            assert_eq!(route_key(&f), ENGINE, "{key}");
+            assert_eq!(key_notice(&f), None, "{key}: the setting did not decide");
+        }
     }
 
     /// A key the user gave an action that types, as Delete Word on Ctrl+U, is
