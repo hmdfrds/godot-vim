@@ -215,7 +215,8 @@ To have the engine type all of Insert mode, see
 - A macro leaves out the keys you gave to Godot: a key you assigned to a
   shortcut, a Passthrough Key and a `:sethandler ... host` key. It also leaves
   out F-keys, Cmd keys on macOS, and Ctrl+Z: `ifoo<C-z>bar` replays as
-  `foobar`. The macro goes on without them. `.` does repeat the edit made by a key you gave to Godot.
+  `foobar`. The macro goes on without them. `.` does repeat the edit made by a
+  key you gave to Godot.
   To find such a key, press it in Insert and run
   [`:vimdebug trace`](#when-a-key-does-the-wrong-thing): it is listed as `godot`,
   a recorded one as `godot types`. Ctrl+Z is an exception: it is listed as
@@ -371,8 +372,8 @@ GodotVim asks these in order, and the first that applies decides:
   still scrolls in Normal. One for lists, buttons, dialogs or the completion
   popup (`ui_down`, `ui_accept`, Completion Accept) does not count: `j` added
   to `ui_down` still goes down in Normal.
-- Ctrl+H added to Backspace, and Ctrl+J or Ctrl+M added to New Line, do that in
-  Vim's Insert mode already, so they stay with Vim.
+- Ctrl+H added to Backspace, and Ctrl+J, Ctrl+M or Shift+Enter added to New
+  Line, do that in Vim's Insert mode already, so they stay with Vim.
 - The first time a key both sides use is pressed, Output says which side got
   it and how to hand it to the other, once per project.
 

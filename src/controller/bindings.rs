@@ -588,12 +588,14 @@ fn kept_menu_defaults() -> HashMap<Combo, String> {
 }
 
 /// Vim's Insert mode has the key for the same (`i_CTRL-H`, `i_CTRL-J`,
-/// `i_CTRL-M`): the engine keeps it, so a macro has it too.
+/// `i_CTRL-M`, and Shift+Enter as Enter): the engine keeps it, so a macro
+/// has it too.
 fn vim_does_the_same(action: &str, key: Combo) -> bool {
     let ctrl = |code: i64| key == Combo::new(code, false, true, false, false, false);
+    let shift = |code: Key| key == Combo::new(code.ord().into(), false, false, false, true, false);
     match action {
         "ui_text_backspace" => ctrl(72),
-        "ui_text_newline" => ctrl(74) || ctrl(77),
+        "ui_text_newline" => ctrl(74) || ctrl(77) || shift(Key::ENTER) || shift(Key::KP_ENTER),
         _ => false,
     }
 }
@@ -829,17 +831,20 @@ mod tests {
     #[test]
     fn a_key_vim_has_for_the_same_stays_vims() {
         let ctrl = |code| c(code, true, false, false);
-        for (name, code, same) in [
-            ("ui_text_backspace", 72, true),
-            ("ui_text_newline", J, true),
-            ("ui_text_newline", 77, true),
-            ("ui_text_newline", 72, false),
-            ("ui_text_backspace", J, false),
+        let shift = |code: Key| c(code.ord().into(), false, false, true);
+        for (name, key, same) in [
+            ("ui_text_backspace", ctrl(72), true),
+            ("ui_text_newline", ctrl(J), true),
+            ("ui_text_newline", ctrl(77), true),
+            ("ui_text_newline", shift(Key::ENTER), true),
+            ("ui_text_newline", shift(Key::KP_ENTER), true),
+            ("ui_text_newline", ctrl(72), false),
+            ("ui_text_newline_blank", shift(Key::ENTER), false),
+            ("ui_text_backspace", ctrl(J), false),
         ] {
-            let key = ctrl(code);
             let b = Bindings::build(&[], None, &[action(name, &[key], &[key])], &[]);
-            assert_eq!(b.user_typing(&[key; 2]), !same, "{name} {code}");
-            assert_eq!(b.typing_binds(&[key; 2]), !same, "{name} {code}");
+            assert_eq!(b.user_typing(&[key; 2]), !same, "{name} {key:?}");
+            assert_eq!(b.typing_binds(&[key; 2]), !same, "{name} {key:?}");
         }
     }
 
