@@ -85,6 +85,49 @@ fn a_text_set_poke_classifies_its_own_change_as_a_reload() {
     );
 }
 
+/// `j` goes to the column of a caret that moved in the frame of the edit
+/// (Vim sets `w_curswant` with every cursor change of a command).
+#[test]
+fn a_caret_moved_with_the_text_gives_the_next_j_its_column() {
+    for before in ["$", "05l"] {
+        let mut h = Harness::new("one two three\none two three\none two three");
+        h.feed(before);
+        h.godot_edit(|m| {
+            append_line("\nfour")(m);
+            m.set_caret_line(1);
+            m.set_caret_column(2);
+        });
+        assert_eq!(class_of(h.pull_signal()), Some(EditClass::Other));
+        h.feed("j");
+        assert_eq!(h.caret(), (2, 2), "{before}");
+    }
+}
+
+#[test]
+fn an_edit_that_leaves_the_caret_alone_keeps_the_wanted_column() {
+    let mut h = Harness::new("one two\nab\none two three");
+    h.feed("$j");
+    h.godot_edit(append_line("\nfour"));
+    h.pull_signal();
+    h.feed("j");
+    assert_eq!(h.caret(), (2, 12));
+}
+
+/// A trailing space Godot trims on save from under the caret.
+#[test]
+fn an_edit_that_leaves_the_caret_after_the_line_puts_it_on_the_last_character() {
+    let mut h = Harness::new("abc  \ndef");
+    h.feed("$");
+    h.godot_edit(|m| {
+        m.remove_text(0, 3, 0, 5);
+        m.set_caret_column(3);
+    });
+    h.pull_signal();
+    assert_eq!(h.caret(), (0, 2));
+    h.feed("vd");
+    assert_eq!(h.text(), "ab\ndef");
+}
+
 #[test]
 fn godot_undo_and_redo_are_told_apart_by_version() {
     let mut h = Harness::new("one\ntwo");

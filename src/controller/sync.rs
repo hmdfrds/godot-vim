@@ -913,6 +913,11 @@ fn text_step<H: SyncHost>(
         .then(|| super::view::visual_before_edit(session))
         .flatten();
     let old = session.host().text().to_owned();
+    let old_caret = matches!(class, EditClass::Other | EditClass::Reload).then(|| {
+        let at = session.host().cursor_offset().min(old.len());
+        let at = LineIndex::new(&old).byte_to_line_col(&old, at);
+        (at.line, at.col)
+    });
     let insert_like = mode.is_insert() || mode.is_replace();
     let lines = note
         .filter(|_| class == EditClass::GodotTyping)
@@ -945,6 +950,9 @@ fn text_step<H: SyncHost>(
         super::view::after_godot_undo(session, selection, caret);
     } else if let Some(visual) = visual {
         super::view::remap_visual(session, visual, &old);
+    } else if let Some(before) = old_caret {
+        // The entry agrees on this caret, so no caret step follows for it.
+        super::view::after_godot_edit(session, before);
     }
     log::debug!("pull({reason:?}): {class:?} {agreed} -> {version} fenced={fenced}");
     Some(Edited {

@@ -353,6 +353,19 @@ pub(crate) fn after_godot_undo<H: SyncHost>(
     adopt_caret(entry);
 }
 
+/// Godot, or something else in the editor, changed the text: a caret that
+/// moved with it (a connected signal's new function, a trailing space
+/// trimmed on save) is a caret move like any other.
+pub(crate) fn after_godot_edit<H: SyncHost>(entry: &mut Entry<'_, H>, before: (i32, i32)) {
+    if entry.engine().mode().is_normal()
+        && entry.host().port().selection().is_none()
+        && entry.host().port().caret() != before
+        && !entry.engine().state().multi_cursor().is_active()
+    {
+        adopt_caret(entry);
+    }
+}
+
 /// Visual's extents and shape before a host edit, to follow it.
 pub(crate) fn visual_before_edit<H: SyncHost>(
     entry: &mut Entry<'_, H>,
