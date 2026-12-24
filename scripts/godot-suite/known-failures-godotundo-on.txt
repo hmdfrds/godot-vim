@@ -28,7 +28,6 @@
 4.5-stable::undo-saved-split 9252ec6a   # needs 2.1.0: split
 4.5-stable::undo-too-far-mixed dbf01448   # needs 2.1.0: route
 4.5-stable::undo-u-then-ctrlz 51b5c635   # needs 2.1.0: route
-4.5-stable::undo-undojoin 8d2f0245   # vim-core: :undojoin does not join the next change to the last undo step, so one u undoes only the second x
 4.5-stable::undo-visual-ctrlz d1e99866   # needs 2.1.0: route
 4.6.3-stable::ctrl-o-dd c4b95cb2   # vim-core keeps the caret's column after a linewise delete, as Neovim's default 'nostartofline' does, so y goes after bar (bary); Vim's default 'startofline' puts the caret on the first non-blank (ybar); vim-core has no 'startofline'
 4.6.3-stable::issue40-block-ctrlz a462533c   # needs 2.1.0: split
@@ -55,7 +54,6 @@
 4.6.3-stable::undo-saved-split 9252ec6a   # needs 2.1.0: split
 4.6.3-stable::undo-too-far-mixed dbf01448   # needs 2.1.0: route
 4.6.3-stable::undo-u-then-ctrlz 51b5c635   # needs 2.1.0: route
-4.6.3-stable::undo-undojoin 8d2f0245   # vim-core: :undojoin does not join the next change to the last undo step, so one u undoes only the second x
 4.6.3-stable::undo-visual-ctrlz d1e99866   # needs 2.1.0: route
 4.7.2-stable::ctrl-o-dd c4b95cb2   # vim-core keeps the caret's column after a linewise delete, as Neovim's default 'nostartofline' does, so y goes after bar (bary); Vim's default 'startofline' puts the caret on the first non-blank (ybar); vim-core has no 'startofline'
 4.7.2-stable::issue40-block-ctrlz a462533c   # needs 2.1.0: split
@@ -82,7 +80,6 @@
 4.7.2-stable::undo-saved-split 9252ec6a   # needs 2.1.0: split
 4.7.2-stable::undo-too-far-mixed dbf01448   # needs 2.1.0: route
 4.7.2-stable::undo-u-then-ctrlz 51b5c635   # needs 2.1.0: route
-4.7.2-stable::undo-undojoin 8d2f0245   # vim-core: :undojoin does not join the next change to the last undo step, so one u undoes only the second x
 4.7.2-stable::undo-visual-ctrlz d1e99866   # needs 2.1.0: route
 4.8-stable::ctrl-o-dd c4b95cb2   # vim-core keeps the caret's column after a linewise delete, as Neovim's default 'nostartofline' does, so y goes after bar (bary); Vim's default 'startofline' puts the caret on the first non-blank (ybar); vim-core has no 'startofline'
 4.8-stable::issue40-block-ctrlz a462533c   # needs 2.1.0: split
@@ -109,5 +106,4 @@
 4.8-stable::undo-saved-split 9252ec6a   # needs 2.1.0: split
 4.8-stable::undo-too-far-mixed dbf01448   # needs 2.1.0: route
 4.8-stable::undo-u-then-ctrlz 51b5c635   # needs 2.1.0: route
-4.8-stable::undo-undojoin 8d2f0245   # vim-core: :undojoin does not join the next change to the last undo step, so one u undoes only the second x
 4.8-stable::undo-visual-ctrlz d1e99866   # needs 2.1.0: route

@@ -609,7 +609,8 @@ fn confirm_prompt_godot_undo() {
 
 /// Insert `<C-o>` leaves no undo group open: what was typed is a node by
 /// then. Godot's undo in the one-shot Normal is classified like any other,
-/// and so is the next one after `<Esc>`.
+/// and so is the next one after `<Esc><Esc>`: the first `<Esc>` cancels the
+/// command and Insert goes on (`edit.c` `edit()`, `restart_edit`).
 #[test]
 fn ctrl_o_godot_undo_is_classified() {
     let mut h = Harness::godot_typing("abc def");
@@ -622,10 +623,33 @@ fn ctrl_o_godot_undo_is_classified() {
     assert_eq!(h.text(), "bc def");
     assert_eq!(h.undo_counters(), hit(1));
 
-    h.type_keys("<Esc>");
+    h.type_keys("<Esc><Esc>");
     h.godot_undo();
     assert_eq!(h.text(), "abc def");
     assert_eq!(h.undo_counters(), hit(2));
+}
+
+/// After one `<Esc>` Insert goes on with a group open: Godot's undo belongs to
+/// that session, and what it took back is the session's change.
+#[test]
+fn ctrl_o_esc_godot_undo_stays_in_insert() {
+    let mut h = Harness::godot_typing("abc def");
+    h.attach_pull();
+    h.type_keys("xif<C-o><Esc>");
+    assert!(h.mode().is_insert());
+    assert!(h.engine().undo_tree().has_pending_group());
+
+    h.godot_undo();
+    assert_eq!(h.text(), "bc def");
+    assert!(h.mode().is_insert());
+    assert_eq!(h.undo_counters(), UndoCounters::default());
+
+    h.type_keys("<Esc>");
+    for text in ["fbc def", "bc def", "abc def"] {
+        h.feed("u");
+        assert_eq!(h.text(), text);
+    }
+    assert_eq!(h.orphaned_undo_groups(), 0);
 }
 
 /// With an undo group open the change belongs to the open session: nothing
