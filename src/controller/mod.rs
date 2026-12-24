@@ -386,7 +386,7 @@ pub(crate) struct ControllerContext {
     /// The notice the last routed key earned, for the plugin to take.
     pub(crate) key_notice: Option<(KeyEvent, vim_core::primitives::Mode, route::KeyNotice)>,
     /// The last routed key went to Godot to type, with its class.
-    pub(crate) host_typed: Option<route::HostKeyClass>,
+    pub(crate) host_typed: Option<crate::state::sync::NotedKey>,
 }
 
 /// Per-editor orchestrator that bridges Godot's event-driven input to
@@ -629,6 +629,7 @@ impl VimController {
             godot,
             self.ctx.vim_keys_priority,
             None,
+            false,
         );
         Some(route::moved_by_shortcut(&facts))
     }
@@ -1892,15 +1893,11 @@ impl VimController {
             use crate::bridge::code_edit_ext::CodeEditExt;
             let mode = entry.engine().mode();
             let insert_like = mode.is_insert() || mode.is_replace();
-            let typed = self
-                .ctx
-                .host_typed
-                .map(|class| crate::state::sync::NotedKey { key, class });
             sync::note_host_key(
                 &mut entry,
                 insert_like,
                 editor.completion_popup_open(),
-                typed,
+                self.ctx.host_typed,
             );
         }
         outcome

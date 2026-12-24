@@ -71,12 +71,12 @@ pub(super) fn process_cycle_impl(
             godot,
             ctx.vim_keys_priority,
             Some((host.text(), host.cursor_offset())),
+            plan.facts.popup(),
         );
         facts.extra_carets = extra_carets;
         facts
     };
     let mut facts = route_facts(session, ctx);
-    facts.popup = plan.facts.popup();
     facts.query = plan.facts.host_key == HostKey::Query;
     facts.popup_key = !plan.candidates.is_empty()
         || !matches!(plan.facts.host_key, HostKey::None | HostKey::Query);
@@ -88,7 +88,6 @@ pub(super) fn process_cycle_impl(
         }
         // The stage may have flushed a pending prefix: decide on what it left.
         facts = route_facts(session, ctx);
-        facts.popup = plan.facts.popup();
         facts.popup_spent = true;
         decision = route::route_key(&facts);
     }
@@ -96,9 +95,8 @@ pub(super) fn process_cycle_impl(
     let mut retracts = false;
     if session.engine().has_host_prefix() {
         let spent = facts.popup_spent;
-        let claim = route::resolve_host_prefix(session.engine_mut(), key);
+        let claim = route::resolve_host_prefix(session.engine_mut(), facts.key);
         facts = route_facts(session, ctx);
-        facts.popup = plan.facts.popup();
         facts.popup_spent = spent;
         if let Some(claim) = claim {
             facts.claim = claim;
@@ -125,7 +123,10 @@ pub(super) fn process_cycle_impl(
         .host_mut()
         .shell_state()
         .trace_mut()
-        .push(super::trace::record(&facts, route, caret));
+        .push(super::trace::Record {
+            key,
+            ..super::trace::record(&facts, route, caret)
+        });
     if matches!(route, route::KeyRoute::Godot | route::KeyRoute::Swallow) {
         // Godot acts on the key, or nothing does: the prefix stays as typed.
         session.engine_mut().commit_host_prefix();
@@ -139,8 +140,11 @@ pub(super) fn process_cycle_impl(
                 session.engine().mode()
             );
             if let route::KeyRoute::HostTypes(class) = route {
-                ctx.host_typed = Some(class);
-                if route::host_key_outlives_popup(key) {
+                ctx.host_typed = Some(crate::state::sync::NotedKey {
+                    key: facts.key,
+                    class,
+                });
+                if route::host_key_outlives_popup(facts.key) {
                     use crate::bridge::code_edit_ext::CodeEditExt;
                     if editor.completion_popup_open() {
                         editor.cancel_code_completion();

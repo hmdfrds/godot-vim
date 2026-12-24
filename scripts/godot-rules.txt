@@ -2,7 +2,8 @@
 # scripts/check-godot-rules.sh. Enter, o, O and Home are ports
 # (src/bridge/godot_rules.rs); the rest is the mock's model of Godot's own
 # typing (src/testing/mock_text_edit/godot_types.rs), checked against the
-# vanilla corpus (scripts/godot-suite/corpus/).
+# vanilla corpus (scripts/godot-suite/corpus/). InputMap::get_builtins holds
+# the default keys a macro has to record (src/controller/route.rs).
 #
 # fn PATH[|PATH] FUNCTION
 # ref TAG COMMIT      a pre-release tag (godotengine/godot-builds) and its commit
@@ -39,6 +40,7 @@ fn scene/gui/text_edit.cpp TextEdit::remove_text
 fn modules/gdscript/gdscript_editor.cpp GDScriptLanguage::get_string_delimiters
 fn modules/gdscript/gdscript_editor.cpp GDScriptLanguage::get_comment_delimiters
 fn modules/gdscript/gdscript_editor.cpp GDScriptLanguage::get_doc_comment_delimiters
+fn core/input/input_map.cpp InputMap::get_builtins
 
 hash 4.5-stable CodeEdit::_new_line 068fdc784b4e
 hash 4.5-stable TextEdit::_move_caret_to_line_start 1a3ec9c57bf3
@@ -71,6 +73,7 @@ hash 4.5-stable TextEdit::remove_text 293db80b008f
 hash 4.5-stable GDScriptLanguage::get_string_delimiters ef9669596625
 hash 4.5-stable GDScriptLanguage::get_comment_delimiters dce396ec3440
 hash 4.5-stable GDScriptLanguage::get_doc_comment_delimiters 2f4a086f1b81
+hash 4.5-stable InputMap::get_builtins cd22d8a34f73
 hash 4.6.3-stable CodeEdit::_new_line 068fdc784b4e
 hash 4.6.3-stable TextEdit::_move_caret_to_line_start 1a3ec9c57bf3
 hash 4.6.3-stable CodeEdit::_handle_unicode_input_internal eb32de481041
@@ -102,6 +105,7 @@ hash 4.6.3-stable TextEdit::remove_text 293db80b008f
 hash 4.6.3-stable GDScriptLanguage::get_string_delimiters ef9669596625
 hash 4.6.3-stable GDScriptLanguage::get_comment_delimiters dce396ec3440
 hash 4.6.3-stable GDScriptLanguage::get_doc_comment_delimiters 2f4a086f1b81
+hash 4.6.3-stable InputMap::get_builtins 8bb7163d11e1
 hash 4.7.2-stable CodeEdit::_new_line 068fdc784b4e
 hash 4.7.2-stable TextEdit::_move_caret_to_line_start 1a3ec9c57bf3
 hash 4.7.2-stable CodeEdit::_handle_unicode_input_internal eb32de481041
@@ -133,6 +137,7 @@ hash 4.7.2-stable TextEdit::remove_text 293db80b008f
 hash 4.7.2-stable GDScriptLanguage::get_string_delimiters ef9669596625
 hash 4.7.2-stable GDScriptLanguage::get_comment_delimiters dce396ec3440
 hash 4.7.2-stable GDScriptLanguage::get_doc_comment_delimiters 2f4a086f1b81
+hash 4.7.2-stable InputMap::get_builtins fd6bca6e463d
 hash 4.8-stable CodeEdit::_new_line be1fc50a517f
 hash 4.8-stable TextEdit::_move_caret_to_line_start 2f17f3d188af
 hash 4.8-stable CodeEdit::_handle_unicode_input_internal eb32de481041
@@ -164,3 +169,4 @@ hash 4.8-stable TextEdit::remove_text 8d4edf21bef8
 hash 4.8-stable GDScriptLanguage::get_string_delimiters ef9669596625
 hash 4.8-stable GDScriptLanguage::get_comment_delimiters dce396ec3440
 hash 4.8-stable GDScriptLanguage::get_doc_comment_delimiters 2f4a086f1b81
+hash 4.8-stable InputMap::get_builtins 8d49ef16ea0d
