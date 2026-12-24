@@ -648,7 +648,13 @@ func _apply_shortcuts(d: Dictionary) -> void:
 		var evs: Array[InputEvent] = []
 		for spec in d[action]:
 			evs.append(_shortcut_event(spec))
+		# An editor shortcut is no action; without one the call logs errors.
+		var editor_shortcut := not InputMap.has_action(action)
+		if editor_shortcut:
+			InputMap.add_action(action)
 		EditorInterface.get_editor_settings().set_builtin_action_override(action, evs)
+		if editor_shortcut:
+			InputMap.erase_action(action)
 
 
 func _shortcut_event(spec: String) -> InputEventKey:

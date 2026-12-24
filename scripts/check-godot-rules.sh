@@ -111,7 +111,8 @@ a Godot $TAG binary BIN:
      mock's typing model (src/testing/mock_text_edit/godot_types.rs);
      for InputMap::get_builtins, put a new text key in the list of
      godots_text_keys_are_noted_in_insert (src/controller/route.rs) and
-     give it a macro row;
+     give it a macro row, and put a new action that acts in a script in
+     COMMAND_ACTIONS or TYPING_ACTIONS (src/controller/bindings.rs);
   2. re-record the corpus: scripts/godot-suite.sh --godot BIN --corpus,
      then run cargo test (the corpus replay must stay green);
   3. run the rp- rows: scripts/godot-suite.sh --godot BIN --only $rows

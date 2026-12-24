@@ -212,12 +212,11 @@ To have the engine type all of Insert mode, see
 
 ### Known limits
 
-- A macro leaves out the keys you gave to Godot: a shortcut you assigned, a
-  Passthrough Key and a `:sethandler ... host` key. Once you change the keys of
-  a built-in action, such as the one for Ctrl+Backspace, all its keys count as
-  assigned, its default included. A macro also leaves out F-keys, Cmd keys on
-  macOS, and Ctrl+Z: `ifoo<C-z>bar` replays as `foobar`. The macro goes on
-  without them. `.` does repeat the edit made by a key you gave to Godot.
+- A macro leaves out the keys you gave to Godot: a key you assigned to a
+  shortcut, a Passthrough Key and a `:sethandler ... host` key. It also leaves
+  out F-keys, Cmd keys on macOS, and Ctrl+Z: `ifoo<C-z>bar` replays as
+  `foobar`. The macro goes on without them. `.` does repeat the edit made by a
+  key you gave to Godot.
   To find such a key, press it in Insert and run
   [`:vimdebug trace`](#when-a-key-does-the-wrong-thing): it is listed as `godot`,
   a recorded one as `godot types`. Ctrl+Z is an exception: it is listed as
@@ -347,10 +346,10 @@ GodotVim asks these in order, and the first that applies decides:
 | 4 | [`:sethandler`](#sethandler) names it in this mode | the side it names |
 | 5 | It is in **Passthrough Keys** | Godot |
 | 6 | Completion Query (Ctrl+Space) in Insert or Replace | the popup |
-| 7 | Shift+Enter in Insert | the same as Enter: Godot types it on 4.7 and later, Vim's engine on 4.5 and 4.6 and with `:vimdebug engineinsert on` |
-| 8 | A shortcut you assigned in **Editor Settings > Shortcuts** | Godot |
+| 7 | Shift+Enter in Insert | the same as Enter: Godot types it on 4.7 and later, Vim's engine on 4.5 and 4.6 and with `:vimdebug engineinsert on`. Assigned to a shortcut by you: Godot |
+| 8 | You assigned it to a shortcut in **Editor Settings > Shortcuts** | Godot |
 | 9 | An F key, or a key with Meta | Godot |
-| 10 | Vim uses it | Vim. With **Vim Keys Priority** off, Godot if Godot binds it too |
+| 10 | Vim uses it | Vim. With **Vim Keys Priority** off, Godot if Godot binds it too, except on the command line |
 | 11 | None of the above, outside Insert and Replace, and it would type or edit text | nobody |
 | 12 | Anything else, all other Insert typing included | Godot |
 
@@ -363,9 +362,18 @@ GodotVim asks these in order, and the first that applies decides:
   (Move Up, Move Down, Delete Line, Duplicate Selection, Duplicate Lines, and
   Join Lines on 4.7 and later) run before a mapping of the same keys. Docked,
   the mapping wins.
-- A change in Editor Settings > Shortcuts applies from the next key. Godot
-  does not record which keys of a changed built-in action (`ui_undo` and the
-  like) are its defaults, so all of them count as assigned by you.
+- A change in Editor Settings > Shortcuts applies from the next key. Only the
+  keys you add count as assigned: with Ctrl+X added to Select All, Ctrl+X
+  selects all and Ctrl+A still increments.
+- For 8 and 10, a built-in action counts where it acts in a script. One that
+  runs a command (Undo, Copy, Select All) counts in every mode. One that types,
+  deletes or moves the caret (New Line, Backspace, Caret Left) counts in Insert
+  and Replace only: Ctrl+U added to Backspace deletes a character in Insert and
+  still scrolls in Normal. One for lists, buttons, dialogs or the completion
+  popup (`ui_down`, `ui_accept`, Completion Accept) does not count: `j` added
+  to `ui_down` still goes down in Normal.
+- Ctrl+H added to Backspace, and Ctrl+J, Ctrl+M or Shift+Enter added to New
+  Line, do that in Vim's Insert mode already, so they stay with Vim.
 - The first time a key both sides use is pressed, Output says which side got
   it and how to hand it to the other, once per project.
 
@@ -845,7 +853,7 @@ frame, so it never trails the text it sits on.
 | Setting | Key | Type | Default | Description |
 |---------|-----|------|---------|-------------|
 | Passthrough Keys | `plugins/GodotVim/input/passthrough_keys` | `string` | `""` | Comma-separated keys the script editor hands to Godot instead of Vim, in every mode (e.g. `<C-v>,<C-a>`). A mapping of the key and a `:sethandler` line win over it. Docks never check it. |
-| Vim Keys Priority | `plugins/GodotVim/input/vim_keys_priority` | `bool` | `true` | In the script editor, a key Vim acts on goes to Vim even when Godot binds it too. Off, such a key goes to Godot (Ctrl+A selects all instead of incrementing). A key you map, a shortcut you assign in Editor Settings, and Esc, Ctrl+C and Ctrl+[ are not affected. See [Which Side Gets a Key](#which-side-gets-a-key). |
+| Vim Keys Priority | `plugins/GodotVim/input/vim_keys_priority` | `bool` | `true` | In the script editor, a key Vim acts on goes to Vim even when Godot binds it too. Off, such a key goes to Godot (Ctrl+A selects all instead of incrementing), except on the command line. Enter, Space, Tab and Backspace keep their Vim meaning outside Insert. A key you map, a shortcut you assign in Editor Settings, and Esc, Ctrl+C and Ctrl+[ are not affected. See [Which Side Gets a Key](#which-side-gets-a-key). |
 | Back As Escape | `plugins/GodotVim/input/back_as_escape` | `bool` | `true` | Android only, and listed only there: in the script editor the Back key and gesture back act as Esc. Off, Back does what the Android editor does with it. |
 
 Godot builds the settings tree from the key path, so these render under

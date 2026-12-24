@@ -87,7 +87,7 @@ runner reads `id`, `oracle` and `fixture` with grep.
 | `gap_ms`, `settle_ms` | 120, 600 | wait after each key; length of `<wait>` |
 | `settings_before` | | Godot editor settings applied before the file opens; godot-vim keys are refused |
 | `settings` | | Godot editor settings applied after setup, before the keys |
-| `shortcuts` | | Shortcuts overrides, `{"action": ["S-Tab"]}` |
+| `shortcuts` | | Shortcuts overrides, `{"action": ["S-Tab"]}`; an editor shortcut goes by its path, `script_text_editor/duplicate_lines` |
 | `sets` | | named groups of settings for `<set:NAME>`; may hold godot-vim keys |
 | `carets` | | extra carets `[[row, col]]`, as Alt+click adds them |
 | `fixture` | | a directory under `fixtures/` installed before the editor starts |
