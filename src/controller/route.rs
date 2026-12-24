@@ -18,9 +18,10 @@
 //!    Passthrough Keys;
 //! 5. the completion query in an Insert-like mode (the popup stage's
 //!    `HostKey::Query` path);
-//! 6. Shift+Enter in Insert with no popup: Godot when one of its text
-//!    actions binds it exactly (4.7+ `ui_text_newline`), else the engine as
-//!    `<CR>`;
+//! 6. Shift+Enter in Insert with no popup: the engine as `<CR>`, or Godot
+//!    when one of its text actions binds it exactly. Where that is Godot's
+//!    own new line (4.7+ `ui_text_newline`) and Godot types, the facts were
+//!    read for `<CR>` already ([`RouteFacts::read`]);
 //! 7. a Godot shortcut the user assigned, and F keys and Meta chords;
 //! 8. a key the engine claims: the engine while `vim_keys_priority` is on,
 //!    otherwise Godot when Godot binds it;
@@ -92,7 +93,7 @@ pub(crate) struct RouteFacts {
     pub(crate) explicit: Option<Handler>,
     /// In the user's Passthrough Keys.
     pub(crate) passthrough: bool,
-    /// A mapping of this mode starts with the key.
+    /// A mapping of this mode starts with the key, or goes on with it.
     pub(crate) maps: bool,
     /// The popup is visible.
     pub(crate) popup: bool,
@@ -116,6 +117,7 @@ impl RouteFacts {
     /// The engine's half of the facts, read inside the entry. `doc` is the
     /// text and the caret's byte offset, so a key that completes an
     /// abbreviation or breaks the line at `'textwidth'` is the engine's.
+    /// Shift+Enter that is Godot's Enter is read as `<CR>`.
     pub(crate) fn read(
         engine: &vim_core::execution::VimEngine,
         key: KeyEvent,
@@ -123,6 +125,55 @@ impl RouteFacts {
         godot: GodotFacts,
         vim_keys_priority: bool,
         doc: Option<(&str, usize)>,
+        popup: bool,
+    ) -> Self {
+        let facts = Self::read_as(
+            engine,
+            key,
+            passthrough_keys,
+            godot,
+            vim_keys_priority,
+            doc,
+            popup,
+        );
+        if facts.is_godots_enter() {
+            let enter = KeyEvent::enter();
+            return Self::read_as(
+                engine,
+                enter,
+                passthrough_keys,
+                godot,
+                vim_keys_priority,
+                doc,
+                popup,
+            );
+        }
+        facts
+    }
+
+    /// Shift+Enter in Insert bound to `ui_text_newline` by Godot's defaults
+    /// (input_map.cpp, 4.7+), with nothing of the user's on it: the key is
+    /// Enter, so a macro, `.` and a count replay it.
+    fn is_godots_enter(&self) -> bool {
+        self.mode.is_insert()
+            && is_shift_enter(self.key)
+            && !self.popup
+            && !self.maps
+            && self.explicit.is_none()
+            && !self.passthrough
+            && self.godot.text_action
+            && !self.godot.user_assigned
+            && self.native_insert
+    }
+
+    fn read_as(
+        engine: &vim_core::execution::VimEngine,
+        key: KeyEvent,
+        passthrough_keys: &std::collections::HashSet<KeyEvent>,
+        godot: GodotFacts,
+        vim_keys_priority: bool,
+        doc: Option<(&str, usize)>,
+        popup: bool,
     ) -> Self {
         let mode = engine.mode();
         let normalized = super::process::normalize_key_for_mapping(key);
@@ -137,8 +188,9 @@ impl RouteFacts {
             claim,
             explicit: engine.handler_for_key(key),
             passthrough: passthrough_keys.contains(&key) || passthrough_keys.contains(&normalized),
-            maps: engine.could_start_mapping(normalized),
-            popup: false,
+            maps: engine.could_start_mapping(normalized)
+                || super::completion::continues_pending_mapping(engine, normalized),
+            popup,
             popup_key: false,
             query: false,
             popup_spent: false,
@@ -208,9 +260,9 @@ pub(crate) fn host_key_outlives_popup(key: KeyEvent) -> bool {
 }
 
 /// The key the engine gets for a route to it: Shift+Enter in Insert with
-/// no popup is `<CR>`.
+/// no popup is `<CR>`, unless a mapping of it starts there.
 pub(crate) fn engine_key(facts: &RouteFacts) -> KeyEvent {
-    if facts.mode.is_insert() && !facts.popup && is_shift_enter(facts.key) {
+    if facts.mode.is_insert() && !facts.popup && !facts.maps && is_shift_enter(facts.key) {
         KeyEvent::enter()
     } else {
         facts.key
@@ -443,6 +495,7 @@ mod tests {
             GodotFacts::default(),
             true,
             None,
+            false,
         )
     }
 
@@ -487,6 +540,12 @@ mod tests {
         let mut h = crate::testing::Harness::with_engine(std::mem::take(engine), "one two\n");
         h.feed(keys);
         *engine = h.into_engine();
+    }
+
+    fn engine_in_insert(config: &str) -> VimEngine {
+        let mut engine = engine_with(config);
+        typed(&mut engine, "i");
+        engine
     }
 
     const ENGINE: Decision = Decision::Route(KeyRoute::Engine);
@@ -558,6 +617,7 @@ mod tests {
             GodotFacts::default(),
             true,
             None,
+            false,
         );
         assert_eq!(route_key(&f), GODOT);
         let engine = engine_with("nnoremap j x");
@@ -568,6 +628,7 @@ mod tests {
             GodotFacts::default(),
             true,
             None,
+            false,
         );
         assert_eq!(route_key(&f), ENGINE, "a mapping keeps the key, as in 1.x");
     }
@@ -577,7 +638,15 @@ mod tests {
         let engine = VimEngine::new();
         let keys: HashSet<KeyEvent> = [KeyEvent::char('j')].into();
         let key = KeyEvent::char('\u{043E}').with_latin(Key::Char('j'));
-        let f = RouteFacts::read(&engine, key, &keys, GodotFacts::default(), true, None);
+        let f = RouteFacts::read(
+            &engine,
+            key,
+            &keys,
+            GodotFacts::default(),
+            true,
+            None,
+            false,
+        );
         assert_eq!(route_key(&f), GODOT);
     }
 
@@ -702,21 +771,48 @@ mod tests {
         assert_eq!(route_key(&off), GODOT);
     }
 
+    fn facts_with(engine: &VimEngine, key: KeyEvent, godot: GodotFacts, popup: bool) -> RouteFacts {
+        RouteFacts::read(engine, key, &HashSet::new(), godot, true, None, popup)
+    }
+
     /// Godot 4.5 to 4.6 bind Shift+Enter to nothing, so it is the
-    /// engine's `<CR>`; 4.7 binds it to `ui_text_newline`.
+    /// engine's `<CR>`; 4.7 binds it to `ui_text_newline`, so Godot types
+    /// it as Enter.
     #[test]
     fn shift_enter_in_insert() {
-        let mut engine = VimEngine::new();
-        typed(&mut engine, "i");
         let key = KeyEvent::new(Key::Enter, Modifiers::SHIFT);
-        let mut f = facts(&engine, key);
+        let engine = engine_in_insert("");
+        let new_line = GodotFacts {
+            text_action: true,
+            ..GodotFacts::default()
+        };
+        let f = facts(&engine, key);
         assert_eq!(route_key(&f), ENGINE);
         assert_eq!(engine_key(&f), KeyEvent::enter());
-        f.godot.text_action = true;
-        assert_eq!(route_key(&f), GODOT);
-        f.popup = true;
-        f.godot.text_action = false;
-        assert_eq!(engine_key(&f), key, "a popup keeps Godot's own meaning");
+        let f = facts_with(&engine, key, new_line, false);
+        assert_eq!(f.key, KeyEvent::enter());
+        assert!(matches!(
+            route_key(&f),
+            Decision::Route(KeyRoute::HostTypes(_))
+        ));
+        let assigned = GodotFacts {
+            user_assigned: true,
+            ..new_line
+        };
+        let f = facts_with(&engine, key, assigned, false);
+        assert_eq!((f.key, route_key(&f)), (key, GODOT), "the user's shortcut");
+        let f = facts_with(&engine, key, new_line, true);
+        assert_eq!(f.key, key, "a popup keeps Godot's own meaning");
+        assert_eq!(engine_key(&f), key);
+        let host = engine_in_insert("sethandler <S-CR> i:host");
+        let f = facts_with(&host, key, new_line, false);
+        assert_eq!((f.key, route_key(&f)), (key, GODOT));
+        let mapped = engine_in_insert("inoremap <S-CR> Z");
+        let f = facts_with(&mapped, key, new_line, false);
+        assert_eq!((engine_key(&f), route_key(&f)), (key, ENGINE));
+        let mut off = engine_in_insert("");
+        off.set_native_insert(false);
+        assert_eq!(facts_with(&off, key, new_line, false).key, key);
     }
 
     #[test]
@@ -835,7 +931,17 @@ mod tests {
             KeyEvent::new(Key::F(3), Modifiers::NONE),
         ]
         .into();
-        let read = |key| RouteFacts::read(&engine, key, &keys, GodotFacts::default(), true, None);
+        let read = |key| {
+            RouteFacts::read(
+                &engine,
+                key,
+                &keys,
+                GodotFacts::default(),
+                true,
+                None,
+                false,
+            )
+        };
         assert_eq!(read(unclaimed).claim, KeyClaim::Host);
         assert_eq!(
             key_notice(&read(unclaimed)),
@@ -860,6 +966,7 @@ mod tests {
             GodotFacts::default(),
             true,
             None,
+            false,
         );
         assert_eq!(key_notice(&f), None);
     }
@@ -873,7 +980,7 @@ mod tests {
             ..GodotFacts::default()
         };
         let read = |engine: &VimEngine, key| {
-            RouteFacts::read(engine, key, &HashSet::new(), assigned, true, None)
+            RouteFacts::read(engine, key, &HashSet::new(), assigned, true, None, false)
         };
         assert!(moved_by_shortcut(&read(&engine, KeyEvent::ctrl('x'))));
         // Godot would have these without the shortcut.
@@ -951,6 +1058,7 @@ mod tests {
             GodotFacts::default(),
             true,
             doc,
+            false,
         );
         assert_eq!(route_key(&f), ENGINE);
     }

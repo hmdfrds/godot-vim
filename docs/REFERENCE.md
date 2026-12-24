@@ -181,7 +181,7 @@ time, on the line the repeat is on:
 | Key | In a repeat |
 |---|---|
 | characters, Backspace, Tab, Shift+Tab, Ctrl+Backspace, Ctrl+Delete, Ctrl+Enter, Ctrl+Shift+Enter, Move Up, Move Down, Delete Line, Duplicate Selection, Duplicate Lines | Godot types it, by the shortcut it has now |
-| Enter, `o`, `O`, Home, Left, Right | the engine types it by Godot's rules |
+| Enter, Shift+Enter, `o`, `O`, Home, Left, Right | the engine types it by Godot's rules |
 | Delete, the other caret keys, Vim's Ctrl keys | the engine types it by Vim's rules: Up and Down go by text line, Page Up and Page Down by Vim's page |
 | Join Lines, Cut (Shift+Delete) | nobody can type it, and the repeat stops |
 
@@ -335,7 +335,7 @@ GodotVim asks these in order, and the first that applies decides:
 | 4 | [`:sethandler`](#sethandler) names it in this mode | the side it names |
 | 5 | It is in **Passthrough Keys** | Godot |
 | 6 | Completion Query (Ctrl+Space) in Insert or Replace | the popup |
-| 7 | Shift+Enter in Insert | Vim's Enter on Godot 4.5 and 4.6, Godot's new line on 4.7 and later |
+| 7 | Shift+Enter in Insert | the same side as Enter, as the same key: Vim on Godot 4.5 and 4.6, Godot on 4.7 and later |
 | 8 | A shortcut you assigned in **Editor Settings > Shortcuts** | Godot |
 | 9 | An F key, or a key with Meta | Godot |
 | 10 | Vim uses it | Vim. With **Vim Keys Priority** off, Godot if Godot binds it too |

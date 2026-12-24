@@ -289,6 +289,15 @@
 4.7.2-stable::pair-docstring cd00a60f   # the engine types Insert (1.x route): a third quote does not open a docstring pair as Godot does: 4 quotes, not 6
 4.7.2-stable::pair-in-comment 9ea60441   # the engine types Insert (1.x route): its auto-pair closes ( in a comment, where Godot does not
 4.7.2-stable::rc-select-over d4728acd   # the engine types Insert (1.x route): a key over a Godot selection does not type over it, and . repeats nothing
+4.7.2-stable::se-abbrev 4afb3db4   # the engine types Insert (1.x route): Shift+Enter is still Godot's new line from 4.7, and the engine does not hear of it
+4.7.2-stable::se-count 112a9363   # the engine types Insert (1.x route): Shift+Enter is still Godot's new line from 4.7, and the engine does not hear of it
+4.7.2-stable::se-dot fe6a77de   # the engine types Insert (1.x route): Shift+Enter is still Godot's new line from 4.7, and the engine does not hear of it
+4.7.2-stable::se-kenter-count 112a9363   # the engine types Insert (1.x route): Shift+Enter is still Godot's new line from 4.7, and the engine does not hear of it
+4.7.2-stable::se-kenter-dot fe6a77de   # the engine types Insert (1.x route): Shift+Enter is still Godot's new line from 4.7, and the engine does not hear of it
+4.7.2-stable::se-kenter-macro cfd97672   # the engine types Insert (1.x route): Shift+Enter is still Godot's new line from 4.7, and the engine does not hear of it
+4.7.2-stable::se-macro cfd97672   # the engine types Insert (1.x route): Shift+Enter is still Godot's new line from 4.7, and the engine does not hear of it
+4.7.2-stable::se-map-cr a2f0a88f   # the engine types Insert (1.x route): Shift+Enter is still Godot's new line from 4.7, and the engine does not hear of it
+4.7.2-stable::se-undo-caret 75e096bc   # the engine types Insert (1.x route): Shift+Enter is still Godot's new line from 4.7, and the engine does not hear of it
 4.7.2-stable::sel-insert-shift-left 70397868   # the engine types Insert (1.x route): Shift+Left in Insert selects nothing, so x is typed before foo
 4.7.2-stable::shift-left c4a1cdb4   # the engine types Insert (1.x route): Shift+Left in Insert is Vim's word motion, not Godot's selection
 4.7.2-stable::shift-right c4a1cdb4   # the engine types Insert (1.x route): Shift+Right in Insert is Vim's word motion, not Godot's selection
@@ -391,6 +400,15 @@
 4.8-stable::pair-docstring cd00a60f   # the engine types Insert (1.x route): a third quote does not open a docstring pair as Godot does: 4 quotes, not 6
 4.8-stable::pair-in-comment 9ea60441   # the engine types Insert (1.x route): its auto-pair closes ( in a comment, where Godot does not
 4.8-stable::rc-select-over d4728acd   # the engine types Insert (1.x route): a key over a Godot selection does not type over it, and . repeats nothing
+4.8-stable::se-abbrev 4afb3db4   # the engine types Insert (1.x route): Shift+Enter is still Godot's new line from 4.7, and the engine does not hear of it
+4.8-stable::se-count 112a9363   # the engine types Insert (1.x route): Shift+Enter is still Godot's new line from 4.7, and the engine does not hear of it
+4.8-stable::se-dot fe6a77de   # the engine types Insert (1.x route): Shift+Enter is still Godot's new line from 4.7, and the engine does not hear of it
+4.8-stable::se-kenter-count 112a9363   # the engine types Insert (1.x route): Shift+Enter is still Godot's new line from 4.7, and the engine does not hear of it
+4.8-stable::se-kenter-dot fe6a77de   # the engine types Insert (1.x route): Shift+Enter is still Godot's new line from 4.7, and the engine does not hear of it
+4.8-stable::se-kenter-macro cfd97672   # the engine types Insert (1.x route): Shift+Enter is still Godot's new line from 4.7, and the engine does not hear of it
+4.8-stable::se-macro cfd97672   # the engine types Insert (1.x route): Shift+Enter is still Godot's new line from 4.7, and the engine does not hear of it
+4.8-stable::se-map-cr a2f0a88f   # the engine types Insert (1.x route): Shift+Enter is still Godot's new line from 4.7, and the engine does not hear of it
+4.8-stable::se-undo-caret 75e096bc   # the engine types Insert (1.x route): Shift+Enter is still Godot's new line from 4.7, and the engine does not hear of it
 4.8-stable::sel-insert-shift-left 70397868   # the engine types Insert (1.x route): Shift+Left in Insert selects nothing, so x is typed before foo
 4.8-stable::shift-left c4a1cdb4   # the engine types Insert (1.x route): Shift+Left in Insert is Vim's word motion, not Godot's selection
 4.8-stable::shift-right c4a1cdb4   # the engine types Insert (1.x route): Shift+Right in Insert is Vim's word motion, not Godot's selection

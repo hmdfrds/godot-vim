@@ -754,9 +754,10 @@ impl Harness {
             let session = &mut self.session;
             session.host_mut().state.globals_mut().clear_message();
             let mut entry = begin_entry(session, Reason::Key);
-            let Some(class) = host_types(&mut entry, key) else {
+            let (engine_key, typed) = host_types(&mut entry, key);
+            let Some(typed) = typed else {
                 let before = pass_start(&entry);
-                let result = run_key(&mut entry, key);
+                let result = run_key(&mut entry, engine_key);
                 if self.follows {
                     follow_pass(&mut entry, &before, key.as_char(), result.typed);
                 }
@@ -765,7 +766,6 @@ impl Harness {
                 continue;
             };
             let mode = entry.engine().mode();
-            let typed = crate::state::sync::NotedKey { key, class };
             let popup = entry.host().port().popup_open();
             sync::note_host_key(
                 &mut entry,
@@ -1360,29 +1360,38 @@ impl Harness {
     }
 }
 
-/// The class of a key `process_cycle_impl` routes to Godot to type, with
-/// its mapping prefix resolved and noted as there.
+/// The key the engine gets, and the noted key when `process_cycle_impl`
+/// routes it to Godot to type, with its mapping prefix resolved and noted
+/// as there. Shift+Enter is Godot's new line, as from 4.7.
 fn host_types(
     entry: &mut Entry<'_, MockHost>,
     key: vim_core::keymap::KeyEvent,
-) -> Option<crate::controller::route::HostKeyClass> {
+) -> (
+    vim_core::keymap::KeyEvent,
+    Option<crate::state::sync::NotedKey>,
+) {
     use crate::controller::route::{self, Decision, KeyRoute};
+    let godot = route::GodotFacts {
+        text_action: route::is_shift_enter(key),
+        ..route::GodotFacts::default()
+    };
     let claim = route::resolve_host_prefix(entry.engine_mut(), key);
     let host = entry.host();
     let mut facts = route::RouteFacts::read(
         entry.engine(),
         key,
         &std::collections::HashSet::new(),
-        route::GodotFacts::default(),
+        godot,
         true,
         Some((host.text(), host.cursor_offset())),
+        false,
     );
     facts.extra_carets = host.editor.get_caret_count() > 1;
     if let Some(claim) = claim {
         facts.claim = claim;
     }
     let Decision::Route(decided) = route::route_key(&facts) else {
-        return None;
+        return (key, None);
     };
     let route = route::note_prefix(entry.engine_mut(), &facts, decided);
     let caret = entry.host().port().caret();
@@ -1391,14 +1400,18 @@ fn host_types(
         .shell_state()
         .trace_mut()
         .push(crate::controller::trace::record(&facts, route, caret));
-    match route {
-        KeyRoute::HostTypes(class) => Some(class),
+    let typed = match route {
+        KeyRoute::HostTypes(class) => Some(crate::state::sync::NotedKey {
+            key: facts.key,
+            class,
+        }),
         KeyRoute::Godot | KeyRoute::Swallow => {
             entry.engine_mut().commit_host_prefix();
             None
         }
         KeyRoute::Engine => None,
-    }
+    };
+    (route::engine_key(&facts), typed)
 }
 
 /// What Godot does with a key it is given in Insert mode: the mock's model

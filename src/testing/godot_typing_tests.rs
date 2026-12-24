@@ -913,6 +913,45 @@ fn an_edit_godot_makes_at_several_carets_is_kept() {
     assert_eq!(h.mode(), Mode::Insert);
 }
 
+/// Shift+Enter that Godot 4.7+ binds to its new line is Enter to a macro,
+/// `.`, a count, a mapping and an abbreviation.
+#[test]
+fn shift_enter_replays_as_enter() {
+    for enter in ["<CR>", "<S-CR>"] {
+        let run = |config: &str, keys: &str| {
+            let mut h = Harness::godot_typing_with(config, "ab cd\nef gh\nlast");
+            h.type_keys(&keys.replace("<E>", enter));
+            h.text()
+        };
+        for keys in ["qaA<E>x<Esc>qG@a", "A<E>x<Esc>G."] {
+            assert_eq!(run("", keys), "ab cd\nx\nef gh\nlast\nx", "{enter} {keys}");
+        }
+        assert_eq!(
+            run("", "2A<E>x<Esc>"),
+            "ab cd\nx\nx\nef gh\nlast",
+            "{enter}"
+        );
+        assert_eq!(
+            run("inoremap <CR> Z", "A<E>x"),
+            "ab cdZx\nef gh\nlast",
+            "{enter}"
+        );
+        assert_eq!(
+            run("iabbrev teh the", "A teh<E>x"),
+            "ab cd the\nx\nef gh\nlast",
+            "{enter}"
+        );
+    }
+}
+
+/// A mapping of Shift+Enter itself comes first, also as a later key.
+#[test]
+fn a_mapping_of_shift_enter_runs() {
+    let mut h = Harness::godot_typing_with("inoremap <S-CR> Z\ninoremap j<S-CR> Y", "ab");
+    h.type_keys("Ax<S-CR>j<S-CR><CR>");
+    assert_eq!(h.text(), "abxZY\n");
+}
+
 /// Shift+Tab after text replays as the key: a level off the replay's line,
 /// whose text stays.
 #[test]

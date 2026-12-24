@@ -100,7 +100,8 @@ What you may notice, as keys typed live:
 - Ctrl+Z while you type takes back the typed run, and after Esc the whole
   Insert, not one piece of it.
 - Shift+Enter is Vim's Enter on Godot 4.5 and 4.6, where Godot binds it to
-  nothing, and Godot's own new line on 4.7 and later.
+  nothing, and Godot's own new line on 4.7 and later. A macro, `.`, a count
+  and a mapping of `<CR>` take it as Enter on every version.
 
 Fixed on the Vim side of Insert:
 
