@@ -517,9 +517,9 @@ and `:%norm` and `:g` run on it too.
 
 | Command | Description |
 |---------|-------------|
-| `:earlier {N}` / `:earlier {time}` | Travel backward in undo tree (count, time, or save-based) |
-| `:later {N}` / `:later {time}` | Travel forward in undo tree |
-| `:undolist` | Show undo history |
+| `:earlier {N}` / `:earlier {time}` | Go back in the undo tree by changes, time or file saves ([details](#undo-tree)) |
+| `:later {N}` / `:later {time}` | Go forward in the undo tree |
+| `:undolist` | List the branches of the undo tree, with the time of each one's last change |
 
 ### Buffers and Tabs
 
@@ -587,16 +587,26 @@ Undo, redo, and time-based navigation.
 |---------------|--------|
 | `u` | Undo |
 | `Ctrl-R` | Redo |
-| `g-` | Move to the previous state in the undo tree; `{count}g-` for N steps |
-| `g+` | Move to the next state in the undo tree; `{count}g+` for N steps |
-| `:earlier {N}` | Go back N changes |
+| `g-` | Go to the text before, over all branches; `{count}g-` for N changes |
+| `g+` | Go to the text after, over all branches; `{count}g+` for N changes |
+| `:undo {N}` | Go to the text after change N, on any branch; `:undo 0` to the original text |
+| `:earlier {N}` | Go back N changes, as `g-` |
 | `:earlier {N}s` / `{N}m` / `{N}h` | Go back by time (seconds, minutes, hours) |
-| `:earlier {N}f` | Go back N file saves: Ctrl+S, Save All, autosave, `:w`, and a tab saved while another was current each count; reloads, `:q!` and `:e!` do not |
-| `:later {N}` | Go forward N changes |
+| `:earlier {N}f` | Go back N file saves: Ctrl+S, Save All, autosave, `:w`, and a tab saved while another was current each count; reloads, `:q!` and `:e!` do not. With no save that far back, go to the original text |
+| `:later {N}` | Go forward N changes, as `g+` |
 | `:later {N}s` / `{N}m` / `{N}h` | Go forward by time |
 | `:later {N}f` | Go forward N file saves |
-| `:undolist` | Display undo history |
+| `:undolist` | List the branches: the number of each one's last change, how many changes lead to it, and its time of day |
 | `:undotree` | Draw the undo tree |
+
+- After `g-`, `g+`, `:undo {N}`, `:earlier` or `:later`, `u` and `Ctrl-R` stay
+  on the branch you are on.
+- The message names the change you are at: `2 changes; before #1`.
+- Times are those of this session. As in Vim, `:earlier 10s` counts back from
+  your last change, or from the last one undone, and goes to the change closest
+  to that time.
+- A session that goes past midnight counts on: `:undolist` shows five past
+  midnight as `24:05:00`.
 
 ---
 
@@ -921,6 +931,7 @@ Godot-specific ex-commands, in addition to standard Vim commands.
 | `:perf gate` | | Check the counters since `:perf reset`: at most one whole-text read per key Godot typed, and no whole-text copy for keys the engine ran from a mapping |
 | `:vimdebug` | | Toggle debug annotations |
 | `:vimdebug trace [clear]` | | Print the last 512 keys to Output: each key's route, the mapping prefix it starts and who holds it, the version Godot was given it at, what the pull after it found, and the caret before and after; `clear` empties the list |
+| `:vimdebug clock [+N]` | | Show the time new changes get in `:undolist`; `+N` moves it N seconds on for this editor run, to try `:earlier 10s` without waiting |
 | `:vimdebug engineinsert [on\|off]` | | `on` lets the engine type Insert mode, as 1.x did, and `off` gives it back to Godot, from the next Insert entry, for this editor run; with no argument, show the choice and its sources. The hidden Editor Setting `plugins/GodotVim/debug/engine_insert` (stored per Godot minor) sets it for later runs. Both are removed in 2.1.0 ([details](#when-a-key-does-the-wrong-thing)) |
 | `gd` | | Go to the definition of the symbol under the cursor |
 | `K` | | Show Godot's documentation tooltip for the symbol under the cursor |

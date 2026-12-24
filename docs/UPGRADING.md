@@ -3,6 +3,37 @@
 Notes for people arriving from an older release. Nothing here applies to a
 fresh install.
 
+## From v2.0.x
+
+**`:undo N`, `g-`, `g+`, `:earlier` and `:later` go over all undo branches**, as
+in Vim. After `x`, `u`, then `w` and `x`, 2.0.0 had no way back to the first
+`x`: `g-` went to the original text, and `:undo 1` stayed on the second `x`. Now
+both go to the first `x`. `u` and `Ctrl-R` then stay on the branch you are on.
+
+**Their messages name the change you are at**: `2 changes; before #1`, where
+2.0.0 said `2 changes; before`, and `2 changes; after #1` for `:undo 1`, where it
+said `undo #1`. `g-` at the original text says `0 changes; before #1`, not
+`Already at oldest change`.
+
+**`` `] `` after an undo or a redo of several lines goes to the start of the
+last line changed**, as in Vim. 2.0.0 could stop inside it or on the line after.
+
+**`:m` is one undo step and keeps the caret's column.** In 2.0.0 the first `u`
+left the line in both places, and the caret went to column 0.
+
+**`:undojoin` joins changes.** `:undojoin | normal x`, or an `:undojoin` in a
+mapping or a macro, adds to the change before it, so one `u` takes back both. It
+did nothing in 2.0.0. A key you type afterwards starts a change of its own, as in
+Vim.
+
+**Insert `<C-o><Esc>` goes back to Insert**, as in Vim. 2.0.0 ended in Normal
+mode.
+
+**`:earlier 10s`, `5m` and `1h` work, and so does `:later` with a time.** In
+2.0.0 they moved nothing. `:undolist` shows the time of day of each change.
+`:earlier 1f` in a script not saved yet goes to the original text, where 2.0.0
+answered `Already at oldest change`.
+
 ## From v1.11.1
 
 2.0 changes who types in Insert mode and which side gets a key both Vim and
