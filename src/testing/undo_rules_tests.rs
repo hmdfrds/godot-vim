@@ -68,6 +68,20 @@ fn u_after_an_append_puts_the_caret_on_the_last_character() {
     assert_eq!(h.caret(), (1, 0), "an empty line");
 }
 
+/// Insert goes on after `<C-o>u`, so its caret may stay after the last
+/// character (`restart_edit`).
+#[test]
+fn insert_ctrl_o_u_keeps_the_caret_after_the_line() {
+    for text in ["foo\nbaz\nend", "foo\nbaz"] {
+        let mut h = Harness::new(text);
+        h.feed("jAqux<C-o>u");
+        assert_eq!((h.text().as_str(), h.mode()), (text, Mode::Insert));
+        assert_eq!(h.caret(), (1, 3), "{text:?}");
+        h.feed("Z<Esc>");
+        assert_eq!(h.line(1), "bazZ");
+    }
+}
+
 /// Insert `<C-o>` runs one command in Normal while the Insert group stays
 /// open: the host keeps the session's start text.
 #[test]
