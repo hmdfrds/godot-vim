@@ -92,7 +92,6 @@
 4.5-stable::st-flat-first-dot d66e1782   # the engine types Insert (1.x route): Shift+Tab on a line with no indent changes nothing, so . has no key to repeat
 4.5-stable::un-cgu-ctrlz 672e338c   # the engine types Insert (1.x route): Godot's Ctrl+Z in Insert after cgu takes back one character, not the typing
 4.5-stable::un-godot-undo-inside 69ec4a5d   # the engine types Insert (1.x route): Godot's undo in Insert takes back one character, not foo
-4.5-stable::undo-insert-session 85cd9be1   # u after an append leaves the caret past the end of the line instead of on its last character
 4.5-stable::x-ctrlz-insert 24640941   # the engine types Insert (1.x route): Godot's Ctrl+Z in Insert does not take back the Insert's typing before x
 4.5-stable::x-ctrlz-insert-session-fast f82d3186   # the engine types Insert (1.x route): Godot's Ctrl+Z in Insert does not take back the Insert's typing (foo ba left)
 4.5-stable::x-docstring-bs 1df1e35c   # the engine types Insert (1.x route): Backspace after a docstring pair leaves "" where Godot removes the pair, and no popup
@@ -193,7 +192,6 @@
 4.6.3-stable::st-flat-first-dot d66e1782   # the engine types Insert (1.x route): Shift+Tab on a line with no indent changes nothing, so . has no key to repeat
 4.6.3-stable::un-cgu-ctrlz 672e338c   # the engine types Insert (1.x route): Godot's Ctrl+Z in Insert after cgu takes back one character, not the typing
 4.6.3-stable::un-godot-undo-inside 69ec4a5d   # the engine types Insert (1.x route): Godot's undo in Insert takes back one character, not foo
-4.6.3-stable::undo-insert-session 85cd9be1   # u after an append leaves the caret past the end of the line instead of on its last character
 4.6.3-stable::x-ctrlz-insert 24640941   # the engine types Insert (1.x route): Godot's Ctrl+Z in Insert does not take back the Insert's typing before x
 4.6.3-stable::x-ctrlz-insert-session-fast f82d3186   # the engine types Insert (1.x route): Godot's Ctrl+Z in Insert does not take back the Insert's typing (foo ba left)
 4.6.3-stable::x-docstring-bs 1df1e35c   # the engine types Insert (1.x route): Backspace after a docstring pair leaves "" where Godot removes the pair, and no popup
@@ -295,7 +293,6 @@
 4.7.2-stable::st-flat-first-dot d66e1782   # the engine types Insert (1.x route): Shift+Tab on a line with no indent changes nothing, so . has no key to repeat
 4.7.2-stable::un-cgu-ctrlz 672e338c   # the engine types Insert (1.x route): Godot's Ctrl+Z in Insert after cgu takes back one character, not the typing
 4.7.2-stable::un-godot-undo-inside 69ec4a5d   # the engine types Insert (1.x route): Godot's undo in Insert takes back one character, not foo
-4.7.2-stable::undo-insert-session 85cd9be1   # u after an append leaves the caret past the end of the line instead of on its last character
 4.7.2-stable::x-ctrlz-insert 24640941   # the engine types Insert (1.x route): Godot's Ctrl+Z in Insert does not take back the Insert's typing before x
 4.7.2-stable::x-ctrlz-insert-session-fast f82d3186   # the engine types Insert (1.x route): Godot's Ctrl+Z in Insert does not take back the Insert's typing (foo ba left)
 4.7.2-stable::x-docstring-bs 1df1e35c   # the engine types Insert (1.x route): Backspace after a docstring pair leaves "" where Godot removes the pair, and no popup
@@ -397,7 +394,6 @@
 4.8-stable::st-flat-first-dot d66e1782   # the engine types Insert (1.x route): Shift+Tab on a line with no indent changes nothing, so . has no key to repeat
 4.8-stable::un-cgu-ctrlz 672e338c   # the engine types Insert (1.x route): Godot's Ctrl+Z in Insert after cgu takes back one character, not the typing
 4.8-stable::un-godot-undo-inside 69ec4a5d   # the engine types Insert (1.x route): Godot's undo in Insert takes back one character, not foo
-4.8-stable::undo-insert-session 85cd9be1   # u after an append leaves the caret past the end of the line instead of on its last character
 4.8-stable::x-ctrlz-insert 24640941   # the engine types Insert (1.x route): Godot's Ctrl+Z in Insert does not take back the Insert's typing before x
 4.8-stable::x-ctrlz-insert-session-fast f82d3186   # the engine types Insert (1.x route): Godot's Ctrl+Z in Insert does not take back the Insert's typing (foo ba left)
 4.8-stable::x-docstring-bs 1df1e35c   # the engine types Insert (1.x route): Backspace after a docstring pair leaves "" where Godot removes the pair, and no popup

@@ -418,6 +418,9 @@ pub(crate) fn dispatch(
     // A Vim undo boundary in this pass: Godot's next edit must not join
     // an action open before it.
     let mut undo_boundary = false;
+    let into_insert = effects.iter().any(
+        |e| matches!(e, Effect::SetMode { mode, .. } if mode.is_insert() || mode.is_replace()),
+    );
 
     for effect in effects {
         match effect {
@@ -566,7 +569,7 @@ pub(crate) fn dispatch(
 
         // Place the undo carets deferred from Phase 1.
         if let Some(ref cursors) = deferred_undo_cursors {
-            undo::place_undo_caret(editor, &text, cursors, scrolloff);
+            undo::place_undo_caret(editor, &text, cursors, into_insert, scrolloff);
         }
 
         // Debug-only: verify the Cow mirror matches CodeEdit after Phase 2.

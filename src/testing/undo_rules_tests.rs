@@ -43,6 +43,31 @@ fn u_after_a_macro_that_only_moves_undoes_the_change_before_it() {
     assert_eq!(h.caret(), (0, 0));
 }
 
+/// The session began after the last character, where Normal has no caret
+/// (undo.c `u_undoredo()`, `check_cursor()`).
+#[test]
+fn u_after_an_append_puts_the_caret_on_the_last_character() {
+    for (keys, text) in [
+        ("x", "foo\nba\nend"),
+        ("iZ<Esc>", "foo\nbaZz\nend"),
+        ("ciwZ<Esc>", "foo\nZ\nend"),
+        ("vd", "foo\nba\nend"),
+        ("rZ", "foo\nbaZ\nend"),
+    ] {
+        let mut h = Harness::new("foo\nbaz\nend");
+        h.feed("jAqux<Esc>u");
+        assert_eq!((h.caret(), h.engine_cursor()), ((1, 2), (1, 2)));
+        h.feed(keys);
+        assert_eq!(h.text(), text, "{keys}");
+    }
+    let mut h = Harness::new("a\u{e9}");
+    h.feed("Aqux<Esc>u");
+    assert_eq!(h.caret(), (0, 1), "a character of two bytes");
+    let mut h = Harness::new("a\n\nb");
+    h.feed("jAqux<Esc>u");
+    assert_eq!(h.caret(), (1, 0), "an empty line");
+}
+
 /// Insert `<C-o>` runs one command in Normal while the Insert group stays
 /// open: the host keeps the session's start text.
 #[test]
