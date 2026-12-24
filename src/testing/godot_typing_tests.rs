@@ -952,6 +952,24 @@ fn a_mapping_of_shift_enter_runs() {
     assert_eq!(h.text(), "abxZY\n");
 }
 
+/// The engine holds a mapping prefix with a line break in it, so the
+/// completed mapping leaves none.
+#[test]
+fn a_mapping_that_starts_with_enter_leaves_no_line_break() {
+    for (config, keys) in [
+        ("inoremap <CR>q Z", "A<CR>q"),
+        ("inoremap <CR>q Z", "A<S-CR>q"),
+        ("inoremap j<CR>q Z", "Aj<CR>q"),
+    ] {
+        let mut h = Harness::godot_typing_with(config, "ab\ncd");
+        h.type_keys(keys);
+        assert_eq!(h.text(), "abZ\ncd", "{config}: {keys}");
+    }
+    let mut h = Harness::godot_typing_with("inoremap <CR>q Z", "ab\ncd");
+    h.type_keys("A<CR>x<Esc>");
+    assert_eq!(h.text(), "ab\nx\ncd");
+}
+
 /// Shift+Tab after text replays as the key: a level off the replay's line,
 /// whose text stays.
 #[test]

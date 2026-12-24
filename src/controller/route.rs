@@ -342,9 +342,14 @@ pub(crate) fn decide(f: &RouteFacts) -> (Decision, Rule) {
 }
 
 /// A `KeyClaim::Prefix` key Godot can type now: one caret, Insert, host
-/// typing on. With extra carets the engine holds it, as before.
+/// typing on. With extra carets the engine holds it, and Enter always: the
+/// engine takes back characters of one line only.
 fn types_prefix(f: &RouteFacts) -> bool {
-    f.claim == KeyClaim::Prefix && f.mode.is_insert() && f.native_insert && !f.extra_carets
+    f.claim == KeyClaim::Prefix
+        && f.key.key() != Key::Enter
+        && f.mode.is_insert()
+        && f.native_insert
+        && !f.extra_carets
 }
 
 /// A prefix Godot typed meets `facts.key`: the engine resolves it (vim-core

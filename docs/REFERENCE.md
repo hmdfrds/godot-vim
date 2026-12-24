@@ -345,7 +345,7 @@ GodotVim asks these in order, and the first that applies decides:
 - Esc, Ctrl+C and Ctrl+[ skip 8, and Vim Keys Priority does not apply to
   them.
 - The first key of an Insert mapping is the exception to 1 and 3: Godot types
-  it at once.
+  it at once, unless it is Enter.
 - A popup key ends a mapping that is waiting for more keys.
 - With the script editor floating in its own window, Godot's line operations
   (Move Up, Move Down, Delete Line, Duplicate Selection, Duplicate Lines, and
