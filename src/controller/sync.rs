@@ -26,6 +26,7 @@ use crate::bridge::code_edit_ext::CodeEditExt;
 use crate::bridge::codec::{self, LineIndex};
 use crate::bridge::godot_host::GodotHost;
 use crate::state::sync::{AgreedView, HostNote, HostSync, NotedKey, SavedPoint, SyncRecord};
+use crate::state::undo_clock::WallTime;
 use crate::state::ShellState;
 
 /// Godot's `TextEdit::SelectionMode`.
@@ -90,6 +91,8 @@ pub(crate) trait SyncHost: VimHost + Document {
     /// An entry begins: nothing the undo store recorded before is this
     /// entry's, and no undo walk is.
     fn begin_undo_entry(&mut self);
+    /// The system's time, read nowhere else.
+    fn wall_time(&self) -> WallTime;
     /// The version of the text cache, which is the agreed text.
     fn agreed_version(&self) -> u32;
     fn set_agreed_version(&mut self, version: u32);
@@ -259,6 +262,10 @@ pub(crate) fn begin_entry<H: SyncHost>(
     let host = session.host_mut();
     host.host_sync().cursor_written = None;
     host.begin_undo_entry();
+    let now = host.wall_time();
+    let now = host.shell_state().undo_clock_mut().tick(now);
+    // Before the pull, which records nodes too.
+    session.engine_mut().set_undo_timestamp(now);
     let mut entry = Entry {
         session,
         nested: false,
@@ -1434,6 +1441,20 @@ impl SyncHost for GodotHost {
     fn begin_undo_entry(&mut self) {
         let editor_id = self.editor_id();
         self.state_mut().buffer(editor_id).begin_undo_entry();
+    }
+
+    fn wall_time(&self) -> WallTime {
+        let time = godot::classes::Time::singleton();
+        let clock = time.get_time_dict_from_system();
+        let part = |name: &str| {
+            let value = clock.get(name).and_then(|v| v.try_to::<i64>().ok());
+            value.and_then(|v| u64::try_from(v).ok()).unwrap_or(0)
+        };
+        WallTime {
+            // Saturates: a clock before 1970 reads 0.
+            unix: time.get_unix_time_from_system() as u64,
+            of_day: part("hour") * 3600 + part("minute") * 60 + part("second"),
+        }
     }
 
     fn agreed_version(&self) -> u32 {

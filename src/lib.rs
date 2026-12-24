@@ -358,6 +358,23 @@ mod tests {
         );
     }
 
+    /// Undo nodes get their time in one place, `begin_entry`, before its pull
+    /// records any.
+    #[test]
+    fn the_undo_time_is_set_once_before_the_pull() {
+        let needle = ["set_undo", "_timestamp("].concat();
+        let sites: Vec<String> = rust_sources()
+            .into_iter()
+            .filter(|(path, _)| !path.components().any(|c| c.as_os_str() == "testing"))
+            .flat_map(|(path, src)| vec![path.display().to_string(); src.matches(&needle).count()])
+            .collect();
+        assert_eq!(sites.len(), 1, "{sites:?}");
+        let src = include_str!("controller/sync.rs");
+        let entry = &src[src.find("fn begin_entry<").expect("begin_entry")..];
+        let set = entry.find(&needle).expect("the time is set");
+        assert!(set < entry.find("= pull(").expect("the pull"));
+    }
+
     /// A key is routed on the state its entry pulled: the entry opens
     /// before the overlay plan is built and before `route_key()` runs, the
     /// plan is built only from what the entry pulled, and `route_key()` is
