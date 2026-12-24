@@ -27,10 +27,16 @@ Godot use. No setting is renamed or removed.
   the line grows again, the mark is back at its column.
 - **`dw` on the only word of an indented line keeps the indent** also when the
   next line is empty. 1.11.1 took the indent too.
+- **`daw`, `caw`, `diw` and `ciw` keep the line break.** `daw` and `caw` on the
+  last word of a line, and `diw` and `ciw` on spaces at the end of a line or on
+  a line of only spaces, joined the next line to it in 1.11.1.
 - **`>w` on the last word of a line indents that line only.** 1.11.1 also
   indented the next line if that one was indented.
 - **`u` after an append puts the caret on the line's last character.** 1.11.1
-  left it after the line, so a `vd` then joined the next line.
+  left it after the line, so a `vd` then joined the next line. The same
+  goes for `:undo` and `:earlier`.
+- **`g-` and `g+` take back and bring back an Insert.** 1.11.1 answered
+  "1 change; before" and left the text as it was.
 - **Ctrl-T then Ctrl-U in Insert takes back only what you typed.** On `foo`,
   `A bar<C-t><C-u>` left `fo`.
 - **A Godot key pressed in Insert with several carets keeps its edit.** It
@@ -53,6 +59,10 @@ Godot use. No setting is renamed or removed.
   On `abc`, `A<C-o>x` gives `ab`; 1.11.1 deleted nothing. `A<C-o>~` changes the
   case of the last letter, and on `abc def`, `A<C-o>db` gives `abc f`, where
   1.11.1 gave `abc `.
+- **`ciw` on an empty line enters Insert**, as in Vim. 1.11.1 stayed in Normal
+  mode, so the text you typed next ran as commands.
+- **`:undo 0` leaves the caret at the change undone last**, as in Vim. 1.11.1
+  went to the top of the script.
 - **`w` stops on every empty line**, as in Vim. 1.11.1 skipped every second
   one.
 - **`.` and macros repeat Godot's own editing keys.** Ctrl+Backspace,
@@ -123,6 +133,13 @@ Fixed on the Vim side of Insert:
 - Page Down typed before the completion popup opens moves the caret down a
   page, as in Godot. In 1.11.1 it did not.
 - `<C-o>` followed by an Ex command (`<C-o>:set tw?<CR>`) returns to Insert.
+- `<C-o>u` takes back what you typed before it in the same Insert, and typing
+  goes on from there. 1.11.1 undid nothing.
+- `.`, a count and a macro repeat text typed after Ctrl+X. 1.11.1 left it out.
+- Ctrl+G in Insert uses up the next key, as in Vim. In 1.11.1 a mistyped one
+  took a second Esc to leave Insert.
+- Ctrl+\ Ctrl+N leaves Insert as Esc does, without repeating a count. It did
+  nothing in 1.11.1.
 - `u` takes back an Insert with a `<C-o>` command in steps: the text typed
   after the command, the command, the text before it. On `abc`,
   `ifoo<C-o>xbar<Esc>` gives `foobarbc`, `u` then gives `foobc`, and a second

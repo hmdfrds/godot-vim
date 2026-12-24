@@ -266,6 +266,8 @@ Ctrl+Shift+V is Godot's.
 | `Ctrl-V {char}` | Insert literal character / unicode codepoint |
 | `Ctrl-G u` | Break undo sequence |
 | `Ctrl-G U` | Don't break undo on next cursor movement |
+| `Ctrl-X` | Vim's completion prefix, not Godot's Cut. Text typed after it goes in as usual, except an `s` right after it: that asks for spelling, as in Vim |
+| `Ctrl-\ Ctrl-N` | Leave Insert as Esc does, without repeating a count |
 | `Ctrl-N` | Next completion candidate, opening the popup if closed |
 | `Ctrl-P` | Previous completion candidate, opening the popup if closed |
 | `Ctrl-Space` | Open the completion popup, or query it again: Godot's Completion Query, in Insert, Replace and Virtual Replace, also when Code Complete Enabled is off |
