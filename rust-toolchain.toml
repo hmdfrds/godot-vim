@@ -2,6 +2,6 @@
 # read it, and Dependabot bumps it as a reviewed PR. Cross targets are added
 # per CI job, so a local checkout does not download them.
 [toolchain]
-channel = "1.99.1"
+channel = "1.100.1"
 components = ["rustfmt", "clippy"]
 profile = "minimal"
