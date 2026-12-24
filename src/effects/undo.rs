@@ -26,8 +26,10 @@ pub(crate) fn apply_changes(
     }
 }
 
-/// Place the carets of `u` or `<C-r>` from engine-computed byte offsets,
-/// clamped to the text, and follow the primary one keeping `scrolloff`.
+/// Place the carets of `u` or `<C-r>` from engine-computed byte offsets, and
+/// follow the primary one keeping `scrolloff`. A caret after the last
+/// character of its line goes onto it, unless `into_insert` (misc2.c
+/// `check_cursor_col()`, `restart_edit`).
 ///
 /// A closed fold hiding the primary caret's line opens, as Godot's own undo
 /// does (code_edit.cpp `_unhide_carets`). A folded header stays closed: its
@@ -38,20 +40,27 @@ pub(crate) fn place_undo_caret(
     editor: &mut impl FoldCapable,
     new_text: &str,
     cursors: &[vim_core::primitives::Offset],
+    into_insert: bool,
     scrolloff: i32,
 ) {
     let Some((primary, secondary)) = cursors.split_first() else {
         return;
     };
     let line_index = LineIndex::new(new_text);
-    // The empty line after a final line break is a line of its own.
-    let last = if new_text.ends_with('\n') {
-        new_text.len()
-    } else {
-        new_text.len().saturating_sub(1)
-    };
     let pos = |offset: &vim_core::primitives::Offset| {
-        line_index.byte_to_line_col(new_text, offset.get().min(last))
+        let at = new_text.floor_char_boundary(offset.get());
+        let before = new_text[..at].char_indices().next_back();
+        let at = match before {
+            Some((last, c))
+                if !into_insert
+                    && c != '\n'
+                    && matches!(new_text.as_bytes().get(at), None | Some(b'\n')) =>
+            {
+                last
+            }
+            _ => at,
+        };
+        line_index.byte_to_line_col(new_text, at)
     };
 
     editor.remove_secondary_carets();

@@ -428,9 +428,37 @@ fn undo_clamps_cursor_beyond_text_length() {
         "caret column should be within text bounds, got {}",
         col
     );
-    // The clamped offset is min(9999, 2-1) = 1 -> line 0, col 1.
     assert_eq!(line, 0);
     assert_eq!(col, 1);
+}
+
+// ── The caret after the last character ─────────────────────────────────
+
+/// Normal has no caret there; an Insert that restarts after `<C-o>u` does
+/// (misc2.c `check_cursor_col()`).
+#[test]
+fn undo_to_the_end_of_a_line_keeps_that_caret_for_insert_only() {
+    use vim_core::primitives::Mode;
+    for (text, mode, col) in [
+        ("ab\ncd", Mode::Normal, 1),
+        ("ab\ncd", Mode::Insert, 2),
+        ("ab\ncd", Mode::Replace, 2),
+        ("ab", Mode::Normal, 1),
+        ("ab", Mode::Insert, 2),
+    ] {
+        let mut mock = MockTextEdit::new(text);
+        let mut ctx = DispatchCtx::new();
+        ctx.dispatch(
+            &mut mock,
+            effects![begin_undo; insert(2, "xy"); set_cursor(3); end_undo(1)],
+        );
+        let mut undo = effects![undo_steps(1, 2)];
+        undo.push(vim_core::effects::Effect::set_mode(mode));
+        ctx.dispatch(&mut mock, undo);
+        assert_editor!(mock, text: text);
+        let caret = (mock.get_caret_line(), mock.get_caret_column());
+        assert_eq!(caret, (0, col), "{text:?} {mode:?}");
+    }
 }
 
 // ── The empty line after a final line break is a line ──────────────────
