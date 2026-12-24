@@ -183,7 +183,7 @@ time, on the line the repeat is on:
 | characters, Backspace, Tab, Shift+Tab, Ctrl+Backspace, Ctrl+Delete, Ctrl+Enter, Ctrl+Shift+Enter, Move Up, Move Down, Delete Line, Duplicate Selection, Duplicate Lines | Godot types it, by the shortcut it has now |
 | Enter, Shift+Enter, `o`, `O`, Home, Left, Right | the engine types it by Godot's rules |
 | Delete, the other caret keys, Vim's Ctrl keys | the engine types it by Vim's rules: Up and Down go by text line, Page Up and Page Down by Vim's page |
-| Join Lines, Cut (Shift+Delete) | nobody can type it, and the repeat stops |
+| Join Lines, Cut (Shift+Delete), Convert Indent to Spaces, Convert Indent to Tabs, Shift+keypad 5 | nobody can type it, and the repeat stops |
 
 A repeat that stops says `Replay stopped: <S-Del> needs the host` ("the host"
 is Godot). The text typed so far stays, Insert ends, and the rest of the keys
@@ -228,6 +228,18 @@ To have the engine type all of Insert mode, see
 - In a repeat, `Ctrl-Left` and `Ctrl-Right` go by Vim's words, which can stop
   at another column than Godot's. A selection made with Ctrl+Shift+Left or
   Ctrl+Shift+Right is repeated as a number of characters, not as words.
+- In a macro, Ctrl+Home and Ctrl+End go as many lines up or down as when
+  recorded, not to the start or end of the text.
+- A selection made with Ctrl+Shift+Home, Ctrl+Shift+End, Shift+Page Up or
+  Shift+Page Down is repeated over as many lines as when recorded.
+- After Caret Add Above or Caret Add Below (Ctrl+Shift+Up, Ctrl+Shift+Down), a
+  macro and `.` type at one caret only.
+- Convert Indent to Spaces, Convert Indent to Tabs and Shift+keypad 5 stop a
+  repeat, as Join Lines does.
+- A word selected with Select Word Under Caret (Alt+G) is repeated as that
+  number of characters, not as the word.
+- After Skip Selection for Next Occurrence (Ctrl+Alt+D), a macro goes as many
+  lines down as when recorded, not to the next occurrence of the word.
 - Down or Up after End goes to the end of the line in a macro, as in Vim.
   Typed, it goes to the column End reached, as in Godot.
 - `<C-o>dd` keeps the caret's column where Vim goes to the first non-blank.
@@ -335,7 +347,7 @@ GodotVim asks these in order, and the first that applies decides:
 | 4 | [`:sethandler`](#sethandler) names it in this mode | the side it names |
 | 5 | It is in **Passthrough Keys** | Godot |
 | 6 | Completion Query (Ctrl+Space) in Insert or Replace | the popup |
-| 7 | Shift+Enter in Insert | the same side as Enter, as the same key: Vim on Godot 4.5 and 4.6, Godot on 4.7 and later |
+| 7 | Shift+Enter in Insert | the same as Enter: Godot types it on 4.7 and later, Vim's engine on 4.5 and 4.6 and with `:vimdebug engineinsert on` |
 | 8 | A shortcut you assigned in **Editor Settings > Shortcuts** | Godot |
 | 9 | An F key, or a key with Meta | Godot |
 | 10 | Vim uses it | Vim. With **Vim Keys Priority** off, Godot if Godot binds it too |
