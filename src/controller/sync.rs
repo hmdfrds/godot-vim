@@ -750,6 +750,16 @@ fn noted_caret_step<H: SyncHost>(
         return false;
     };
     let stayed = session.host().port().caret() == n_caret;
+    if stayed && !popup && is_dedent(typed.key) && session.engine().mode().is_insert() {
+        // Nothing to take off this line; the replay's line may have some.
+        let at = Offset::new(session.host().cursor_offset());
+        let edit = ExternalEdit::new(Range::new(at, at), "", at, ExternalEditKind::Typed);
+        let _ =
+            session
+                .engine_mut()
+                .reconcile_edit_over_selection(edit, typed.key, Range::new(at, at));
+        return true;
+    }
     if stayed && !counts_unmoved(typed.key, popup) {
         return false;
     }
@@ -780,6 +790,11 @@ fn noted_caret_step<H: SyncHost>(
     }
     follow_host_caret(session, HostCursorCause::Key(typed.key));
     true
+}
+
+fn is_dedent(key: KeyEvent) -> bool {
+    use vim_core::keymap::{Key, Modifiers};
+    key.key() == Key::Tab && key.modifiers() == Modifiers::SHIFT
 }
 
 /// Whether a key that left the caret where it was still counts as typed.
@@ -985,6 +1000,7 @@ fn reconcile_typed<H: SyncHost>(
     lines: Option<(usize, usize)>,
 ) {
     let old = session.host().text().to_owned();
+    let caret_before = Offset::new(session.host().cursor_offset());
     let (line, col) = session.host().port().caret();
     let live_index = LineIndex::new(&live);
     let caret_after = live_index.line_col_to_byte(&live, line, col);
@@ -1041,7 +1057,17 @@ fn reconcile_typed<H: SyncHost>(
                 || typed_span(&old, &live, caret_after),
                 |(start, end)| (start, end, start),
             );
-            let _ = engine.reconcile_typed_edit(edit(start, old_end, &live[start..new_end]), key);
+            let edit = edit(start, old_end, &live[start..new_end]);
+            let blank = |s: &str| s.bytes().all(|b| b == b' ' || b == b'\t');
+            if is_dedent(key) && !blank(&old[start..old_end]) {
+                // Shift+Tab after text: the span from the line's start to the
+                // caret would be recorded as text. Over an empty selection
+                // the key itself is.
+                let at = Range::new(caret_before, caret_before);
+                let _ = engine.reconcile_edit_over_selection(edit, key, at);
+            } else {
+                let _ = engine.reconcile_typed_edit(edit, key);
+            }
         }
     }
     // The host made the edit: the effects that are left describe it again.

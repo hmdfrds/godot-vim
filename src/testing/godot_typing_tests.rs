@@ -912,3 +912,28 @@ fn an_edit_godot_makes_at_several_carets_is_kept() {
     assert_eq!((h.caret(), h.engine_cursor()), ((0, 0), (0, 0)));
     assert_eq!(h.mode(), Mode::Insert);
 }
+
+/// Shift+Tab after text replays as the key: a level off the replay's line,
+/// whose text stays.
+#[test]
+fn shift_tab_after_text_replays_as_the_key() {
+    for (text, keys, after) in [
+        ("\tab\n\t\tcd e\nf", "A<S-Tab>x<Esc>j.", "abx\n\tcd ex\nf"),
+        (
+            "\tab\n\t\tcd e\nf",
+            "qaA<S-Tab>x<Esc>qj@a",
+            "abx\n\tcd ex\nf",
+        ),
+        ("\tab\nef gh", "A<S-Tab>x<Esc>j.", "abx\nef ghx"),
+        ("\tab\nef gh", "qaA<S-Tab>x<Esc>qj@a", "abx\nef ghx"),
+        ("\t\t\tab", "2A<S-Tab>x<Esc>", "\tabxx"),
+        ("\tab", "2A<S-Tab>x<Esc>", "abxx"),
+        ("\tab\n\tcd", "Ay<S-Tab>x<Esc>j.", "abyx\ncdyx"),
+        ("\tab\n\tcd", "qaAy<S-Tab>x<Esc>qj@a", "abyx\ncdyx"),
+        ("\tab\n\tcd", "Ay<S-Tab>x<Esc>u", "\tab\n\tcd"),
+    ] {
+        let mut h = Harness::godot_typing(text);
+        h.type_keys(keys);
+        assert_eq!(h.text(), after, "{keys} on {text:?}");
+    }
+}
