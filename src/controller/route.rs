@@ -820,6 +820,42 @@ mod tests {
         assert_eq!(facts_with(&off, key, new_line, false).key, key);
     }
 
+    /// Every key Godot's defaults give to editing or to the caret in Insert:
+    /// `InputMap::get_builtins()` (input_map.cpp, the hash in
+    /// scripts/godot-rules.txt tells when it changes) and the script
+    /// editor's shortcuts. A key sent to Godot without a note is missing
+    /// from macros, `.` and counts.
+    #[test]
+    fn godots_text_keys_are_noted_in_insert() {
+        const KEYS: &str = "<CR> <S-CR> <C-CR> <C-S-CR> <Tab> <S-Tab> \
+            <BS> <S-BS> <C-BS> <A-BS> <Del> <C-Del> <A-Del> \
+            <C-x> <S-Del> <C-v> <S-Insert> <C-z> <C-S-z> <C-y> \
+            <Left> <Right> <Up> <Down> <Home> <End> <PageUp> <PageDown> \
+            <C-Left> <C-Right> <A-Left> <A-Right> <C-Home> <C-End> \
+            <S-Left> <S-Right> <S-Up> <S-Down> <S-Home> <S-End> \
+            <S-PageUp> <S-PageDown> <C-S-Left> <C-S-Right> <C-S-Home> <C-S-End> \
+            <C-S-Up> <C-S-Down> <C-a> <A-g> <C-d> <C-A-d> <Insert> \
+            <A-Up> <A-Down> <C-A-Down> <C-S-d> <C-S-k> <C-S-j> <C-k> <C-/> \
+            <C-i> <C-S-i> <C-S-y> <C-S-e> <C-A-t> <A-r> \
+            <S-F4> <S-F5> <S-F6>";
+        // Uppercase, Lowercase and Capitalize: F keys are Godot's in every
+        // mode, and these change nothing without a selection.
+        const LEFT_TO_GODOT: [&str; 3] = ["<S-F4>", "<S-F5>", "<S-F6>"];
+        let engine = engine_in_insert("");
+        let godot = GodotFacts {
+            text_action: true,
+            ..GodotFacts::default()
+        };
+        for name in KEYS.split_whitespace() {
+            let keys = vim_core::execution::parse_keys_from_string(name);
+            let [key] = keys[..] else {
+                panic!("{name} is {keys:?}");
+            };
+            let to_godot = route_key(&facts_with(&engine, key, godot, false)) == GODOT;
+            assert_eq!(to_godot, LEFT_TO_GODOT.contains(&name), "{name}");
+        }
+    }
+
     #[test]
     fn keys_the_engine_claims_go_to_it() {
         let engine = VimEngine::new();

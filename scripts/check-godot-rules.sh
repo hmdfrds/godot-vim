@@ -49,7 +49,7 @@ body() {
     !on && index($0, fn "(") && $0 ~ /^[A-Za-z_]/ {
       head = substr($0, 1, index($0, fn "(") - 1)
       # A constructor has no return type before its name.
-      if (head ~ /^[A-Za-z0-9_:<>*& ]*[ *&]$/ || (ctor && head == "")) on = 1
+      if (head ~ /^[A-Za-z0-9_:<>*&, ]*[ *&]$/ || (ctor && head == "")) on = 1
     }
     on { print }
     on && $0 == "}" { done = 1 }'
@@ -109,6 +109,9 @@ ${#changed[@]} rule function(s) changed at $TAG. Before storing its hashes, on
 a Godot $TAG binary BIN:
   1. read each change and port it to src/bridge/godot_rules.rs or the
      mock's typing model (src/testing/mock_text_edit/godot_types.rs);
+     for InputMap::get_builtins, put a new text key in the list of
+     godots_text_keys_are_noted_in_insert (src/controller/route.rs) and
+     give it a macro row;
   2. re-record the corpus: scripts/godot-suite.sh --godot BIN --corpus,
      then run cargo test (the corpus replay must stay green);
   3. run the rp- rows: scripts/godot-suite.sh --godot BIN --only $rows
