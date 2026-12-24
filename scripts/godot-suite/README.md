@@ -125,7 +125,7 @@ Harness steps, none of them a Vim key name:
 | `<now>` | the next key goes out in the same frame as the step before it |
 | `<same>` | the key before it is pressed and released at once, and the next key goes out in the same frame: `a<same>b<same>c` reaches Godot as one frame, so no deferred signal runs between the keys |
 | `<set:NAME>` | apply `sets[NAME]`, wait 90 frames, then notify every node of the change, as the Settings dialog does; `plugins/GodotVim/enabled` off and on runs godot-vim's disable and enable |
-| `<reopen>` | open `main.gd` again, as a double click in the FileSystem dock does, and wait for godot-vim to attach; later steps and snapshots use that tab (`gd` cases only) |
+| `<reopen>` | open `main.gd` again, as a double click in the FileSystem dock does, and wait for godot-vim to attach unless a `<set:NAME>` turned it off; later steps and snapshots use that tab (`gd` cases only) |
 | `<away>` | switch the script editor to `res://two.gd` (fixture `save-two`) and focus it, so godot-vim detaches from `main.gd`; `<reopen>` comes back (`gd` cases only) |
 | `<E-key>` | the key as a key-repeat event |
 | `<undo>`, `<redo>` | `CodeEdit.undo()`, `redo()`, as Edit > Undo and the context menu call them |

@@ -494,7 +494,7 @@ func _reopen() -> String:
 		return "<reopen>: no CodeEdit holds main.gd"
 	ce.grab_focus()
 	await _frames(5)
-	if _variant == "plugin":
+	if _variant == "plugin" and EditorInterface.get_editor_settings().get_setting("plugins/GodotVim/enabled"):
 		var deadline := Time.get_ticks_msec() + WAIT_MS
 		while _bar() == null:
 			if Time.get_ticks_msec() > deadline:
