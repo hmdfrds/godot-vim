@@ -1111,7 +1111,7 @@ fn lines_godot_removed(
 /// The changed span, placed to end at the caret Godot left: a key types
 /// before the caret, and Backspace deletes before it. Start, end in `old`,
 /// end in `new`.
-fn typed_span(old: &str, new: &str, caret_after: usize) -> (usize, usize, usize) {
+pub(crate) fn typed_span(old: &str, new: &str, caret_after: usize) -> (usize, usize, usize) {
     let caret_after = caret_after.min(new.len());
     let mut suffix = old
         .bytes()

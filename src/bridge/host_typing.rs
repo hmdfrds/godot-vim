@@ -24,6 +24,7 @@ use vim_core::primitives::{Offset, Range};
 use vim_core::state::SelectionEnd;
 
 use crate::controller::bindings::{same_key, Combo, LineOp};
+use crate::controller::sync::typed_span;
 
 /// Where the key that runs the engine came from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -176,8 +177,11 @@ pub(crate) fn type_key<P: TypingPort + ?Sized>(
         }
         let text_after = port.text();
         let (line, col) = port.caret();
-        let caret_after = byte_of(&text_after, line, col);
-        return HostTypeOutcome::Typed(edit_between(&text_before, &text_after, caret_after));
+        return HostTypeOutcome::Typed(edit_of(
+            stroke,
+            (&text_before, byte_of(&text_before, caret.0, caret.1)),
+            (&text_after, byte_of(&text_after, line, col)),
+        ));
     }
     let count_before = port.line_count();
     let low = origin.map_or(caret.0, |o| o.0.min(caret.0));
@@ -204,8 +208,14 @@ pub(crate) fn type_key<P: TypingPort + ?Sized>(
         last_after = line;
     }
     let text_after = span_text(port, span.0, last_after);
-    let caret_after = byte_of(&text_after, line - span.0, col);
-    let edit = edit_between(&text_before, &text_after, caret_after);
+    let edit = edit_of(
+        stroke,
+        (
+            &text_before,
+            byte_of(&text_before, caret.0 - span.0, caret.1),
+        ),
+        (&text_after, byte_of(&text_after, line - span.0, col)),
+    );
     HostTypeOutcome::Typed(shifted(&edit, line_start(span.0)))
 }
 
@@ -255,6 +265,27 @@ fn shifted(edit: &ExternalEdit, by: usize) -> ExternalEdit {
         ),
         edit.inserted().as_str(),
         Offset::new(edit.caret_after().get() + by),
+        ExternalEditKind::Typed,
+    )
+}
+
+/// The edit `stroke` made, from the text and caret before to those after. A
+/// key types and deletes at the caret, which places the edit among equal
+/// characters; a line command and Shift+Tab change text away from it.
+fn edit_of(stroke: Stroke, before: (&str, usize), after: (&str, usize)) -> ExternalEdit {
+    let ((old, from), (new, to)) = (before, after);
+    if matches!(stroke, Stroke::Line(_) | Stroke::Unindent) {
+        return edit_between(old, new, to);
+    }
+    let (start, old_end, new_end) = if old == new {
+        (from, from, from)
+    } else {
+        typed_span(old, new, to)
+    };
+    ExternalEdit::new(
+        Range::new(Offset::new(start), Offset::new(old_end)),
+        &new[start..new_end],
+        Offset::new(to),
         ExternalEditKind::Typed,
     )
 }
@@ -888,6 +919,42 @@ mod tests {
         let edit = edit_between("a\nb", "a\n\tb", 3);
         assert_eq!(edit.deleted(), Range::new(Offset::new(2), Offset::new(2)));
         assert_eq!(edit.inserted().as_str(), "\t");
+    }
+
+    /// A character typed next to an equal one, and one typed over a closer:
+    /// the edit is at the caret.
+    #[test]
+    fn a_key_among_equal_characters_is_typed_at_the_caret() {
+        for (text, col, c, edit) in [
+            ("a = 1", 0, 'a', (0, 0, "a", 1)),
+            ("aaa", 1, 'a', (1, 1, "a", 2)),
+            ("  x", 0, ' ', (0, 0, " ", 1)),
+            ("éé", 1, 'é', (2, 2, "é", 4)),
+            ("((", 0, '(', (0, 0, "()", 1)),
+        ] {
+            let mut ed = FakeEditor::new(text, (0, col));
+            let (start, end, inserted, caret) = edit;
+            assert_eq!(
+                typed(type_in(&mut ed, true, &key(c), |_| {})),
+                (start, end, inserted.into(), caret),
+                "{c:?} in {text:?}"
+            );
+        }
+        let step = |old, from, to| {
+            let edit = edit_of(Stroke::Char(')'), (old, from), (old, to));
+            typed(HostTypeOutcome::Typed(edit))
+        };
+        assert_eq!(step("f(x) # )", 3, 4), (3, 3, String::new(), 4));
+    }
+
+    #[test]
+    fn backspace_among_equal_characters_deletes_before_the_caret() {
+        let mut ed = FakeEditor::new("aaa", (0, 2));
+        let request = HostTypeRequest::Key(KeyEvent::new(Key::Backspace, Modifiers::NONE));
+        assert_eq!(
+            typed(type_in(&mut ed, true, &request, |_| {})),
+            (1, 2, String::new(), 1)
+        );
     }
 
     /// A key deep in a long script reads the lines around the caret only,
