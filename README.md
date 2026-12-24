@@ -166,7 +166,8 @@ keys come first. To change that:
   plugin's settings, as in `<C-a>,<C-v>`.
 - **Assign a shortcut** in Editor Settings > Shortcuts, and it goes to Godot
   without any other step.
-- **Give Godot every key it binds**: turn off **Input > Vim Keys Priority**.
+- **Give Godot its own shortcuts back**, such as Ctrl+A for Select All: turn off
+  **Input > Vim Keys Priority**.
 - **Choose per mode**: `sethandler <C-a> n:host i:vim` in your vimrc.
 
 A mapping of your own wins over all four, except on a key the open completion

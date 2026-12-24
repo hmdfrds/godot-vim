@@ -125,15 +125,8 @@ fn redundant_text(key: &str, mode: Mode) -> String {
 }
 
 /// One line of the upgrade list.
-fn upgrade_line(key: &str, name: &str, all_events: bool) -> String {
-    if all_events {
-        format!(
-            "  {key}: {name}, a built-in action you changed: Godot keeps no defaults for it, \
-             so its default keys count as yours too"
-        )
-    } else {
-        format!("  {key}: {name}")
-    }
+fn upgrade_line(key: &str, name: &str) -> String {
+    format!("  {key}: {name}")
 }
 
 fn upgrade_text(lines: &[String], file: &SethandlerFile) -> String {
@@ -164,17 +157,18 @@ fn upgrade_lines(
     bindings
         .user_bindings()
         .into_iter()
-        .filter_map(|(combo, user)| {
+        .filter_map(|(combo, name)| {
             let key = combo.key_event()?;
             let typed = [combo; 2];
             let godot = GodotFacts {
                 user_assigned: true,
                 godot_binds: true,
+                user_typing: false,
+                typing_binds: false,
                 text_action: false,
                 shortcut: bindings.shortcut_binds(&typed),
             };
-            moved(key, godot)
-                .then(|| upgrade_line(key.to_vim_notation().as_ref(), &user.name, user.all_events))
+            moved(key, godot).then(|| upgrade_line(key.to_vim_notation().as_ref(), name))
         })
         .collect()
 }
@@ -482,8 +476,8 @@ mod tests {
     }
 
     #[test]
-    fn the_upgrade_list_names_moved_keys_and_the_over_approximated_ones() {
-        use crate::controller::bindings::ShortcutRead;
+    fn the_upgrade_list_names_the_moved_keys() {
+        use crate::controller::bindings::{ActionRead, ShortcutRead};
         let combo = |code: godot::global::Key| {
             Combo::new(code.ord().into(), false, true, false, false, false)
         };
@@ -493,17 +487,18 @@ mod tests {
             events: vec![combo(godot::global::Key::K), combo(godot::global::Key::J)],
             original: Some(vec![combo(godot::global::Key::K)]),
         }];
-        let overrides = [
-            (
-                "ui_text_select_all".to_owned(),
-                combo(godot::global::Key::A),
-            ),
-            (
-                "ui_text_select_all".to_owned(),
-                combo(godot::global::Key::X),
-            ),
-        ];
-        let bindings = Bindings::build(&shortcuts, None, &[], &overrides, &[]);
+        let actions = [ActionRead {
+            name: "ui_text_select_all".into(),
+            events: [
+                godot::global::Key::A,
+                godot::global::Key::B,
+                godot::global::Key::X,
+            ]
+            .map(combo)
+            .into(),
+            added: vec![combo(godot::global::Key::B), combo(godot::global::Key::X)],
+        }];
+        let bindings = Bindings::build(&shortcuts, None, &actions, &[]);
         let mut asked = Vec::new();
         let lines = upgrade_lines(&bindings, |key, godot| {
             assert!(godot.user_assigned);
@@ -514,8 +509,7 @@ mod tests {
             lines,
             [
                 "  <C-j>: \"Toggle Comment\" (script_text_editor/toggle_comment)",
-                "  <C-a>: ui_text_select_all, a built-in action you changed: Godot keeps no \
-                 defaults for it, so its default keys count as yours too",
+                "  <C-b>: ui_text_select_all",
             ]
         );
         assert_eq!(asked.len(), 3);

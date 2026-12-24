@@ -699,6 +699,8 @@ impl GodotVimCore {
         let godot = crate::controller::route::GodotFacts {
             user_assigned: keys.user_assigned(&typed),
             godot_binds: keys.godot_binds(&typed),
+            user_typing: keys.user_typing(&typed),
+            typing_binds: keys.typing_binds(&typed),
             text_action: crate::controller::bindings::is_text_action(key_event),
             shortcut: keys.shortcut_binds(&typed),
         };

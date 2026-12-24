@@ -19,9 +19,9 @@
 //! 5. the completion query in an Insert-like mode (the popup stage's
 //!    `HostKey::Query` path);
 //! 6. Shift+Enter in Insert with no popup: the engine as `<CR>`, or Godot
-//!    when the user gave it to one of Godot's text actions. Where Godot's
-//!    defaults bind it (4.7+ `ui_text_newline`) and Godot types, the facts
-//!    were read for `<CR>` already ([`RouteFacts::read`]);
+//!    when the user gave it to a Godot shortcut. Where Godot's defaults
+//!    bind it (4.7+ `ui_text_newline`) and Godot types, the facts were read
+//!    for `<CR>` already ([`RouteFacts::read`]);
 //! 7. a Godot shortcut the user assigned, and F keys and Meta chords;
 //! 8. a key the engine claims: the engine while `vim_keys_priority` is on,
 //!    otherwise Godot when Godot binds it;
@@ -29,8 +29,7 @@
 //!    a mode that does not type (#36), else Godot.
 //!
 //! Escape, Ctrl+C and Ctrl+[ are never handed to Godot by 7 or 8: a
-//! built-in action override over-approximates (it counts the defaults too),
-//! and one on `ui_cancel` must not keep the user in Insert mode.
+//! shortcut on one of them must not keep the user in Insert mode.
 
 use vim_core::keymap::{Handler, Key, KeyClaim, KeyEvent, KeyHold, Modifiers};
 use vim_core::primitives::Mode;
@@ -70,11 +69,14 @@ pub(crate) enum Decision {
 /// depends on the engine.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) struct GodotFacts {
-    /// A reachable Godot shortcut whose events the user changed binds it
-    /// (built-in overrides count every event).
+    /// The user gave it to a reachable Godot shortcut or a command.
     pub(crate) user_assigned: bool,
-    /// Any reachable Godot shortcut or `ui_*` action binds it.
+    /// Any reachable Godot shortcut or command binds it.
     pub(crate) godot_binds: bool,
+    /// The same two for the actions that type, delete or move the caret:
+    /// [`RouteFacts::read`] counts them in Insert and Replace only.
+    pub(crate) user_typing: bool,
+    pub(crate) typing_binds: bool,
     /// One of Godot's text-editing actions binds it exactly
     /// ([`crate::controller::bindings::TEXT_ACTIONS`]).
     pub(crate) text_action: bool,
@@ -176,6 +178,15 @@ impl RouteFacts {
         popup: bool,
     ) -> Self {
         let mode = engine.mode();
+        let types = mode.is_insert() || mode.is_replace();
+        // Enter, Backspace or an arrow does the same on either side: the
+        // engine claims it for an abbreviation, or because it types.
+        let letter = matches!(key.key(), Key::Char(_));
+        let godot = GodotFacts {
+            user_assigned: godot.user_assigned || (types && godot.user_typing),
+            godot_binds: godot.godot_binds || (types && letter && godot.typing_binds),
+            ..godot
+        };
         let normalized = super::process::normalize_key_for_mapping(key);
         let claim = match doc {
             Some((text, cursor)) => engine.claim_key_at(key, text, cursor),
@@ -324,8 +335,7 @@ pub(crate) fn decide(f: &RouteFacts) -> (Decision, Rule) {
         return (Popup, Rule::Query);
     }
     if f.mode.is_insert() && !f.popup && is_shift_enter(f.key) {
-        let users = f.godot.text_action && f.godot.user_assigned;
-        let to = if users { Godot } else { Engine };
+        let to = if f.godot.user_assigned { Godot } else { Engine };
         return (Route(to), Rule::ShiftEnter);
     }
     let protected = is_escape_class(f.key);
@@ -704,6 +714,52 @@ mod tests {
         assert_eq!(route_key(&f), ENGINE, "off, but Godot binds nothing");
     }
 
+    /// A key the user gave an action that types, as Delete Word on Ctrl+U, is
+    /// Godot's where typing goes on and Vim's elsewhere.
+    #[test]
+    fn an_action_that_types_takes_its_keys_in_insert_and_replace_only() {
+        let key = KeyEvent::ctrl('u');
+        let given = GodotFacts {
+            user_typing: true,
+            typing_binds: true,
+            ..GodotFacts::default()
+        };
+        for (keys, to) in [
+            ("", ENGINE),
+            ("v", ENGINE),
+            (":s", ENGINE),
+            ("i", GODOT),
+            ("R", GODOT),
+            ("i\x0f", ENGINE),
+        ] {
+            let mut engine = VimEngine::new();
+            typed(&mut engine, keys);
+            let f = facts_with(&engine, key, given, false);
+            assert_eq!(route_key(&f), to, "{keys:?}");
+        }
+    }
+
+    /// With the checkbox off, Enter still ends an abbreviation, and Ctrl+A
+    /// is Godot's where one of its actions that type has it (macOS).
+    #[test]
+    fn the_checkbox_leaves_enter_to_the_engine_that_claims_it() {
+        let mut engine = engine_in_insert("");
+        engine.set_native_insert(false);
+        let bound = GodotFacts {
+            typing_binds: true,
+            ..GodotFacts::default()
+        };
+        let off = |key| {
+            let mut f = facts_with(&engine, key, bound, false);
+            f.vim_keys_priority = false;
+            f
+        };
+        let enter = off(KeyEvent::enter());
+        assert_ne!(enter.claim, KeyClaim::Host);
+        assert_eq!(route_key(&enter), ENGINE);
+        assert_eq!(route_key(&off(KeyEvent::ctrl('a'))), GODOT);
+    }
+
     #[test]
     fn f_keys_and_meta_go_to_godot_unless_mapped() {
         let engine = VimEngine::new();
@@ -807,6 +863,14 @@ mod tests {
         };
         let f = facts_with(&engine, key, assigned, false);
         assert_eq!((f.key, route_key(&f)), (key, GODOT), "the user's shortcut");
+        // An editor command has it, and no action that types: on 4.5, or
+        // once it is taken off New Line.
+        let command = GodotFacts {
+            user_assigned: true,
+            ..GodotFacts::default()
+        };
+        let f = facts_with(&engine, key, command, false);
+        assert_eq!((f.key, route_key(&f)), (key, GODOT), "the user's command");
         let f = facts_with(&engine, key, new_line, true);
         assert_eq!(f.key, key, "a popup keeps Godot's own meaning");
         assert_eq!(engine_key(&f), key);

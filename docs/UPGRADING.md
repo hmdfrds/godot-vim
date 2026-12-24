@@ -183,13 +183,12 @@ these, in the order GodotVim asks them:
 
 Esc, Ctrl+C and Ctrl+[ stay with Vim through 4 and 5.
 
-**A changed built-in action gives Godot all its keys.** Editor Settings >
-Shortcuts > Built-in Actions (`ui_undo`, `ui_text_select_all` and the like)
-does not record which keys are Godot's own and which are yours. Once you
-change such an action, all its keys count as assigned by you, on every Godot
-version. Add Ctrl+X to Select All and Ctrl+A goes to Godot too. Editor
-shortcuts, such as Save, do not have this limit. A change to a shortcut
-applies from the next key.
+**Only the keys you add count as assigned.** Add Ctrl+X to Select All, and
+Ctrl+X selects all while Ctrl+A still increments. A key you add to a built-in
+action that types, deletes or moves the caret, such as Backspace, goes to Godot
+in Insert and Replace only. A key you add to one for lists, dialogs or the
+completion popup, such as `ui_down`, stays with Vim in the script. A change to
+a shortcut applies from the next key.
 
 **Unused keys no longer type into the script.** `Q`, `\` and other keys Vim
 does nothing with are swallowed in Normal, Visual and Operator-pending (#36).
