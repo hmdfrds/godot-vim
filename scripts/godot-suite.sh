@@ -27,6 +27,9 @@
 #   ... --profile engine-insert                 every case with the engine
 #                                               typing Insert mode; pins in
 #                                               known-failures-engine-insert.txt
+#   ... --profile godotundo-on                  every case with Godot's undo
+#                                               moving Vim's undo history; pins
+#                                               in known-failures-godotundo-on.txt
 #   ./scripts/godot-suite.sh --notes            the pins per Godot as Markdown
 #
 # GODOT=BIN works in place of --godot. HOME and the XDG directories point
@@ -60,7 +63,7 @@ while [ $# -gt 0 ]; do
     --notes) NOTES=1 ;;
     --realtime) REALTIME=1 ;;
     --profile) PROFILE="$2"; shift ;;
-    -h|--help) sed -n '2,35p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    -h|--help) sed -n '2,38p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     *) echo "unknown argument: $1" >&2; exit 2 ;;
   esac
   shift
@@ -74,6 +77,7 @@ PROFILE_SETTINGS=""
 case "$PROFILE" in
   "") ;;
   engine-insert) PROFILE_SETTINGS="plugins/GodotVim/debug/engine_insert = true" ;;
+  godotundo-on) PROFILE_SETTINGS='plugins/GodotVim/debug/godot_undo = "on"' ;;
   *) die "unknown profile: $PROFILE" ;;
 esac
 [ -z "$PROFILE" ] || PINS="$SUITE/known-failures-$PROFILE.txt"
