@@ -19,9 +19,9 @@
 //! 5. the completion query in an Insert-like mode (the popup stage's
 //!    `HostKey::Query` path);
 //! 6. Shift+Enter in Insert with no popup: the engine as `<CR>`, or Godot
-//!    when one of its text actions binds it exactly. Where that is Godot's
-//!    own new line (4.7+ `ui_text_newline`) and Godot types, the facts were
-//!    read for `<CR>` already ([`RouteFacts::read`]);
+//!    when the user gave it to one of Godot's text actions. Where Godot's
+//!    defaults bind it (4.7+ `ui_text_newline`) and Godot types, the facts
+//!    were read for `<CR>` already ([`RouteFacts::read`]);
 //! 7. a Godot shortcut the user assigned, and F keys and Meta chords;
 //! 8. a key the engine claims: the engine while `vim_keys_priority` is on,
 //!    otherwise Godot when Godot binds it;
@@ -324,7 +324,8 @@ pub(crate) fn decide(f: &RouteFacts) -> (Decision, Rule) {
         return (Popup, Rule::Query);
     }
     if f.mode.is_insert() && !f.popup && is_shift_enter(f.key) {
-        let to = if f.godot.text_action { Godot } else { Engine };
+        let users = f.godot.text_action && f.godot.user_assigned;
+        let to = if users { Godot } else { Engine };
         return (Route(to), Rule::ShiftEnter);
     }
     let protected = is_escape_class(f.key);
@@ -817,7 +818,10 @@ mod tests {
         assert_eq!((engine_key(&f), route_key(&f)), (key, ENGINE));
         let mut off = engine_in_insert("");
         off.set_native_insert(false);
-        assert_eq!(facts_with(&off, key, new_line, false).key, key);
+        let f = facts_with(&off, key, new_line, false);
+        assert_eq!((engine_key(&f), route_key(&f)), (KeyEvent::enter(), ENGINE));
+        let f = facts_with(&off, key, assigned, false);
+        assert_eq!((f.key, route_key(&f)), (key, GODOT));
     }
 
     /// Every key Godot's defaults give to editing or to the caret in Insert:
