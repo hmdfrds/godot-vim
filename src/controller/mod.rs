@@ -28,6 +28,7 @@ pub(crate) mod route;
 pub(crate) mod sync;
 pub(crate) mod trace;
 pub(crate) mod typist;
+pub(crate) mod undo_route;
 pub(crate) mod view;
 pub(crate) mod vimdebug;
 
@@ -486,6 +487,18 @@ impl VimController {
         }
     }
 
+    /// What Godot's undo and redo were classified as in `editor`'s buffer.
+    pub(crate) fn undo_counters(
+        &self,
+        editor: InstanceId,
+    ) -> Option<crate::state::undo_journal::UndoCounters> {
+        let state = match &self.phase {
+            ControllerPhase::Attached { session } => session.host().state(),
+            ControllerPhase::Detached { state, .. } => state,
+        };
+        state.buffer_ref(editor).map(|b| b.sync().journal.counters)
+    }
+
     // ── Attach / detach lifecycle ────────────────────────────────────
 
     /// Create a `VimSession<GodotHost>` by taking the detached engine and
@@ -700,6 +713,7 @@ impl VimController {
         self.set_passthrough_keys(&snapshot.passthrough_keys);
         self.ctx.vim_keys_priority = snapshot.vim_keys_priority;
         self.shell_state_mut().typist_mut().stored = snapshot.engine_insert;
+        self.shell_state_mut().godot_undo_mut().stored = snapshot.godot_undo;
         self.set_security_policy(crate::host::SecurityPolicy {
             shell_execution: snapshot.shell_execution,
             file_access_scope: snapshot.file_access_scope,
@@ -1565,12 +1579,11 @@ impl VimController {
         // Capture pending text BEFORE force_cleanup discards it.
         let pending_text = if let ControllerPhase::Attached { ref mut session } = self.phase {
             let editor_id = session.host().editor_id();
-            session
-                .host_mut()
-                .state_mut()
-                .buffer(editor_id)
-                .undo_store_mut()
-                .take_pending_text()
+            let buffer = session.host_mut().state_mut().buffer(editor_id);
+            // The engine may have committed a node whose text never
+            // reached Godot.
+            buffer.mark_undo_unsure();
+            buffer.undo_store_mut().take_pending_text()
         } else {
             None
         };
@@ -1692,6 +1705,7 @@ impl VimController {
                 .buffer(editor_id)
                 .undo_store_mut()
                 .clear();
+            undo_route::forget(session.host_mut());
         }
 
         // ⑧ Update shadow document directly to new text.

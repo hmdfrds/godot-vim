@@ -29,6 +29,7 @@ pub(crate) struct ShellState {
     /// Godot's indent as last written into the engine.
     synced_indent: Option<Indent>,
     typist: crate::controller::typist::TypistSwitch,
+    godot_undo: crate::controller::undo_route::GodotUndoSwitch,
     trace: crate::controller::trace::Trace,
 }
 
@@ -45,6 +46,7 @@ impl Default for ShellState {
             },
             synced_indent: None,
             typist: crate::controller::typist::TypistSwitch::default(),
+            godot_undo: crate::controller::undo_route::GodotUndoSwitch::default(),
             trace: crate::controller::trace::Trace::default(),
         }
     }
@@ -58,6 +60,15 @@ impl ShellState {
 
     pub(crate) fn typist_mut(&mut self) -> &mut crate::controller::typist::TypistSwitch {
         &mut self.typist
+    }
+
+    /// What Godot's own undo and redo do, from the next pull.
+    pub(crate) fn godot_undo(&self) -> crate::controller::undo_route::GodotUndoSwitch {
+        self.godot_undo
+    }
+
+    pub(crate) fn godot_undo_mut(&mut self) -> &mut crate::controller::undo_route::GodotUndoSwitch {
+        &mut self.godot_undo
     }
 
     /// `:vimdebug trace`'s ring, kept across tab switches.

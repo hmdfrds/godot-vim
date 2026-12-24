@@ -83,8 +83,13 @@ pub(crate) trait SyncHost: VimHost + Document {
     fn host_sync(&mut self) -> &mut HostSync;
     /// The attached buffer's record.
     fn sync_record(&mut self) -> &mut SyncRecord;
+    /// The attached buffer's state, `None` before anything was kept in it.
+    fn buffer_state(&self) -> Option<&crate::state::buffer::BufferState>;
     fn has_pending_undo(&self) -> bool;
     fn clear_undo_store(&mut self);
+    /// An entry begins: nothing the undo store recorded before is this
+    /// entry's, and no undo walk is.
+    fn begin_undo_entry(&mut self);
     /// The version of the text cache, which is the agreed text.
     fn agreed_version(&self) -> u32;
     fn set_agreed_version(&mut self, version: u32);
@@ -218,6 +223,9 @@ impl<H: SyncHost> Drop for Entry<'_, H> {
             }
         }
         self.session.host_mut().end_pass_undo();
+        if !std::thread::panicking() {
+            super::undo_route::end_entry(self.session);
+        }
         self.session.host_mut().host_sync().entry_open = false;
         if self
             .pulled
@@ -248,7 +256,9 @@ pub(crate) fn begin_entry<H: SyncHost>(
         };
     }
     begin_compare(session);
-    session.host_mut().host_sync().cursor_written = None;
+    let host = session.host_mut();
+    host.host_sync().cursor_written = None;
+    host.begin_undo_entry();
     let mut entry = Entry {
         session,
         nested: false,
@@ -258,6 +268,8 @@ pub(crate) fn begin_entry<H: SyncHost>(
     let reads = super::perf::counts().text_reads;
     entry.pulled = pull(&mut entry, reason);
     entry.pull_reads = super::perf::counts().text_reads - reads;
+    // A node the pull made holds the text only until the entry edits.
+    super::undo_route::write_label(&mut entry);
     // After an attach the session set the typist from the capabilities.
     super::typist::apply(&mut entry);
     if let Some(edit) = entry.pulled.edit {
@@ -844,9 +856,34 @@ fn text_step<H: SyncHost>(
     record.max_version = max.max(version);
 
     if live == host.text() {
-        host.set_agreed_version(version);
+        // An operation that changes no text, undone or redone by Godot,
+        // crosses Vim nodes all the same; a new one ends Godot's redo.
+        let reload = reason == Reason::Reload || poke.is_some();
+        let class = if version < agreed {
+            Some(EditClass::GodotUndo)
+        } else if version > agreed && version <= max {
+            Some(EditClass::GodotRedo)
+        } else {
+            None
+        };
+        let mode = session.engine().mode();
+        match class {
+            Some(class) if !reload && !(mode.is_insert() || mode.is_replace()) => {
+                super::undo_route::step(session, class, agreed, version, &live);
+            }
+            None if version > max => {
+                session
+                    .host_mut()
+                    .sync_record()
+                    .journal
+                    .truncate_above(agreed);
+            }
+            _ => {}
+        }
+        session.host_mut().set_agreed_version(version);
         return None;
     }
+    let host = session.host_mut();
     let flags = host.port_mut().take_popup_opened() || flags;
     let sync = host.host_sync();
     sync.ime_seen = false;
@@ -876,6 +913,14 @@ fn text_step<H: SyncHost>(
         }
     };
 
+    if !matches!(class, EditClass::GodotUndo | EditClass::GodotRedo) {
+        // Godot dropped its redo area: the labels above name no text now.
+        session
+            .host_mut()
+            .sync_record()
+            .journal
+            .truncate_above(agreed);
+    }
     let tree_has_nodes = session
         .engine()
         .undo_tree()
@@ -940,6 +985,8 @@ fn text_step<H: SyncHost>(
         fence(session, live, version);
     } else if let Some((key, selection)) = typed {
         reconcile_typed(session, live, version, key.key, selection, lines);
+    } else if undo_arm && super::undo_route::step(session, class, agreed, version, &live) {
+        // The tree moved to the landing and the text is adopted.
     } else {
         reconcile(session, live, version, kind_for(class, insert_like), lines);
     }
@@ -1192,6 +1239,7 @@ fn fence<H: SyncHost>(session: &mut VimSession<H>, live: String, version: u32) {
     let host = session.host_mut();
     fence_saved_point(host, &live);
     host.clear_undo_store();
+    super::undo_route::forget(host);
     host.adopt_text(live, version);
     collapse_carets(session);
 }
@@ -1368,6 +1416,10 @@ impl SyncHost for GodotHost {
         self.state_mut().buffer(editor_id).sync_mut()
     }
 
+    fn buffer_state(&self) -> Option<&crate::state::buffer::BufferState> {
+        self.state().buffer_ref(self.editor_id())
+    }
+
     fn has_pending_undo(&self) -> bool {
         self.state()
             .buffer_ref(self.editor_id())
@@ -1377,6 +1429,11 @@ impl SyncHost for GodotHost {
     fn clear_undo_store(&mut self) {
         let editor_id = self.editor_id();
         self.state_mut().buffer(editor_id).undo_store_mut().clear();
+    }
+
+    fn begin_undo_entry(&mut self) {
+        let editor_id = self.editor_id();
+        self.state_mut().buffer(editor_id).begin_undo_entry();
     }
 
     fn agreed_version(&self) -> u32 {

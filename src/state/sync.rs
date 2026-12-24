@@ -54,6 +54,8 @@ pub(crate) struct SyncRecord {
     pub(crate) saved_point: Option<SavedPoint>,
     /// A Vim undo command moved the tree in this entry (set by dispatch).
     pub(crate) undo_landed: bool,
+    /// Which undo node holds each Godot version's text.
+    pub(crate) journal: super::undo_journal::Journal,
 }
 
 /// Where the buffer equals what was last written: Vim's `UH_CHANGED`
@@ -79,7 +81,7 @@ impl SavedPoint {
     }
 }
 
-fn text_hash(text: &str) -> u64 {
+pub(crate) fn text_hash(text: &str) -> u64 {
     use std::hash::{Hash, Hasher};
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     text.hash(&mut hasher);

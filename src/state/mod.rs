@@ -8,6 +8,7 @@
 //! - [`buffer`] — per-editor visual selection, scroll count, buffer-local mappings
 //! - [`globals`] — cross-buffer status messages, hlsearch flag, substitute preview
 //! - [`shell`] — `ShellState` container with `HashMap<InstanceId, BufferState>`
+//! - [`undo_journal`]: which undo node holds each Godot text version
 //! - [`undo_store`] — changeset-based undo storage keyed by vim-core NodeId
 
 pub(crate) mod buffer;
@@ -15,6 +16,7 @@ pub(crate) mod globals;
 mod shell;
 pub(crate) mod sync;
 pub(crate) mod undo_format;
+pub(crate) mod undo_journal;
 pub(crate) mod undo_store;
 
 pub(crate) use globals::GlobalState;

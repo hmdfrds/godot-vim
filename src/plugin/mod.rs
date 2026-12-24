@@ -359,10 +359,18 @@ impl GodotVimCore {
     }
 
     /// How often Godot's undo met Vim's undo history in this editor, for
-    /// `scripts/godot-suite`. Empty: nothing counts yet.
+    /// `scripts/godot-suite`. Empty before the editor was attached.
     #[func]
-    fn debug_undo_counters(&self, _editor: Gd<CodeEdit>) -> VarDictionary {
-        VarDictionary::new()
+    fn debug_undo_counters(&self, editor: Gd<CodeEdit>) -> VarDictionary {
+        let mut out = VarDictionary::new();
+        let counters = self
+            .controller
+            .as_ref()
+            .and_then(|c| c.undo_counters(editor.instance_id()));
+        for (name, count) in counters.map(|c| c.named()).into_iter().flatten() {
+            out.set(name, i64::try_from(count).unwrap_or(i64::MAX));
+        }
+        out
     }
 
     /// Called via `call_deferred` on the disabled→enabled edge to reattach to

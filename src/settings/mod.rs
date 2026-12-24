@@ -21,6 +21,7 @@ pub(crate) mod registration;
 mod snapshot;
 
 pub(crate) use keys::ENGINE_INSERT;
+pub(crate) use keys::GODOT_UNDO;
 pub(crate) use snapshot::CursorSettings;
 pub(crate) use snapshot::FileAccessScope;
 pub(crate) use snapshot::InccommandMode;
