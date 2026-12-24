@@ -60,7 +60,7 @@ The full composable Vim grammar. Operators compose with motions and text objects
 | Character | `h`, `j`, `k`, `l` |
 | Word | `w`, `W`, `b`, `B`, `e`, `E`, `ge`, `gE` |
 | Line | `0`, `^`, `$`, `g_`, `\|` |
-| Screen line | `gj`, `gk`, `g0`, `g^`, `g$`, `gm`, `gM` (`g0`/`g^`/`g$` fall back to physical-line equivalents) |
+| Screen line | `gj`, `gk`, `g0`, `g^`, `g$`, `gm`, `gM` (with Word Wrap on, `gj`, `gk`, `g0`, `g^` and `g$` still go by text line) |
 | Document | `gg`, `G`, `{count}G`, `{n}%`, `go` (goto byte) |
 | Find char | `f{c}`, `F{c}`, `t{c}`, `T{c}`, `;`, `,` |
 | Search | `/`, `?`, `n`, `N`, `*`, `#`, `g*`, `g#`, `gn`, `gN` |
@@ -244,8 +244,6 @@ To have the engine type all of Insert mode, see
 - `<C-o>dd` keeps the caret's column where Vim goes to the first non-blank.
   GodotVim has no `'startofline'`: `:set startofline` gives `E519: Option not
   supported`.
-- `u` after an append leaves the caret just past the end of the line, not on
-  its last character.
 
 ### Vim's keys
 
@@ -804,7 +802,7 @@ All settings are in **Editor > Editor Settings > Plugins > Godot Vim**, shown wh
 | Scrolloff | `plugins/GodotVim/editor/scrolloff` | `int` | `5` | Minimum lines above/below cursor (0-20). |
 | Textwidth | `plugins/GodotVim/editor/textwidth` | `int` | `0` | Vim `textwidth`, 0 to 200: the width at which typing breaks lines where `formatoptions` allows it. In GDScript and shaders only comments wrap, JSON never does (see [Filetype Plugins](#filetype-plugins)). `0` never breaks; `gq` formats at 79 when it is `0`. Shown as **Textwidth** under **Godot Vim > Editor**; filter for `textwidth` to find it. |
 | Filetype Plugin | `plugins/GodotVim/editor/filetype_plugin` | `bool` | `true` | Vim's `filetype plugin on`: run the [filetype plugins](#filetype-plugins), and turn detection back on after a vimrc `filetype off`. Off is `filetype plugin off`. A change here wins over the vimrc line until the vimrc is sourced again. |
-| Clipboard Enabled | `plugins/GodotVim/editor/clipboard_enabled` | `bool` | `false` | Sync Vim registers with system clipboard. |
+| Clipboard Enabled | `plugins/GodotVim/editor/clipboard_enabled` | `bool` | `false` | Sync Vim registers with system clipboard. A block (`Ctrl-V`) is then pasted as plain text. |
 | Ignorecase | `plugins/GodotVim/editor/ignorecase` | `bool` | `false` | Case-insensitive search. |
 | Smartcase | `plugins/GodotVim/editor/smartcase` | `bool` | `false` | Uppercase in pattern overrides Ignorecase. |
 | Line Number Mode | `plugins/GodotVim/editor/line_number_mode` | `enum` | `Hybrid` | `None`, `Absolute`, `Relative`, `Hybrid`. Every editor's starting `number` and `relativenumber`; a change resets every editor ([details](#line-numbers)). |

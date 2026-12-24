@@ -29,6 +29,8 @@ Godot use. No setting is renamed or removed.
   next line is empty. 1.11.1 took the indent too.
 - **`>w` on the last word of a line indents that line only.** 1.11.1 also
   indented the next line if that one was indented.
+- **`u` after an append puts the caret on the line's last character.** 1.11.1
+  left it after the line, so a `vd` then joined the next line.
 - **Ctrl-T then Ctrl-U in Insert takes back only what you typed.** On `foo`,
   `A bar<C-t><C-u>` left `fo`.
 - **A Godot key pressed in Insert with several carets keeps its edit.** It
@@ -78,6 +80,9 @@ insert, an abbreviation trigger and a comment line past `textwidth`.
 
 What you may notice, as keys typed live:
 
+- **Shift+Delete with nothing selected cuts the whole line**, as Godot's Cut
+  does. 1.11.1 deleted one character. With Empty Selection Clipboard off in
+  Editor Settings, it does nothing.
 - Enter between a pair puts the closer on its own line below the indented
   one (`foo(`, `y`, `)`). 1.11.1 left it on the caret's line. This also
   fixes `{` then Enter in a script or shader (#20).
@@ -86,7 +91,11 @@ What you may notice, as keys typed live:
 - Home stops at the indent first, and a second Home goes to the first
   column. 1.11.1 went straight to the first column, as Vim's `<Home>` does.
 - Shift+Left and Shift+Right select a character and the next key types over
-  the selection. 1.11.1 moved a word, as Vim's `<S-Left>` does.
+  the selection. 1.11.1 moved a word, as Vim's `<S-Left>` does. Shift+Up,
+  Shift+Down, Ctrl+Shift+Left and Ctrl+Shift+Right select too, where they
+  only moved the caret.
+- Ctrl+Right stops at the end of the word. 1.11.1 went to the start of the
+  next one.
 - Left at the start of a line goes to the end of the line above, and Right
   at the end goes to the line below.
 - On a wrapped line, Up and Down move by screen row.
@@ -193,7 +202,9 @@ a shortcut applies from the next key.
 
 **Unused keys no longer type into the script.** `Q`, `\` and other keys Vim
 does nothing with are swallowed in Normal, Visual and Operator-pending (#36).
-So are Tab in Visual, and Shift+Enter in Normal and Visual.
+So are Shift+Enter, Shift+Backspace, Shift+Delete, Shift+Tab, Ctrl+Enter,
+Ctrl+Backspace and Ctrl+Delete in Normal and Visual, which edited the text, and
+Tab in Visual.
 
 **A key Vim waits for goes to Vim.** After `<C-r>`, an operator or `f`, the
 next key never acts on the completion popup, and the popup closes. `<C-r>`
@@ -324,14 +335,15 @@ What `.` and macros cannot repeat is listed under
 - `Ax<C-o>dd` keeps the caret's column, so with `bar` on the next line the
   next key goes after it. Vim goes to the first non-blank, because its
   `'startofline'` is on by default. GodotVim does not have that option.
-- `u` after an append leaves the caret just past the end of the line, not on
-  its last character, as in 1.11.1.
 - The header of a closed fold is ordinary text, as Godot draws it: `w` walks
   its words, and `dw`, `cw`, `x`, `dd`, `yy`, `cc`, `>>` and Visual lines there
   act on the header only. A count goes on into the hidden lines: `2dd` takes
   the header and the first of them. Vim takes the whole fold.
 - After Ctrl-D, Ctrl-U and the other scroll keys the caret can stay on the
   top line. Vim keeps it `'scrolloff'` rows down.
+- A key typed in Insert takes longer than in 1.11.1: about 1.7 times as long
+  in a script of 1,000 lines and 1.4 times in one of 10,000, where the slowest
+  key measured took 9 ms.
 
 ## From v1.11.0
 
