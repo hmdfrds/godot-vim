@@ -43,6 +43,9 @@ mod undo_trace_tests;
 mod corpus_tests;
 
 #[cfg(test)]
+mod suite_cases_tests;
+
+#[cfg(test)]
 pub(crate) mod source_scan;
 
 #[cfg(test)]

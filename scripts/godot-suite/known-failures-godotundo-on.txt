@@ -1,0 +1,121 @@
+# Cases that fail with --profile godotundo-on, where Godot's undo and redo
+# move Vim's undo history: <godot>::<case> <digest> or <godot>::<case>:log,
+# each with a reason after #. Same rules as known-failures.txt; rewrite
+# one version's lines with --profile godotundo-on --bless.
+4.5-stable::ctrl-o-dd c4b95cb2   # vim-core keeps the caret's column after a linewise delete, as Neovim's default 'nostartofline' does, so y goes after bar (bary); Vim's default 'startofline' puts the caret on the first non-blank (ybar); vim-core has no 'startofline'
+4.5-stable::doc-k:log   # CanvasItem RID and ObjectDB instances leak at exit after K on 4.5; cause unknown
+4.5-stable::issue40-block-ctrlz d6f8e25d   # needs 2.1.0: split
+4.5-stable::undo-c-s-z 07f0b076   # needs 2.1.0: route
+4.5-stable::undo-ctrlo-ctrlz 43a8c52e   # needs 2.1.0: route
+4.5-stable::undo-ctrlz-after-rebase 4c9267ca   # needs 2.1.0: route
+4.5-stable::undo-ctrlz-carets 1c3e795f   # needs 2.1.0: route
+4.5-stable::undo-ctrlz-insert 206f03dd   # needs the journal: counters
+4.5-stable::undo-ctrlz-multi e885f3ac   # needs 2.1.0: route
+4.5-stable::undo-ctrlz-partial e9ccc52b   # needs 2.1.0: split
+4.5-stable::undo-ctrlz-partial-redo 0703f942   # needs 2.1.0: split
+4.5-stable::undo-ctrlz-partial-twice 288f18bc   # needs 2.1.0: split
+4.5-stable::undo-ctrlz-redo cac3d88c   # needs 2.1.0: route
+4.5-stable::undo-ctrlz-shiftz 71abde70   # needs 2.1.0: route
+4.5-stable::undo-ctrlz-then-u 5aa2fd6a   # needs 2.1.0: route
+4.5-stable::undo-ctrlz-u-redo 53703bb2   # needs 2.1.0: split
+4.5-stable::undo-insert-arrow-ctrlz 86e18fa8   # needs 2.1.0: route
+4.5-stable::undo-insert-click-ctrlz 86e18fa8   # needs 2.1.0: route
+4.5-stable::undo-macro-completion 7894f02c   # needs the journal: counters
+4.5-stable::undo-macro-ctrlz a02a015f   # needs 2.1.0: route
+4.5-stable::undo-macro-insert a414b04b   # needs 2.1.0: route
+4.5-stable::undo-menu-then-u 79f1f4d5   # needs 2.1.0: route
+4.5-stable::undo-move f7fe23ad   # vim-core: :m is two undo steps, an insert and a delete, so one u leaves the line in both places, and the caret goes to column 0, not to the first non-blank
+4.5-stable::undo-oppending-ctrlz 1f048b42   # needs 2.1.0: route
+4.5-stable::undo-saved-ctrlz 3091d281   # needs 2.1.0: route
+4.5-stable::undo-saved-split af9b9873   # needs 2.1.0: split
+4.5-stable::undo-too-far-mixed cca93376   # needs 2.1.0: route
+4.5-stable::undo-u-then-ctrlz 26705c03   # needs 2.1.0: route
+4.5-stable::undo-undojoin 03359cb1   # vim-core: :undojoin does not join the next change to the last undo step, so one u undoes only the second x
+4.5-stable::undo-visual-ctrlz c4e2a822   # needs 2.1.0: route
+4.6.3-stable::ctrl-o-dd c4b95cb2   # vim-core keeps the caret's column after a linewise delete, as Neovim's default 'nostartofline' does, so y goes after bar (bary); Vim's default 'startofline' puts the caret on the first non-blank (ybar); vim-core has no 'startofline'
+4.6.3-stable::issue40-block-ctrlz d6f8e25d   # needs 2.1.0: split
+4.6.3-stable::undo-c-s-z 07f0b076   # needs 2.1.0: route
+4.6.3-stable::undo-ctrlo-ctrlz 43a8c52e   # needs 2.1.0: route
+4.6.3-stable::undo-ctrlz-after-rebase 4c9267ca   # needs 2.1.0: route
+4.6.3-stable::undo-ctrlz-carets 1c3e795f   # needs 2.1.0: route
+4.6.3-stable::undo-ctrlz-insert 206f03dd   # needs the journal: counters
+4.6.3-stable::undo-ctrlz-multi e885f3ac   # needs 2.1.0: route
+4.6.3-stable::undo-ctrlz-partial e9ccc52b   # needs 2.1.0: split
+4.6.3-stable::undo-ctrlz-partial-redo 0703f942   # needs 2.1.0: split
+4.6.3-stable::undo-ctrlz-partial-twice 288f18bc   # needs 2.1.0: split
+4.6.3-stable::undo-ctrlz-redo cac3d88c   # needs 2.1.0: route
+4.6.3-stable::undo-ctrlz-shiftz 71abde70   # needs 2.1.0: route
+4.6.3-stable::undo-ctrlz-then-u 5aa2fd6a   # needs 2.1.0: route
+4.6.3-stable::undo-ctrlz-u-redo 53703bb2   # needs 2.1.0: split
+4.6.3-stable::undo-insert-arrow-ctrlz 86e18fa8   # needs 2.1.0: route
+4.6.3-stable::undo-insert-click-ctrlz 86e18fa8   # needs 2.1.0: route
+4.6.3-stable::undo-macro-completion 7894f02c   # needs the journal: counters
+4.6.3-stable::undo-macro-ctrlz a02a015f   # needs 2.1.0: route
+4.6.3-stable::undo-macro-insert a414b04b   # needs 2.1.0: route
+4.6.3-stable::undo-menu-then-u 79f1f4d5   # needs 2.1.0: route
+4.6.3-stable::undo-move f7fe23ad   # vim-core: :m is two undo steps, an insert and a delete, so one u leaves the line in both places, and the caret goes to column 0, not to the first non-blank
+4.6.3-stable::undo-oppending-ctrlz 1f048b42   # needs 2.1.0: route
+4.6.3-stable::undo-saved-ctrlz 3091d281   # needs 2.1.0: route
+4.6.3-stable::undo-saved-split af9b9873   # needs 2.1.0: split
+4.6.3-stable::undo-too-far-mixed cca93376   # needs 2.1.0: route
+4.6.3-stable::undo-u-then-ctrlz 26705c03   # needs 2.1.0: route
+4.6.3-stable::undo-undojoin 03359cb1   # vim-core: :undojoin does not join the next change to the last undo step, so one u undoes only the second x
+4.6.3-stable::undo-visual-ctrlz c4e2a822   # needs 2.1.0: route
+4.7.2-stable::ctrl-o-dd c4b95cb2   # vim-core keeps the caret's column after a linewise delete, as Neovim's default 'nostartofline' does, so y goes after bar (bary); Vim's default 'startofline' puts the caret on the first non-blank (ybar); vim-core has no 'startofline'
+4.7.2-stable::issue40-block-ctrlz d6f8e25d   # needs 2.1.0: split
+4.7.2-stable::undo-c-s-z 07f0b076   # needs 2.1.0: route
+4.7.2-stable::undo-ctrlo-ctrlz 43a8c52e   # needs 2.1.0: route
+4.7.2-stable::undo-ctrlz-after-rebase 4c9267ca   # needs 2.1.0: route
+4.7.2-stable::undo-ctrlz-carets 1c3e795f   # needs 2.1.0: route
+4.7.2-stable::undo-ctrlz-insert 206f03dd   # needs the journal: counters
+4.7.2-stable::undo-ctrlz-multi e885f3ac   # needs 2.1.0: route
+4.7.2-stable::undo-ctrlz-partial e9ccc52b   # needs 2.1.0: split
+4.7.2-stable::undo-ctrlz-partial-redo 0703f942   # needs 2.1.0: split
+4.7.2-stable::undo-ctrlz-partial-twice 288f18bc   # needs 2.1.0: split
+4.7.2-stable::undo-ctrlz-redo cac3d88c   # needs 2.1.0: route
+4.7.2-stable::undo-ctrlz-shiftz 71abde70   # needs 2.1.0: route
+4.7.2-stable::undo-ctrlz-then-u 5aa2fd6a   # needs 2.1.0: route
+4.7.2-stable::undo-ctrlz-u-redo 53703bb2   # needs 2.1.0: split
+4.7.2-stable::undo-insert-arrow-ctrlz 86e18fa8   # needs 2.1.0: route
+4.7.2-stable::undo-insert-click-ctrlz 86e18fa8   # needs 2.1.0: route
+4.7.2-stable::undo-macro-completion 7894f02c   # needs the journal: counters
+4.7.2-stable::undo-macro-ctrlz a02a015f   # needs 2.1.0: route
+4.7.2-stable::undo-macro-insert a414b04b   # needs 2.1.0: route
+4.7.2-stable::undo-menu-then-u 79f1f4d5   # needs 2.1.0: route
+4.7.2-stable::undo-move f7fe23ad   # vim-core: :m is two undo steps, an insert and a delete, so one u leaves the line in both places, and the caret goes to column 0, not to the first non-blank
+4.7.2-stable::undo-oppending-ctrlz 1f048b42   # needs 2.1.0: route
+4.7.2-stable::undo-saved-ctrlz 3091d281   # needs 2.1.0: route
+4.7.2-stable::undo-saved-split af9b9873   # needs 2.1.0: split
+4.7.2-stable::undo-too-far-mixed cca93376   # needs 2.1.0: route
+4.7.2-stable::undo-u-then-ctrlz 26705c03   # needs 2.1.0: route
+4.7.2-stable::undo-undojoin 03359cb1   # vim-core: :undojoin does not join the next change to the last undo step, so one u undoes only the second x
+4.7.2-stable::undo-visual-ctrlz c4e2a822   # needs 2.1.0: route
+4.8-stable::ctrl-o-dd c4b95cb2   # vim-core keeps the caret's column after a linewise delete, as Neovim's default 'nostartofline' does, so y goes after bar (bary); Vim's default 'startofline' puts the caret on the first non-blank (ybar); vim-core has no 'startofline'
+4.8-stable::issue40-block-ctrlz d6f8e25d   # needs 2.1.0: split
+4.8-stable::undo-c-s-z 07f0b076   # needs 2.1.0: route
+4.8-stable::undo-ctrlo-ctrlz 43a8c52e   # needs 2.1.0: route
+4.8-stable::undo-ctrlz-after-rebase 4c9267ca   # needs 2.1.0: route
+4.8-stable::undo-ctrlz-carets 1c3e795f   # needs 2.1.0: route
+4.8-stable::undo-ctrlz-insert 206f03dd   # needs the journal: counters
+4.8-stable::undo-ctrlz-multi e885f3ac   # needs 2.1.0: route
+4.8-stable::undo-ctrlz-partial e9ccc52b   # needs 2.1.0: split
+4.8-stable::undo-ctrlz-partial-redo 0703f942   # needs 2.1.0: split
+4.8-stable::undo-ctrlz-partial-twice 288f18bc   # needs 2.1.0: split
+4.8-stable::undo-ctrlz-redo cac3d88c   # needs 2.1.0: route
+4.8-stable::undo-ctrlz-shiftz 71abde70   # needs 2.1.0: route
+4.8-stable::undo-ctrlz-then-u 5aa2fd6a   # needs 2.1.0: route
+4.8-stable::undo-ctrlz-u-redo 53703bb2   # needs 2.1.0: split
+4.8-stable::undo-insert-arrow-ctrlz 86e18fa8   # needs 2.1.0: route
+4.8-stable::undo-insert-click-ctrlz 86e18fa8   # needs 2.1.0: route
+4.8-stable::undo-macro-completion 7894f02c   # needs the journal: counters
+4.8-stable::undo-macro-ctrlz a02a015f   # needs 2.1.0: route
+4.8-stable::undo-macro-insert a414b04b   # needs 2.1.0: route
+4.8-stable::undo-menu-then-u 79f1f4d5   # needs 2.1.0: route
+4.8-stable::undo-move f7fe23ad   # vim-core: :m is two undo steps, an insert and a delete, so one u leaves the line in both places, and the caret goes to column 0, not to the first non-blank
+4.8-stable::undo-oppending-ctrlz 1f048b42   # needs 2.1.0: route
+4.8-stable::undo-saved-ctrlz 3091d281   # needs 2.1.0: route
+4.8-stable::undo-saved-split af9b9873   # needs 2.1.0: split
+4.8-stable::undo-too-far-mixed cca93376   # needs 2.1.0: route
+4.8-stable::undo-u-then-ctrlz 26705c03   # needs 2.1.0: route
+4.8-stable::undo-undojoin 03359cb1   # vim-core: :undojoin does not join the next change to the last undo step, so one u undoes only the second x
+4.8-stable::undo-visual-ctrlz c4e2a822   # needs 2.1.0: route
