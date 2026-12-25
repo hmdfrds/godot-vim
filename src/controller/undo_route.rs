@@ -612,9 +612,7 @@ pub(crate) fn write_label<H: SyncHost>(session: &mut VimSession<H>) {
 pub(crate) fn end_entry<H: SyncHost>(session: &mut VimSession<H>) {
     let host = session.host_mut();
     let pass = host.host_sync().pass_version;
-    if host.port().version() > pass {
-        host.sync_record().journal.truncate_above(pass);
-    }
+    // Before the labels above go: a Vim redo is compared with them.
     if let Some(walk) = host.sync_record().journal.take_walk() {
         let counts = host.shell_state().godot_undo().mode() != GodotUndoMode::Off;
         if counts && native_eligible(session, &walk, pass) {
@@ -625,6 +623,10 @@ pub(crate) fn end_entry<H: SyncHost>(session: &mut VimSession<H>) {
                 .counters
                 .native_eligible += 1;
         }
+    }
+    let host = session.host_mut();
+    if host.port().version() > pass {
+        host.sync_record().journal.truncate_above(pass);
     }
     write_label(session);
 }

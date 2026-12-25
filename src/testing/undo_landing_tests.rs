@@ -140,6 +140,19 @@ fn godot_undo_of_u_redoes_the_tree() {
     assert!(!h.engine().undo_tree().can_redo(), "nothing newer");
 }
 
+/// After a landing Godot's own redo holds the step a Vim `<C-r>` makes, so
+/// that `<C-r>` is counted as one Godot could have made.
+#[test]
+fn ctrl_r_after_a_landing_is_native_eligible() {
+    let mut h = routing("abc def");
+    h.feed("xx");
+    h.godot_undo();
+    assert_eq!(h.undo_counters().native_eligible, 0);
+    h.feed("<C-r>");
+    assert_eq!(h.text(), "c def");
+    assert_eq!(h.undo_counters().native_eligible, 1);
+}
+
 /// Godot's redo lands the same way.
 #[test]
 fn godot_redo_lands() {
