@@ -9,6 +9,7 @@ use crate::controller::sync::SyncHost;
 use crate::effects::cursor::enforce_scrolloff;
 use crate::state::buffer::BufferState;
 use crate::types::CharLineCol;
+use vim_core::effects::Effect;
 use vim_core::execution::{MultiCursorContext, VimEngine, VimSession};
 use vim_core::primitives::{Offset, SelectionRange, VisualType};
 use vim_core::state::MultiCursorCommand;
@@ -268,6 +269,9 @@ fn take_over_carets<H: SyncHost>(session: &mut VimSession<H>) -> bool {
     };
     let primary = now.iter().position(|at| byte(at) == primary.get());
     host.with_editor(|_, buffer| buffer.set_carets(now, primary.unwrap_or(0)));
+    if engine.mode().visual_type().is_some() && !engine.state().multi_cursor().is_active() {
+        place_last_cursor(session);
+    }
     true
 }
 
@@ -300,11 +304,22 @@ pub(crate) fn write_carets<H: SyncHost>(session: &mut VimSession<H>) {
     }
 }
 
-/// The one cursor left of several.
+/// The one cursor left of several, with its area in Visual.
 fn place_last_cursor<H: SyncHost>(session: &mut VimSession<H>) {
     let (engine, host) = session.engine_and_host_mut();
     let cursor = *engine.state().multi_cursor().selections().primary();
     let head = cursor.head();
+    if let Some(shape) = engine.mode().visual_type() {
+        host.apply_effects(&[
+            Effect::SetSelection {
+                anchor: cursor.anchor(),
+                head,
+                shape: shape.into(),
+            },
+            Effect::SetCursor { offset: head },
+        ]);
+        return;
+    }
     let scrolloff = usize_to_i32(engine.options().scrolloff());
     let at = host.line_index().byte_to_line_col(host.text(), head.get());
     host.with_editor(|editor, _| {
@@ -337,6 +352,9 @@ fn write_several<H: SyncHost>(session: &mut VimSession<H>) {
             .collect()
     });
     host.with_editor(|editor, buffer| {
+        // An area is drawn below; one the engine has left must not stay.
+        editor.deselect();
+        buffer.clear_visual_selection();
         sync_cursors_to_editor(&positions, editor);
         if let Some(areas) = &areas {
             sync_selections_to_editor(areas, editor);

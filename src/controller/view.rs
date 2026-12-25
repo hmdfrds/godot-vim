@@ -13,7 +13,7 @@ use vim_core::primitives::{Offset, SelectionShape};
 
 use super::sync::{Entry, GodotSelection, SelectionMode, SyncHost, SyncPort};
 use crate::bridge::codec::{self, LineIndex};
-use crate::multi_cursor::sync::report_primary;
+use crate::multi_cursor::sync::{import_carets, report_primary};
 use crate::state::sync::{GestureState, PointerGesture};
 
 /// A left-button event, as `gui_input` sees it before TextEdit does.
@@ -292,7 +292,16 @@ fn host_step<H: SyncHost>(entry: &mut Entry<'_, H>) -> bool {
                     render(entry, extents);
                     true
                 }
-                None => false,
+                // Several areas, and Godot left one selection.
+                None => {
+                    import_carets(entry);
+                    if entry.engine().state().multi_cursor().is_active() {
+                        return false;
+                    }
+                    let extents = visual_extents(entry.host().text(), &selection, None);
+                    enter_visual(entry, extents);
+                    true
+                }
             },
         };
     }
