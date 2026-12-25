@@ -358,6 +358,13 @@ impl GodotVimCore {
         panic_guard("flush_key_notices", || self.write_key_notices(), ());
     }
 
+    /// How often Godot's undo met Vim's undo history in this editor, for
+    /// `scripts/godot-suite`. Empty: nothing counts yet.
+    #[func]
+    fn debug_undo_counters(&self, _editor: Gd<CodeEdit>) -> VarDictionary {
+        VarDictionary::new()
+    }
+
     /// Called via `call_deferred` on the disabled→enabled edge to reattach to
     /// whatever CodeEdit is currently focused. Skipped when disabled or no
     /// controller is present (deferred call arrived after exit_tree).

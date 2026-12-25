@@ -1504,6 +1504,8 @@ fn plugin_handlers_check_the_flag_they_should() {
         "on_editor_settings_notified",
         "on_editor_theme_changed",
         "flush_key_notices",
+        // Reads counters.
+        "debug_undo_counters",
     ];
     let mut funcs = func_names(src);
     funcs.sort();

@@ -33,6 +33,7 @@ cargo build --release --locked
 | `--corpus [--out DIR]` | record the vanilla typing corpus into `corpus/<godot>.jsonl` (or into DIR); see "Typing corpus" |
 | `--realtime` | drop `--fixed-fps 60`; a diagnostic, never for recording or CI |
 | `--profile engine-insert` | every case with the hidden setting `plugins/GodotVim/debug/engine_insert` on, so the engine types Insert mode as 1.x did; the pins are in `known-failures-engine-insert.txt`, and `--bless` rewrites that file. Not with `--record` or `--corpus` |
+| `--profile godotundo-on` | every case with the hidden setting `plugins/GodotVim/debug/godot_undo` at `"on"`, so Godot's undo and redo move Vim's undo history (a build that does not know the setting or the value runs as by default); the pins are in `known-failures-godotundo-on.txt`. Not with `--record` or `--corpus` |
 
 Every local binary in turn:
 `for g in ~/.cache/godot-bins/Godot_v*; do ./scripts/godot-suite.sh --godot "$g"; done`.
@@ -100,7 +101,7 @@ runner reads `id`, `oracle` and `fixture` with grep.
 | `disk` | false | snapshots also hold the case file's text on disk |
 | `min_godot` | | below this version the case prints `SKIP` |
 | `oracle` | | `"vanilla"`: compare with vanilla Godot's recording for this exact Godot |
-| `compare` | `["text", "caret", "popup", "focus"]` | fields compared with vanilla; `carets` goes with `caret`. `dirty`, `selection` and `folded` are taken only when `compare`, `expect` or `by_godot` names them |
+| `compare` | `["text", "caret", "popup", "focus"]` | fields compared with vanilla; `carets` goes with `caret`. `dirty`, `selection` and `folded` are taken only when `compare`, `expect` or `by_godot` names them, `undo` when `expect` or `by_godot` does |
 | `expect` | | `{"snapshot": {"field": value}}`, stated values |
 | `by_godot` | | `{"4.5-stable": {"snapshot": {"field": value}}}`, merged over `expect` on that version |
 | `note` | | why the expectation is what it is; required for a stated difference from vanilla |
@@ -125,7 +126,7 @@ Harness steps, none of them a Vim key name:
 | `<now>` | the next key goes out in the same frame as the step before it |
 | `<same>` | the key before it is pressed and released at once, and the next key goes out in the same frame: `a<same>b<same>c` reaches Godot as one frame, so no deferred signal runs between the keys |
 | `<set:NAME>` | apply `sets[NAME]`, wait 90 frames, then notify every node of the change, as the Settings dialog does; `plugins/GodotVim/enabled` off and on runs godot-vim's disable and enable |
-| `<reopen>` | open `main.gd` again, as a double click in the FileSystem dock does, and wait for godot-vim to attach; later steps and snapshots use that tab (`gd` cases only) |
+| `<reopen>` | open `main.gd` again, as a double click in the FileSystem dock does, and wait for godot-vim to attach unless a `<set:NAME>` turned it off; later steps and snapshots use that tab (`gd` cases only) |
 | `<away>` | switch the script editor to `res://two.gd` (fixture `save-two`) and focus it, so godot-vim detaches from `main.gd`; `<reopen>` comes back (`gd` cases only) |
 | `<E-key>` | the key as a key-repeat event |
 | `<undo>`, `<redo>` | `CodeEdit.undo()`, `redo()`, as Edit > Undo and the context menu call them |
@@ -166,11 +167,13 @@ after it is sent.
 | `dirty` | `get_version() != get_saved_version()`: what the tab's `(*)` shows | stated, and with vanilla when named in `compare` |
 | `selection` | `null` when nothing is selected, else Godot's selection mode (`none`, `shift`, `pointer`, `word`, `line`) and `[origin_row, origin_col, caret_row, caret_col]` per caret with a selection: `["none", [0, 5, 1, 6]]` | stated, and with vanilla when named in `compare` |
 | `folded` | `get_folded_lines()`, sorted, counted as `caret` counts rows | stated, and with vanilla when named in `compare` |
+| `undo` | how often Godot's undo met Vim's undo history in the case's CodeEdit since godot-vim attached to it, from `GodotVimCore.debug_undo_counters`: `label_hit`, `label_miss`, `split_ok`, `split_miss`, `route_miss`, `route_preattach`, `label_wrong`, `label_unchecked`, `native_eligible`, all nine; `null` in vanilla and when godot-vim counts nothing | stated only |
 
 A stated `mode` never passes on a message: when the bar shows "3 lines
 yanked" the reading is `null` and the case says so. State `bar` where a
 message is the point. Option counts, node names, undo state and geometry
-are never recorded. `dirty`, `selection` and `folded` are taken only in the
+are never recorded, except the `undo` counters, stated only. `dirty`,
+`selection`, `folded` and `undo` are taken only in the
 cases that name them, so no other case's recording or digest changes.
 
 ## Expectations

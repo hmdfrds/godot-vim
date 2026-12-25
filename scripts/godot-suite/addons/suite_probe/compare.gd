@@ -28,11 +28,17 @@ const CASE_FIELDS := [
 	"expect", "by_godot", "log_once", "log_none",
 ]
 
-const SNAP_FIELDS := ["text", "caret", "carets", "top", "popup", "focus", "mode", "bar", "closed", "disk", "dirty", "selection", "folded"]
+const SNAP_FIELDS := ["text", "caret", "carets", "top", "popup", "focus", "mode", "bar", "closed", "disk", "dirty", "selection", "folded", "undo"]
 
 # Snapshot fields taken only when a case names them, so recordings and
 # digests of the cases that do not stay as they were.
-const OPT_FIELDS := ["dirty", "selection", "folded"]
+const OPT_FIELDS := ["dirty", "selection", "folded", "undo"]
+
+# What GodotVimCore.debug_undo_counters counts; a stated `undo` names all.
+const UNDO_COUNTERS := [
+	"label_hit", "label_miss", "split_ok", "split_miss", "route_miss",
+	"route_preattach", "label_wrong", "label_unchecked", "native_eligible",
+]
 
 # TextEdit.SelectionMode, by value.
 const SELECTION_MODES := ["none", "shift", "pointer", "word", "line"]
@@ -83,14 +89,20 @@ static func check_case(c: Dictionary) -> String:
 			for f in c[k][snap]:
 				if not f in SNAP_FIELDS:
 					return "unknown snapshot field '%s' in %s.%s" % [f, k, snap]
+				if f == "undo" and not _names_counters(c[k][snap][f]):
+					return "undo in %s.%s must name every counter once" % [k, snap]
 	for label in c.get("by_godot", {}):
 		for snap in c["by_godot"][label]:
 			for f in c["by_godot"][label][snap]:
 				if not f in SNAP_FIELDS:
 					return "unknown snapshot field '%s' in by_godot" % f
+				if f == "undo" and not _names_counters(c["by_godot"][label][snap][f]):
+					return "undo in by_godot must name every counter once"
 	for f in c.get("compare", []):
 		if not f in SNAP_FIELDS:
 			return "unknown compare field '%s'" % f
+		if f == "undo":
+			return "undo is stated only: vanilla Godot has no counters"
 	if c.has("oracle") and c["oracle"] != "vanilla":
 		return "oracle must be \"vanilla\""
 	if c.has("vkeys") and c.has("vanilla_keys"):
@@ -100,6 +112,10 @@ static func check_case(c: Dictionary) -> String:
 	if c.has("text") and (c.has("line") or c.has("row") or c.has("col")):
 		return "text form and line form do not mix"
 	return ""
+
+
+static func _names_counters(v: Variant) -> bool:
+	return v is Dictionary and v.size() == UNDO_COUNTERS.size() and v.has_all(UNDO_COUNTERS)
 
 
 static func with_defaults(c: Dictionary) -> Dictionary:
