@@ -528,8 +528,9 @@ enum Saved {
 
 /// Move the buffer's saved point after the pull: to the current node at a
 /// save, a reload (no save number, as Neovim's reload) or an attach that
-/// reads clean; cleared by a save inside an open group. The fence sets its
-/// own. Godot reading clean alone never sets it.
+/// reads clean; a save inside an open group keeps its text and no node, until
+/// Godot's undo makes one for it. The fence sets its own. Godot reading clean
+/// alone never sets it.
 fn saved_point_step<H: SyncHost>(
     session: &mut Entry<'_, H>,
     saved: Saved,
@@ -541,7 +542,8 @@ fn saved_point_step<H: SyncHost>(
     let set = match saved {
         Saved::Marked => true,
         Saved::InGroup => {
-            session.host_mut().sync_record().saved_point = None;
+            let text = port.text();
+            session.host_mut().sync_record().saved_point = Some(SavedPoint::of_no_node(&text));
             return;
         }
         Saved::No => (reload || attach) && clean,

@@ -76,6 +76,14 @@ impl SavedPoint {
         }
     }
 
+    /// The last write's text when no node holds it.
+    pub(crate) fn of_no_node(text: &str) -> Self {
+        Self {
+            seqs: smallvec::SmallVec::new(),
+            ..Self::new(0, text)
+        }
+    }
+
     pub(crate) fn same_text(&self, text: &str) -> bool {
         self.len == text.len() && self.hash == text_hash(text)
     }

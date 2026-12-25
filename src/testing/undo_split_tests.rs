@@ -435,6 +435,71 @@ fn rest_of_a_saved_kept_part_is_not_saved() {
     assert_eq!(h.saved_seqs(), [kept]);
 }
 
+/// A kept part with the text of the last write, which another node holds:
+/// it reads saved, now and when `u` comes back to it. A part with another
+/// text does not.
+#[test]
+fn kept_part_with_the_saved_text_reads_saved() {
+    let mut h = routing("xyz");
+    h.feed("0ra");
+    h.feed("lrb");
+    assert_eq!(h.text(), "abz");
+    h.godot_save();
+    h.pull_signal();
+    h.feed("uu");
+    h.feed("0Rabc<Esc>");
+    assert!(h.modified());
+    let writes = h.resource_writes().len();
+
+    godot_undo(&mut h);
+    assert_eq!(h.text(), "abz");
+    assert_eq!(h.undo_counters().split_ok, 1);
+    assert!(!h.modified());
+    assert!(h.saved_seqs().contains(&h.current_node().1));
+    assert_eq!(h.resource_writes().len(), writes + 1);
+
+    godot_undo(&mut h);
+    assert_eq!(h.text(), "ayz");
+    assert_eq!(h.undo_counters().split_ok, 2);
+    assert!(h.modified());
+    assert!(!h.saved_seqs().contains(&h.current_node().1));
+
+    godot_redo(&mut h);
+    h.feed("x");
+    assert!(h.modified());
+    h.feed("u");
+    assert_eq!(h.text(), "abz");
+    assert!(!h.modified());
+}
+
+/// Godot's save in the middle of a Replace session, then its undo back to
+/// the saved text: the kept part there reads saved, also after a change
+/// and `u`.
+#[test]
+fn save_inside_a_session_marks_the_kept_part() {
+    let mut h = routing("xyz");
+    h.feed("0Ra");
+    h.godot_save();
+    h.pull_signal();
+    h.feed("bc<Esc>");
+    godot_undo(&mut h);
+    assert_eq!(h.text(), "abz");
+    assert!(h.modified());
+    assert!(!h.saved_seqs().contains(&h.current_node().1));
+    godot_undo(&mut h);
+    assert_eq!(h.text(), "ayz");
+    assert_eq!(h.undo_counters().split_ok, 2);
+    assert!(!h.modified());
+    assert!(h.saved_seqs().contains(&h.current_node().1));
+
+    h.feed("x");
+    assert!(h.modified());
+    h.feed("u");
+    assert_eq!(h.text(), "ayz");
+    assert!(!h.modified());
+    agrees(&h, "xyz");
+}
+
 // ── A part that would change nothing ────────────────────────────────────
 
 /// Godot's undo all the way down and its redo all the way up again, with

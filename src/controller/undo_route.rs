@@ -673,7 +673,7 @@ pub(crate) fn cut<H: SyncHost>(
     host.adopt_text(live.to_owned(), version);
     let record = host.sync_record();
     // The rest holds the text of the node its label comes from, so it is
-    // saved when that node is. The kept part is new: it is in no saved set.
+    // saved when that node is.
     let source = record.journal.label(split.relabel.rest).map(|l| l.seq);
     record
         .journal
@@ -682,6 +682,11 @@ pub(crate) fn cut<H: SyncHost>(
         let saved = source.is_some_and(|seq| point.seqs.contains(&seq));
         if saved && !point.seqs.contains(&rest.1) {
             point.seqs.push(rest.1);
+        }
+        // So is the kept part when it holds the saved text itself.
+        if point.same_text(live) && !point.seqs.contains(&kept.1) {
+            point.seqs.push(kept.1);
+            record.undo_landed = true;
         }
     }
     super::sync::collapse_carets(session);
