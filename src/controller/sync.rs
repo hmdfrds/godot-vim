@@ -1027,7 +1027,11 @@ fn text_step<H: SyncHost>(
     } else if undo_arm && super::undo_route::step(session, class, agreed, version, &live) {
         // The tree moved to the landing and the text is adopted.
     } else {
+        let at_saved = undo_arm && saved_text_while_routing(session, &live);
         reconcile(session, live, version, kind_for(class, insert_like), lines);
+        if at_saved {
+            saved_forward_node(session);
+        }
     }
     if let Some((selection, caret)) = restored {
         if !left_visual && session.engine().mode().is_visual_or_select() {
@@ -1047,6 +1051,34 @@ fn text_step<H: SyncHost>(
         new_version: version,
         fenced,
     })
+}
+
+/// Godot's undo moves the tree in this run, and `live` is the saved text.
+fn saved_text_while_routing<H: SyncHost>(session: &mut Entry<'_, H>, live: &str) -> bool {
+    let host = session.host_mut();
+    host.shell_state().godot_undo().mode() == super::undo_route::GodotUndoMode::On
+        && host
+            .sync_record()
+            .saved_point
+            .as_ref()
+            .is_some_and(|point| point.same_text(live))
+}
+
+/// Godot's undo or redo came back to the saved text and found no node to
+/// land on: the node recorded for it holds that text, so it reads saved.
+fn saved_forward_node<H: SyncHost>(session: &mut Entry<'_, H>) {
+    let tree = session.engine().undo_tree();
+    if tree.has_pending_group() {
+        return;
+    }
+    let seq = tree.current_info().sequence();
+    let record = session.host_mut().sync_record();
+    if let Some(point) = &mut record.saved_point {
+        if !point.seqs.contains(&seq) {
+            point.seqs.push(seq);
+        }
+        record.undo_landed = true;
+    }
 }
 
 /// Insert or Replace, one caret: where an unnoted edit can be typing.

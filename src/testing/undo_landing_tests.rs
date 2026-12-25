@@ -520,6 +520,57 @@ fn saved_point_by_label_move() {
     assert!(pulled.save_point.is_some_and(|p| p.self_tagged));
 }
 
+/// Godot's undo back to the saved text with no label to land on: the node
+/// recorded for it holds the saved text, so coming back to it reads saved.
+/// In shadow it does not, as in 2.0.
+#[test]
+fn miss_at_saved_hash_reads_clean() {
+    let keys = |h: &mut Harness| {
+        h.feed("x");
+        h.godot_save();
+        let saved = h.editor().get_version();
+        h.feed("x");
+        h.journal_mut().drop_label(saved);
+        h.godot_undo();
+        assert_eq!(h.text(), "ne\ntwo");
+        assert_eq!(h.undo_counters().route_miss, 1);
+        assert!(!h.modified(), "Godot is back on its saved version");
+        h.feed("x");
+        h.feed("u");
+        assert_eq!(h.text(), "ne\ntwo");
+    };
+    let mut h = routing("one\ntwo");
+    keys(&mut h);
+    assert!(!h.modified(), "the recorded node holds the saved text");
+
+    let mut shadow = routing("one\ntwo");
+    set_mode(&mut shadow, GodotUndoMode::Shadow);
+    keys(&mut shadow);
+    assert!(shadow.modified());
+}
+
+/// The same at a version Godot does not read as saved: the tab is tagged
+/// saved there, as after a landing.
+#[test]
+fn miss_at_saved_hash_is_tagged_saved() {
+    let mut h = routing("one\ntwo");
+    h.feed("x");
+    h.godot_save();
+    let saved = h.editor().get_version();
+    h.feed("x");
+    h.feed("u");
+    assert_ne!(h.editor().get_saved_version(), saved, "u tagged its own");
+    h.godot_undo();
+    h.journal_mut().drop_label(saved);
+    let names = h.name_changes();
+
+    h.godot_undo();
+    assert_eq!(h.text(), "ne\ntwo");
+    assert_eq!(h.undo_counters().route_miss, 1);
+    assert!(!h.modified());
+    assert_eq!(h.name_changes(), names + 1);
+}
+
 // ── Equal texts ─────────────────────────────────────────────────────────
 
 /// One Godot step whose net change is nothing, undone by Godot: the texts
