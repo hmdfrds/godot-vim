@@ -13,6 +13,7 @@ use vim_core::primitives::{Offset, SelectionShape};
 
 use super::sync::{Entry, GodotSelection, SelectionMode, SyncHost, SyncPort};
 use crate::bridge::codec::{self, LineIndex};
+use crate::multi_cursor::sync::report_primary;
 use crate::state::sync::{GestureState, PointerGesture};
 
 /// A left-button event, as `gui_input` sees it before TextEdit does.
@@ -322,7 +323,12 @@ pub(crate) fn click_out<H: SyncHost>(entry: &mut Entry<'_, H>) -> bool {
         return false;
     }
     entry.engine_mut().feed_keys("<Esc>", false);
-    while entry.drain_and_process_one() {}
+    loop {
+        report_primary(entry);
+        if !entry.drain_and_process_one() {
+            break;
+        }
+    }
     debug_assert_eq!(
         entry.pending_request_count(),
         pending,
@@ -333,6 +339,7 @@ pub(crate) fn click_out<H: SyncHost>(entry: &mut Entry<'_, H>) -> bool {
 
 fn resolve_prefix<H: SyncHost>(entry: &mut Entry<'_, H>) {
     if entry.engine().has_pending_mapping() {
+        report_primary(entry);
         let _ = entry.process_timeout();
     }
 }

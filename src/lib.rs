@@ -358,6 +358,51 @@ mod tests {
         );
     }
 
+    /// vim-core moves its primary cursor to the host's at a key, so each
+    /// call that runs keys follows one that reports it, in the same function.
+    #[test]
+    fn engine_keys_run_after_the_primary_cursor_is_reported() {
+        let calls = [
+            ".process_key(",
+            ".process_timeout(",
+            ".drain_and_process_one(",
+            ".complete_request(",
+            ".cancel_request(",
+        ];
+        let reports = ["import_carets(", "report_primary("];
+        let (mut seen, mut unreported) = (0, Vec::new());
+        for (path, src) in rust_sources() {
+            if path.components().any(|c| c.as_os_str() == "testing") {
+                continue;
+            }
+            let production = src
+                .split_once("\n#[cfg(test)]\nmod ")
+                .map_or(src.as_str(), |(head, _)| head);
+            let mut reported = false;
+            for (i, line) in production.lines().enumerate() {
+                let code = line.trim_start();
+                if code.starts_with("//") {
+                    continue;
+                }
+                if code.starts_with("fn ") || code.contains(" fn ") {
+                    reported = false;
+                }
+                reported |= reports.iter().any(|r| code.contains(r));
+                if calls
+                    .iter()
+                    .any(|c| code.contains(c) && !code.contains(&format!("controller{c}")))
+                {
+                    seen += 1;
+                    if !std::mem::take(&mut reported) {
+                        unreported.push(format!("{}:{}: {}", path.display(), i + 1, code));
+                    }
+                }
+            }
+        }
+        assert!(unreported.is_empty(), "{}", unreported.join("\n"));
+        assert_eq!(seen, 7, "the calls that run keys");
+    }
+
     /// Undo nodes get their time in one place, `begin_entry`, before its pull
     /// records any.
     #[test]

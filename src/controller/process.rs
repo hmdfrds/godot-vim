@@ -36,6 +36,7 @@ use super::sync::{Entry, SyncHost};
 use super::{ControllerContext, PipelineOutcome};
 use crate::bridge::codec::usize_to_i32;
 use crate::bridge::godot_host::GodotHost;
+use crate::multi_cursor::sync::{import_carets, write_carets};
 
 pub(super) fn process_cycle_impl(
     session: &mut Entry<'_, GodotHost>,
@@ -176,7 +177,7 @@ pub(super) fn process_cycle_impl(
     let engine_mode = session.engine().mode();
     let scrolloff = usize_to_i32(session.engine().options().scrolloff());
 
-    import_godot_carets_into_engine(session);
+    import_carets(session);
 
     session.host_mut().set_scrolloff(scrolloff);
     session.host_mut().set_current_mode(engine_mode);
@@ -407,7 +408,7 @@ pub(super) fn resolve_mapping_timeout_impl(
     log::debug!("resolve_mapping_timeout: resolving pending mapping");
     ctx.transient.operations_this_cycle = 0;
 
-    import_godot_carets_into_engine(session);
+    import_carets(session);
 
     let (passes_before, copies_before) = (perf::counts().passes, session.whole_text_copies());
     let result = session.process_timeout();
@@ -527,7 +528,7 @@ fn popup_stage(
     }
 
     // The overlay fold. The early return still precedes
-    // import_godot_carets_into_engine and finish_engine_pass, so the
+    // import_carets and finish_engine_pass, so the
     // multi-cursor gap neither widens nor moves, and a user mapping of a
     // popup key waits until the popup is closed.
     if popup_key && !plan.candidates.is_empty() {
@@ -866,45 +867,6 @@ fn update_ime_position(editor: &Gd<CodeEdit>) {
 // Multi-cursor pipeline helpers
 // ═══════════════════════════════════════════════════════════════════════════════
 
-/// Before `process_key`: the engine takes over the carets Godot moved, added
-/// or removed since the last pass (`compute_import_action`).
-fn import_godot_carets_into_engine(session: &mut vim_core::execution::VimSession<GodotHost>) {
-    use crate::multi_cursor::sync::{compute_import_action, read_carets, ImportAction};
-
-    let host = session.host();
-    let editor_id = host.editor().instance_id();
-    let had_several = host
-        .state()
-        .buffer_ref(editor_id)
-        .is_some_and(|b| !b.carets().is_empty());
-    if !had_several && host.editor().get_caret_count() <= 1 {
-        return;
-    }
-
-    let now = {
-        let (editor, _state, pending_ui_actions) = session.host_mut().editor_and_state_mut();
-        read_carets(&crate::bridge::port_impl::CodeEditPort(
-            editor,
-            pending_ui_actions,
-        ))
-    };
-    let (engine, host) = session.engine_and_host_mut();
-    let action = compute_import_action(
-        &now,
-        host.state()
-            .buffer_ref(editor_id)
-            .map_or(&[], |b| b.carets()),
-        engine.state().multi_cursor().selections().primary_index(),
-        host.line_index(),
-        host.text_cache(),
-    );
-    if action == ImportAction::NoChange {
-        return;
-    }
-    action.apply(engine, host.text_cache(), host.line_index().line_count());
-    host.state_mut().buffer(editor_id).set_carets(now);
-}
-
 /// The last write of an engine pass into the CodeEdit: the engine's carets,
 /// then the completion popup derived from them. `key` is the character key
 /// that started the pass, if it was one; `typed` is vim-core's
@@ -914,7 +876,7 @@ pub(crate) fn finish_engine_pass(
     key: Option<char>,
     typed: bool,
 ) {
-    sync_multi_cursors_to_godot(session);
+    write_carets(session);
     let mode = session.engine().mode();
     session
         .host_mut()
@@ -935,165 +897,6 @@ pub(crate) fn finish_undo_entry(session: &mut vim_core::execution::VimSession<Go
     let undolevels = engine.options().undolevels();
     let tree = engine.undo_tree_mut();
     host.finish_undo_entry(tree.has_pending_group(), tree, undolevels);
-}
-
-/// Gaps 1 & 5: Sync multi-cursor positions (and visual selections) to Godot
-/// after process_key completes.
-///
-/// Only activates when cursor_count > 1 (multi-cursor is active). When only
-/// one cursor exists, the normal single-cursor path handles positioning.
-fn sync_multi_cursors_to_godot(session: &mut vim_core::execution::VimSession<GodotHost>) {
-    let cursor_count = session.engine().state().multi_cursor().selections().len();
-
-    // Single cursor: dispatch placed the primary, except on the pass that
-    // leaves multi-cursor, where it skipped SetCursor (handled below).
-    if cursor_count <= 1 {
-        let editor_id = session.host().editor().instance_id();
-        let was_multi = session
-            .host()
-            .state()
-            .buffer_ref(editor_id)
-            .is_some_and(|b| !b.carets().is_empty());
-
-        // MC→single transition: dispatch may have skipped SetCursor effects
-        // (it used Godot's stale pre-command cursor_count > 1). Reposition the
-        // primary from the engine's authoritative selection state.
-        let transition_pos = if was_multi {
-            let selections = session.engine().state().multi_cursor().selections();
-            let text = session.host().text_cache();
-            let line_index = session.host().line_index();
-            let offset = selections.primary().head().get();
-            let lc = line_index.byte_to_line_col(text, offset);
-            let scrolloff = usize_to_i32(session.engine().options().scrolloff());
-            Some((lc.line, lc.col, scrolloff))
-        } else {
-            None
-        };
-
-        let host = session.host_mut();
-        let (editor, state, pending_ui_actions) = host.editor_and_state_mut();
-        let mut port = crate::bridge::port_impl::CodeEditPort(editor, pending_ui_actions);
-        port.remove_secondary_carets();
-
-        if let Some((line, col, scrolloff)) = transition_pos {
-            port.set_caret_line_unfold(line);
-            port.set_caret_column(col);
-            crate::effects::cursor::enforce_scrolloff(&mut port, scrolloff);
-        }
-
-        let buf = state.buffer(editor_id);
-        buf.set_carets(Vec::new());
-        return;
-    }
-
-    // Collect all data from immutable borrows into owned vecs before mutating.
-    let (positions, visual_selections, editor_id, scrolloff) = {
-        let selections = session.engine().state().multi_cursor().selections();
-        let text = session.host().text_cache();
-        let line_index = session.host().line_index();
-        let mode = session.engine().mode();
-        let eid = session.host().editor().instance_id();
-        let scrolloff = usize_to_i32(session.engine().options().scrolloff());
-
-        let positions: Vec<(usize, usize, usize)> = selections
-            .ranges()
-            .iter()
-            .map(|r| {
-                let offset = r.head().get();
-                let lc = line_index.byte_to_line_col(text, offset);
-                (lc.line as usize, lc.col as usize, offset)
-            })
-            .collect();
-
-        // Gap 5: Compute per-cursor visual selections in Godot-ready coordinates.
-        // Converts Vim-inclusive selections to Godot-exclusive [from, to) format
-        // with +1 on the far end, matching handle_set_selection in cursor.rs.
-        let visual_selections: Option<Vec<(usize, usize, usize, usize)>> =
-            if let Some(vt) = mode.visual_type() {
-                use vim_core::primitives::VisualType;
-                Some(
-                    selections
-                        .ranges()
-                        .iter()
-                        .map(|r| {
-                            let anchor_offset = r.anchor().get();
-                            let head_offset = r.head().get();
-                            let anchor_lc = line_index.byte_to_line_col(text, anchor_offset);
-                            let head_lc = line_index.byte_to_line_col(text, head_offset);
-                            let (al, ac) = (anchor_lc.line as usize, anchor_lc.col as usize);
-                            let (hl, hc) = (head_lc.line as usize, head_lc.col as usize);
-
-                            match vt {
-                                VisualType::Char => {
-                                    if head_offset >= anchor_offset {
-                                        let line_len = line_index.line_char_count(text, hl);
-                                        (al, ac, hl, (hc + 1).min(line_len))
-                                    } else {
-                                        let line_len = line_index.line_char_count(text, al);
-                                        (al, (ac + 1).min(line_len), hl, hc)
-                                    }
-                                }
-                                VisualType::Line => {
-                                    let top = al.min(hl);
-                                    let bot = al.max(hl);
-                                    let bot_len = line_index.line_char_count(text, bot);
-                                    if hl >= al {
-                                        (top, 0, bot, bot_len)
-                                    } else {
-                                        (bot, bot_len, top, 0)
-                                    }
-                                }
-                                VisualType::Block => {
-                                    let min_col = ac.min(hc);
-                                    let max_col = ac.max(hc);
-                                    let line_len = line_index.line_char_count(text, hl);
-                                    if hc <= ac {
-                                        (hl, (max_col + 1).min(line_len), hl, min_col)
-                                    } else {
-                                        (hl, min_col, hl, (max_col + 1).min(line_len))
-                                    }
-                                }
-                                _ => {
-                                    if head_offset >= anchor_offset {
-                                        let line_len = line_index.line_char_count(text, hl);
-                                        (al, ac, hl, (hc + 1).min(line_len))
-                                    } else {
-                                        let line_len = line_index.line_char_count(text, al);
-                                        (al, (ac + 1).min(line_len), hl, hc)
-                                    }
-                                }
-                            }
-                        })
-                        .collect(),
-                )
-            } else {
-                None
-            };
-
-        (positions, visual_selections, eid, scrolloff)
-    };
-
-    // Mutably borrow host to sync — use split borrow helper.
-    let host = session.host_mut();
-    let (editor, state, pending_ui_actions) = host.editor_and_state_mut();
-    let mut port = crate::bridge::port_impl::CodeEditPort(editor, pending_ui_actions);
-
-    // Gap 1: Sync cursor positions to editor.
-    crate::multi_cursor::sync::sync_cursors_to_editor(&positions, &mut port);
-
-    // Gap 5: Sync visual selections if applicable.
-    if let Some(ref sels) = visual_selections {
-        crate::multi_cursor::sync::sync_selections_to_editor(sels, &mut port);
-    }
-
-    if !positions.is_empty() {
-        let primary_line = positions[0].0 as i32;
-        port.set_caret_line_unfold(primary_line);
-        port.adjust_viewport_to_caret();
-        crate::effects::cursor::enforce_scrolloff(&mut port, scrolloff);
-    }
-
-    crate::multi_cursor::sync::record_carets(&port, state.buffer(editor_id));
 }
 
 #[cfg(test)]

@@ -3,11 +3,11 @@
 
 use crate::bridge::port::TextEditorPort;
 
-fn row_of(editor: &impl TextEditorPort, line: i32, wrap: i32) -> i32 {
+fn row_of(editor: &(impl TextEditorPort + ?Sized), line: i32, wrap: i32) -> i32 {
     editor.get_scroll_pos_for_line(line, wrap) as i32
 }
 
-pub(crate) fn caret_row(editor: &impl TextEditorPort) -> i32 {
+pub(crate) fn caret_row(editor: &(impl TextEditorPort + ?Sized)) -> i32 {
     row_of(
         editor,
         editor.get_caret_line(),
@@ -17,7 +17,7 @@ pub(crate) fn caret_row(editor: &impl TextEditorPort) -> i32 {
 
 /// The row at the top. `v_scroll` lags behind a fold change above the top
 /// line, so it only gives the top line's wrap row.
-pub(crate) fn top_row(editor: &impl TextEditorPort) -> i32 {
+pub(crate) fn top_row(editor: &(impl TextEditorPort + ?Sized)) -> i32 {
     let line = editor.get_first_visible_line();
     let start = row_of(editor, line, 0);
     let wrap =
@@ -27,7 +27,7 @@ pub(crate) fn top_row(editor: &impl TextEditorPort) -> i32 {
 
 /// Scrolls so the caret's row is `below_top` rows under the top, or as near
 /// as the start of the document allows.
-pub(crate) fn put_caret_row(editor: &mut impl TextEditorPort, below_top: i32) {
+pub(crate) fn put_caret_row(editor: &mut (impl TextEditorPort + ?Sized), below_top: i32) {
     let line = editor.get_caret_line();
     let wrap = editor.get_caret_wrap_index();
     let rows = below_top.clamp(0, row_of(editor, line, wrap));

@@ -47,6 +47,7 @@ use vim_core::VimString;
 use crate::bridge::godot_host::{GodotHost, PendingUiAction};
 use crate::config::policy::{LoadPolicy, Tier};
 use crate::host::SecurityPolicy;
+use crate::multi_cursor::sync::{import_carets, report_primary};
 use crate::settings::{FileAccessScope, ShellExecution};
 use crate::state::ShellState;
 
@@ -1279,6 +1280,7 @@ impl VimController {
         };
         let mut entry = sync::begin_entry(session, sync::Reason::Escape);
 
+        import_carets(&mut entry);
         for i in 0..MAX_ESC {
             if left_to_normal(entry.engine()) {
                 break;
@@ -1288,6 +1290,7 @@ impl VimController {
                 i + 1,
                 entry.engine().mode()
             );
+            report_primary(&mut entry);
             let _ = entry.process_key(KeyEvent::escape());
         }
         if !left_to_normal(entry.engine()) {
@@ -1533,6 +1536,7 @@ impl VimController {
             return;
         };
         let mut entry = sync::begin_entry(session, sync::Reason::Request);
+        import_carets(&mut entry);
         let ran = entry.cancel_request(id);
         process::finish_request_pass(&mut entry, &mut self.ctx, editor, ran);
     }

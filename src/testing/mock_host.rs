@@ -22,6 +22,7 @@ use crate::controller::sync::{
     self, begin_entry, Entry, GodotSelection, Pulled, Reason, SelectionMode, SyncHost, SyncPort,
 };
 use crate::controller::view::{self, PointerEvent, Route};
+use crate::multi_cursor::sync::{import_carets, write_carets};
 use crate::state::sync::{HostSync, SyncRecord};
 use crate::state::undo_clock::WallTime;
 use crate::state::ShellState;
@@ -577,6 +578,21 @@ impl SyncHost for MockHost {
     fn end_pass_undo(&mut self) {
         self.pass_undo.close(&mut self.editor);
     }
+
+    fn line_index(&self) -> &LineIndex {
+        &self.line_index
+    }
+
+    fn set_cursor_offset(&mut self, offset: usize) {
+        self.cursor_offset = offset;
+    }
+
+    fn with_editor<R>(
+        &mut self,
+        f: impl FnOnce(&mut dyn TextEditorPort, &mut crate::state::buffer::BufferState) -> R,
+    ) -> R {
+        f(&mut self.editor, self.state.buffer(Self::editor_id()))
+    }
 }
 
 /// One attached editor: keys go through the same steps as a key that reaches
@@ -649,7 +665,9 @@ impl Harness {
     /// `VimController::cancel_file_request`.
     pub(crate) fn cancel_file_request(&mut self, id: vim_core::execution::HostRequestId) {
         let mut entry = begin_entry(&mut self.session, Reason::Request);
+        import_carets(&mut entry);
         let _ = entry.cancel_request(id);
+        write_carets(&mut entry);
         drop(entry);
         self.finish_entry();
     }
@@ -658,6 +676,7 @@ impl Harness {
     pub(crate) fn complete_file_request(&mut self, result: &HostResult) -> bool {
         let mut entry = begin_entry(&mut self.session, Reason::Request);
         let answered = sync::complete_once(&mut entry, result).is_some();
+        write_carets(&mut entry);
         if let Some(message) = sync::success_message(result).filter(|_| answered) {
             entry
                 .host_mut()
@@ -897,7 +916,9 @@ impl Harness {
             if entry.engine().has_host_prefix() {
                 entry.engine_mut().commit_host_prefix();
             } else {
+                import_carets(&mut entry);
                 let result = entry.process_timeout();
+                write_carets(&mut entry);
                 run_window_actions(&mut entry, &result);
             }
         }
@@ -940,7 +961,9 @@ impl Harness {
     pub(crate) fn timeout(&mut self) {
         let mut entry = begin_entry(&mut self.session, Reason::Timeout);
         let before = pass_start(&entry);
+        import_carets(&mut entry);
         let result = entry.process_timeout();
+        write_carets(&mut entry);
         if self.follows {
             follow_pass(&mut entry, &before, None, result.typed);
         }
@@ -1011,6 +1034,7 @@ impl Harness {
         if view::record_pointer(gesture, event, mode, in_visual) {
             let mut entry = begin_entry(&mut self.session, Reason::Caret);
             view::click_out(&mut entry);
+            write_carets(&mut entry);
             drop(entry);
             self.finish_entry();
         }
@@ -1036,7 +1060,10 @@ impl Harness {
     /// `VimController::caret_step`.
     pub(crate) fn caret_step(&mut self, route: Route) {
         let mut entry = begin_entry(&mut self.session, Reason::Caret);
-        view::caret_step(&mut entry, route);
+        let changed = view::caret_step(&mut entry, route);
+        if changed {
+            write_carets(&mut entry);
+        }
         drop(entry);
         self.finish_entry();
     }
@@ -1313,6 +1340,9 @@ impl Harness {
             editor.insert_text(&text, 0, 0);
             editor.end_complex_operation();
         }
+        let editor = &mut self.session.host_mut().editor;
+        TextEditorPort::deselect(editor);
+        TextEditorPort::remove_secondary_carets(editor);
         self.session.host_mut().invalidate_cache();
     }
 
@@ -1597,64 +1627,6 @@ fn godot_handles(editor: &mut MockTextEdit, key: vim_core::keymap::KeyEvent) {
     }
 }
 
-/// `process::import_godot_carets_into_engine` for the mock.
-fn import_carets(entry: &mut Entry<'_, MockHost>) {
-    use crate::multi_cursor::sync::{compute_import_action, read_carets, ImportAction};
-    let (engine, host) = entry.engine_and_host_mut();
-    let now = read_carets(&host.editor);
-    let action = compute_import_action(
-        &now,
-        host.state
-            .buffer_ref(MockHost::editor_id())
-            .map_or(&[], |b| b.carets()),
-        engine.state().multi_cursor().selections().primary_index(),
-        &host.line_index,
-        &host.text_cache,
-    );
-    if action == ImportAction::NoChange {
-        return;
-    }
-    action.apply(engine, &host.text_cache, host.line_index.line_count());
-    host.state.buffer(MockHost::editor_id()).set_carets(now);
-}
-
-/// `process::sync_multi_cursors_to_godot` for the mock, carets only: the
-/// engine's carets written back after a key, the secondaries removed when
-/// the engine is down to one.
-fn write_back_carets(entry: &mut Entry<'_, MockHost>) {
-    let (engine, host) = entry.engine_and_host_mut();
-    let selections = engine.state().multi_cursor().selections();
-    let at = |offset: usize| {
-        let lc = host.line_index.byte_to_line_col(&host.text_cache, offset);
-        (
-            codec::i32_to_usize(lc.line),
-            codec::i32_to_usize(lc.col),
-            offset,
-        )
-    };
-    if selections.len() <= 1 {
-        let buffer = host.state.buffer(MockHost::editor_id());
-        if !buffer.carets().is_empty() {
-            let (line, col, _) = at(selections.primary().head().get());
-            TextEditorPort::remove_secondary_carets(&mut host.editor);
-            host.editor.set_caret_line(codec::usize_to_i32(line));
-            host.editor.set_caret_column(codec::usize_to_i32(col));
-            buffer.set_carets(Vec::new());
-        }
-        return;
-    }
-    let positions: Vec<_> = selections
-        .ranges()
-        .iter()
-        .map(|r| at(r.head().get()))
-        .collect();
-    crate::multi_cursor::sync::sync_cursors_to_editor(&positions, &mut host.editor);
-    crate::multi_cursor::sync::record_carets(
-        &host.editor,
-        host.state.buffer(MockHost::editor_id()),
-    );
-}
-
 /// `process_cycle_impl`'s engine call, `:close` included.
 fn run_key(
     entry: &mut Entry<'_, MockHost>,
@@ -1662,7 +1634,7 @@ fn run_key(
 ) -> vim_core::execution::host_api::ProcessResult {
     import_carets(entry);
     let result = entry.process_key(key);
-    write_back_carets(entry);
+    write_carets(entry);
     run_window_actions(entry, &result);
     result
 }

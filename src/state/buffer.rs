@@ -39,6 +39,8 @@ pub(crate) struct BufferState {
     /// Godot's carets as the last pass left them, in Godot's order. Empty for
     /// one caret.
     carets: Vec<CharLineCol>,
+    /// Which of `carets` is the engine's primary cursor.
+    primary_caret: usize,
 
     /// Cursor positions (line, col, byte_offset) saved by SaveSelections effect,
     /// restored by RestoreSelections.
@@ -68,6 +70,7 @@ impl Default for BufferState {
             engine_state: None,
             undo_store: UndoStore::new(),
             carets: Vec::new(),
+            primary_caret: 0,
             saved_selections: None,
             ftplugin: None,
             file_path: None,
@@ -186,8 +189,14 @@ impl BufferState {
         &self.carets
     }
 
+    #[must_use]
+    pub(crate) const fn primary_caret(&self) -> usize {
+        self.primary_caret
+    }
+
     /// One caret is kept as none.
-    pub(crate) fn set_carets(&mut self, carets: Vec<CharLineCol>) {
+    pub(crate) fn set_carets(&mut self, carets: Vec<CharLineCol>, primary: usize) {
+        self.primary_caret = primary;
         self.carets = if carets.len() > 1 { carets } else { Vec::new() };
     }
 

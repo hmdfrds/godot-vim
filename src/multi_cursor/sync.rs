@@ -3,12 +3,14 @@
 //! - Engine→Godot: after process_key, sync vim-core's cursor positions to Godot carets
 //! - Godot→Engine: before process_key, take over the carets Godot moved, added or removed
 
-use crate::bridge::codec::{usize_to_i32, LineIndex};
+use crate::bridge::codec::{i32_to_usize, usize_to_i32, LineIndex};
 use crate::bridge::port::TextEditorPort;
+use crate::controller::sync::SyncHost;
+use crate::effects::cursor::enforce_scrolloff;
 use crate::state::buffer::BufferState;
 use crate::types::CharLineCol;
-use vim_core::execution::{MultiCursorContext, VimEngine};
-use vim_core::primitives::Offset;
+use vim_core::execution::{MultiCursorContext, VimEngine, VimSession};
+use vim_core::primitives::{Offset, SelectionRange, VisualType};
 use vim_core::state::MultiCursorCommand;
 
 /// A cursor position as `(line, col, byte_offset)`.
@@ -133,8 +135,13 @@ pub(crate) fn read_carets(editor: &dyn TextEditorPort) -> Vec<CharLineCol> {
 
 /// Keep the carets as Godot has them now, after the pass's last caret write:
 /// Godot merges and clamps what it was asked for.
-pub(crate) fn record_carets(editor: &dyn TextEditorPort, buffer_state: &mut BufferState) {
-    buffer_state.set_carets(read_carets(editor));
+/// `primary` is the primary cursor's index among them.
+pub(crate) fn record_carets(
+    editor: &dyn TextEditorPort,
+    buffer_state: &mut BufferState,
+    primary: usize,
+) {
+    buffer_state.set_carets(read_carets(editor), primary);
 }
 
 /// What the engine must do to run at the carets Godot shows, as byte offsets.
@@ -153,8 +160,7 @@ pub(crate) enum ImportAction {
 }
 
 /// Compare Godot's carets with the recorded ones, empty for one caret.
-/// `primary_index` is the engine's: a pass writes the carets in the order of
-/// the engine's selections.
+/// `primary_index` is the recorded caret of the engine's primary cursor.
 pub(crate) fn compute_import_action(
     now: &[CharLineCol],
     recorded: &[CharLineCol],
@@ -218,6 +224,156 @@ impl ImportAction {
     }
 }
 
+/// Before the engine gets keys: it takes over the carets Godot moved, added
+/// or removed since the last pass, and the host reports the primary cursor.
+/// Returns whether the engine's cursors changed.
+pub(crate) fn import_carets<H: SyncHost>(session: &mut VimSession<H>) -> bool {
+    let several = had_several(session.host())
+        || session
+            .host_mut()
+            .with_editor(|editor, _| editor.get_caret_count() > 1);
+    let changed = several && take_over_carets(session);
+    report_primary(session);
+    changed
+}
+
+fn had_several<H: SyncHost>(host: &H) -> bool {
+    host.buffer_state().is_some_and(|b| !b.carets().is_empty())
+}
+
+fn take_over_carets<H: SyncHost>(session: &mut VimSession<H>) -> bool {
+    let (engine, host) = session.engine_and_host_mut();
+    let now = host.with_editor(|editor, _| read_carets(editor));
+    // An edit of Godot's or a reset leaves the engine one cursor and the
+    // record as it was.
+    let recorded = host
+        .buffer_state()
+        .filter(|_| engine.state().multi_cursor().is_active())
+        .map_or(&[][..], |b| b.carets());
+    let action = compute_import_action(
+        &now,
+        recorded,
+        host.buffer_state().map_or(0, |b| b.primary_caret()),
+        host.line_index(),
+        host.text(),
+    );
+    if action == ImportAction::NoChange {
+        return false;
+    }
+    action.apply(engine, host.text(), host.line_index().line_count());
+    let primary = engine.state().multi_cursor().selections().primary().head();
+    let byte = |at: &CharLineCol| {
+        host.line_index()
+            .line_col_to_byte(host.text(), at.line, at.col)
+    };
+    let primary = now.iter().position(|at| byte(at) == primary.get());
+    host.with_editor(|_, buffer| buffer.set_carets(now, primary.unwrap_or(0)));
+    true
+}
+
+/// vim-core follows the host's cursor at a key. Godot's main caret is the
+/// engine's first cursor, which need not be the primary one, and it is drawn
+/// a column past the end of a Visual area.
+pub(crate) fn report_primary<H: SyncHost>(session: &mut VimSession<H>) {
+    let (engine, host) = session.engine_and_host_mut();
+    let cursors = engine.state().multi_cursor();
+    if cursors.is_active() {
+        host.set_cursor_offset(cursors.selections().primary().head().get());
+    }
+}
+
+/// After a pass: the engine's cursors and Visual areas into the editor. One
+/// cursor the effects placed already, unless several were left: then they
+/// skipped it.
+pub(crate) fn write_carets<H: SyncHost>(session: &mut VimSession<H>) {
+    if session.engine().state().multi_cursor().is_active() {
+        write_several(session);
+        return;
+    }
+    let had_several = had_several(session.host());
+    session.host_mut().with_editor(|editor, buffer| {
+        editor.remove_secondary_carets();
+        buffer.set_carets(Vec::new(), 0);
+    });
+    if had_several {
+        place_last_cursor(session);
+    }
+}
+
+/// The one cursor left of several.
+fn place_last_cursor<H: SyncHost>(session: &mut VimSession<H>) {
+    let (engine, host) = session.engine_and_host_mut();
+    let cursor = *engine.state().multi_cursor().selections().primary();
+    let head = cursor.head();
+    let scrolloff = usize_to_i32(engine.options().scrolloff());
+    let at = host.line_index().byte_to_line_col(host.text(), head.get());
+    host.with_editor(|editor, _| {
+        editor.set_caret_line_unfold(at.line);
+        editor.set_caret_column(at.col);
+        enforce_scrolloff(editor, scrolloff);
+    });
+    host.set_cursor_offset(head.get());
+}
+
+fn write_several<H: SyncHost>(session: &mut VimSession<H>) {
+    let (engine, host) = session.engine_and_host_mut();
+    let scrolloff = usize_to_i32(engine.options().scrolloff());
+    let shape = engine.mode().visual_type();
+    let selections = engine.state().multi_cursor().selections();
+    let (ranges, primary) = (selections.ranges(), selections.primary_index());
+    let (text, index) = (host.text(), host.line_index());
+    let positions: Vec<CursorPosition> = ranges
+        .iter()
+        .map(|range| {
+            let offset = range.head().get();
+            let at = index.byte_to_line_col(text, offset);
+            (i32_to_usize(at.line), i32_to_usize(at.col), offset)
+        })
+        .collect();
+    let areas: Option<Vec<_>> = shape.map(|shape| {
+        ranges
+            .iter()
+            .map(|range| drawn_area(range, shape, text, index))
+            .collect()
+    });
+    host.with_editor(|editor, buffer| {
+        sync_cursors_to_editor(&positions, editor);
+        if let Some(areas) = &areas {
+            sync_selections_to_editor(areas, editor);
+        }
+        editor.set_caret_line_unfold(usize_to_i32(positions[0].0));
+        editor.adjust_viewport_to_caret();
+        enforce_scrolloff(editor, scrolloff);
+        record_carets(editor, buffer, primary);
+    });
+    host.set_cursor_offset(positions[0].2);
+}
+
+/// A Visual area as Godot selects it, from and to: Vim's ends are both
+/// inside, Godot's caret is past the last character. A block shows its part
+/// on the head's line.
+fn drawn_area(
+    range: &SelectionRange,
+    shape: VisualType,
+    text: &str,
+    index: &LineIndex,
+) -> (usize, usize, usize, usize) {
+    let at = |offset: Offset| {
+        let at = index.byte_to_line_col(text, offset.get());
+        (i32_to_usize(at.line), i32_to_usize(at.col))
+    };
+    let past = |line: usize, col: usize| (col + 1).min(index.line_char_count(text, line));
+    let ((al, ac), (hl, hc)) = (at(range.anchor()), at(range.head()));
+    match shape {
+        VisualType::Line if hl >= al => (al, 0, hl, index.line_char_count(text, hl)),
+        VisualType::Line => (al, index.line_char_count(text, al), hl, 0),
+        VisualType::Block if hc <= ac => (hl, past(hl, ac), hl, hc),
+        VisualType::Block => (hl, ac, hl, past(hl, hc)),
+        _ if range.head() >= range.anchor() => (al, ac, hl, past(hl, hc)),
+        _ => (al, past(al, ac), hl, hc),
+    }
+}
+
 /// [`compute_import_action`] on an editor with callbacks for the engine's
 /// side: `remove_cursor(0)` clears the secondary cursors.
 #[cfg(test)]
@@ -241,7 +397,7 @@ pub(crate) fn import_godot_carets(
     for offset in added {
         add_cursor(offset);
     }
-    buffer_state.set_carets(now);
+    buffer_state.set_carets(now, 0);
 }
 
 /// Synchronize vim-core's per-cursor visual selections to Godot's editor.
@@ -249,7 +405,7 @@ pub(crate) fn import_godot_carets(
 /// Each entry in `selections` is `(from_line, from_col, to_line, to_col)`
 /// representing Godot-ready coordinates for `select_for_caret`. The
 /// Vim-inclusive to Godot-exclusive +1 adjustment is applied by the caller
-/// in `sync_multi_cursors_to_godot` (process.rs).
+/// (`drawn_area`).
 ///
 /// Precondition: the caller must have already called `sync_cursors_to_editor`
 /// to ensure the caret count matches. If `selections.len()` exceeds the current
@@ -470,14 +626,14 @@ mod tests {
 
         // Two on one spot merge, and column 9 is clamped.
         sync_cursors_to_editor(&[(0, 0, 0), (0, 0, 0), (2, 9, 5)], &mut mock);
-        record_carets(&mock, &mut bs);
+        record_carets(&mock, &mut bs, 0);
         assert_eq!(
             bs.carets(),
             [CharLineCol::new(0, 0), CharLineCol::new(2, 1)]
         );
 
         sync_cursors_to_editor(&[(1, 0, 2)], &mut mock);
-        record_carets(&mock, &mut bs);
+        record_carets(&mock, &mut bs, 0);
         assert!(bs.carets().is_empty(), "one caret is kept as none");
     }
 
@@ -586,7 +742,7 @@ mod tests {
             primary,
             others: others.to_vec(),
         };
-        // Recorded, the engine's primary index, Godot's carets now.
+        // Recorded, the primary one of them, Godot's carets now.
         let table = [
             (vec![], 0, vec![4], ImportAction::NoChange),
             (vec![1, 3], 1, vec![1, 3], ImportAction::NoChange),
@@ -681,7 +837,7 @@ mod tests {
         mock.add_caret(2, 2); // byte 8+2=10
         assert_eq!(mock.get_caret_count(), 3);
 
-        record_carets(&mock, &mut bs);
+        record_carets(&mock, &mut bs, 0);
 
         // Now simulate user removing one caret: remove idx 2 so only (0,0) and (1,1) remain
         mock.remove_caret(2);
@@ -746,7 +902,7 @@ mod tests {
 
         mock.add_caret(1, 0);
         mock.add_caret(2, 0);
-        record_carets(&mock, &mut bs);
+        record_carets(&mock, &mut bs, 0);
 
         let mut added: Vec<usize> = Vec::new();
         let mut removed: Vec<usize> = Vec::new();
@@ -807,7 +963,7 @@ mod tests {
         mock.add_caret(1, 0);
         mock.add_caret(2, 0);
         mock.add_caret(3, 0);
-        record_carets(&mock, &mut bs);
+        record_carets(&mock, &mut bs, 0);
 
         // Remove 2 carets -> 2 remain
         mock.remove_caret(3);
@@ -950,7 +1106,7 @@ mod tests {
 
         // Primary is at (0,0). User previously Ctrl+Clicked (2,3) -> byte 11.
         mock.add_caret(2, 3);
-        record_carets(&mock, &mut bs);
+        record_carets(&mock, &mut bs, 0);
 
         // User Ctrl+Clicks (2,3) AGAIN — Godot adds another caret at same spot.
         mock.add_caret(2, 3);
@@ -994,7 +1150,7 @@ mod tests {
         mock.add_caret(1, 2); // idx 1 -> byte 6+2=8
         mock.add_caret(2, 3); // idx 2 -> byte 11+3=14
         mock.add_caret(3, 1); // idx 3 -> byte 17+1=18
-        record_carets(&mock, &mut bs);
+        record_carets(&mock, &mut bs, 0);
         assert_eq!(mock.get_caret_count(), 4);
 
         // User Ctrl+Clicks the caret at (2,3) to remove it. In Godot this
@@ -1159,7 +1315,7 @@ mod tests {
         mock.add_caret(3, 3); // byte 18
         mock.add_caret(4, 0); // byte 20
         mock.add_caret(5, 2); // byte 27
-        record_carets(&mock, &mut bs);
+        record_carets(&mock, &mut bs, 0);
         assert_eq!(mock.get_caret_count(), 6);
 
         // Remove 3 carets from the middle: idx 4, 3, 2 (highest first to

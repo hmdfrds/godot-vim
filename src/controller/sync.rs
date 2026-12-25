@@ -25,6 +25,9 @@ use super::indent::{self, Indent};
 use crate::bridge::code_edit_ext::CodeEditExt;
 use crate::bridge::codec::{self, LineIndex};
 use crate::bridge::godot_host::GodotHost;
+use crate::bridge::port::TextEditorPort;
+use crate::multi_cursor::sync::import_carets;
+use crate::state::buffer::BufferState;
 use crate::state::sync::{AgreedView, HostNote, HostSync, NotedKey, SavedPoint, SyncRecord};
 use crate::state::undo_clock::WallTime;
 use crate::state::ShellState;
@@ -112,6 +115,15 @@ pub(crate) trait SyncHost: VimHost + Document {
     fn notify_name_changed(&mut self);
     /// The entry ends: the pass's one Godot undo step closes.
     fn end_pass_undo(&mut self);
+    /// The text cache's line index.
+    fn line_index(&self) -> &LineIndex;
+    /// What `VimHost::cursor_offset` answers until the caret is read again.
+    fn set_cursor_offset(&mut self, offset: usize);
+    /// The editor's carets, with the buffer's state beside them.
+    fn with_editor<R>(
+        &mut self,
+        f: impl FnOnce(&mut dyn TextEditorPort, &mut BufferState) -> R,
+    ) -> R;
 }
 
 /// Why an entry or a pull runs.
@@ -391,6 +403,7 @@ pub(crate) fn complete_once<H: SyncHost>(
         log::debug!("complete_once: {:?} is no longer pending", result.id());
         return None;
     }
+    import_carets(entry);
     Some(entry.complete_request(result))
 }
 
@@ -1499,5 +1512,25 @@ impl SyncHost for GodotHost {
 
     fn end_pass_undo(&mut self) {
         self.close_pass_undo();
+    }
+
+    fn line_index(&self) -> &LineIndex {
+        GodotHost::line_index(self)
+    }
+
+    fn set_cursor_offset(&mut self, offset: usize) {
+        GodotHost::set_cursor_offset(self, offset);
+    }
+
+    fn with_editor<R>(
+        &mut self,
+        f: impl FnOnce(&mut dyn TextEditorPort, &mut BufferState) -> R,
+    ) -> R {
+        let editor_id = self.editor_id();
+        let (editor, state, pending_ui_actions) = self.editor_and_state_mut();
+        f(
+            &mut crate::bridge::port_impl::CodeEditPort(editor, pending_ui_actions),
+            state.buffer(editor_id),
+        )
     }
 }
