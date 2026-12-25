@@ -343,6 +343,17 @@ fn an_edit_of_godots_leaves_one_cursor() {
 }
 
 #[test]
+fn godots_added_carets_and_its_undo_count_at_once() {
+    let count = |h: &Harness| h.engine().state().multi_cursor().selections().len();
+    let mut h = carets_at(ROWS, (0, 0), &[]);
+    h.godot_add_caret(1, 0);
+    assert_eq!(count(&h), 2);
+    h.feed("x");
+    h.godot_undo();
+    assert_eq!((count(&h), h.editor().caret_count()), (1, 1));
+}
+
+#[test]
 fn leaving_the_buffer_keeps_the_carets_and_their_order() {
     let mut h = carets_at(ROWS, (2, 0), &[(0, 0)]);
     h.feed("vl");

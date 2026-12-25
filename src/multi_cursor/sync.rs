@@ -227,22 +227,30 @@ impl ImportAction {
 
 /// Before the engine gets keys: it takes over the carets Godot moved, added
 /// or removed since the last pass, and the host reports the primary cursor.
-/// Returns whether the engine's cursors changed.
-pub(crate) fn import_carets<H: SyncHost>(session: &mut VimSession<H>) -> bool {
+pub(crate) fn import_carets<H: SyncHost>(session: &mut VimSession<H>) {
     let several = had_several(session.host())
         || session
             .host_mut()
             .with_editor(|editor, _| editor.get_caret_count() > 1);
-    let changed = several && take_over_carets(session);
+    if several {
+        take_over_carets(session);
+    }
     report_primary(session);
-    changed
+}
+
+/// Godot's own caret commands leave the main caret where it is: only the
+/// number of carets tells.
+pub(crate) fn caret_count_differs<H: SyncHost>(session: &mut VimSession<H>) -> bool {
+    let (engine, host) = session.engine_and_host_mut();
+    let carets = host.with_editor(|editor, _| editor.get_caret_count());
+    i32_to_usize(carets) != engine.state().multi_cursor().selections().len()
 }
 
 fn had_several<H: SyncHost>(host: &H) -> bool {
     host.buffer_state().is_some_and(|b| !b.carets().is_empty())
 }
 
-fn take_over_carets<H: SyncHost>(session: &mut VimSession<H>) -> bool {
+fn take_over_carets<H: SyncHost>(session: &mut VimSession<H>) {
     let (engine, host) = session.engine_and_host_mut();
     let now = host.with_editor(|editor, _| read_carets(editor));
     // An edit of Godot's or a reset leaves the engine one cursor and the
@@ -259,7 +267,7 @@ fn take_over_carets<H: SyncHost>(session: &mut VimSession<H>) -> bool {
         host.text(),
     );
     if action == ImportAction::NoChange {
-        return false;
+        return;
     }
     action.apply(engine, host.text(), host.line_index().line_count());
     let primary = engine.state().multi_cursor().selections().primary().head();
@@ -272,7 +280,6 @@ fn take_over_carets<H: SyncHost>(session: &mut VimSession<H>) -> bool {
     if engine.mode().visual_type().is_some() && !engine.state().multi_cursor().is_active() {
         place_last_cursor(session);
     }
-    true
 }
 
 /// vim-core follows the host's cursor at a key. Godot's main caret is the

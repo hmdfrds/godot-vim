@@ -22,7 +22,7 @@ use crate::controller::sync::{
     self, begin_entry, Entry, GodotSelection, Pulled, Reason, SelectionMode, SyncHost, SyncPort,
 };
 use crate::controller::view::{self, PointerEvent, Route};
-use crate::multi_cursor::sync::{import_carets, write_carets};
+use crate::multi_cursor::sync::{caret_count_differs, import_carets, write_carets};
 use crate::state::sync::{HostSync, SyncRecord};
 use crate::state::undo_clock::WallTime;
 use crate::state::ShellState;
@@ -1110,10 +1110,26 @@ impl Harness {
                 editor.add_caret(line, col);
             }
         }
+        self.caret_changed();
+        self.release(SelectionMode::None);
+    }
+
+    /// Godot's own add-caret command: the main caret stays.
+    pub(crate) fn godot_add_caret(&mut self, line: i32, col: i32) {
+        self.session.host_mut().editor.add_caret(line, col);
+        self.caret_changed();
+    }
+
+    /// `GodotVimCore::on_caret_changed_impl`.
+    fn caret_changed(&mut self) {
         if !sync::view_is_agreed(self.session.host_mut()) {
             self.caret_step(Route::Caret);
+        } else if caret_count_differs(&mut self.session) {
+            let mut entry = begin_entry(&mut self.session, Reason::Caret);
+            import_carets(&mut entry);
+            drop(entry);
+            self.finish_entry();
         }
-        self.release(SelectionMode::None);
     }
 
     /// The Visual area the host tells vim-core, as `(anchor, head)` bytes.

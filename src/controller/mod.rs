@@ -47,7 +47,7 @@ use vim_core::VimString;
 use crate::bridge::godot_host::{GodotHost, PendingUiAction};
 use crate::config::policy::{LoadPolicy, Tier};
 use crate::host::SecurityPolicy;
-use crate::multi_cursor::sync::{import_carets, report_primary};
+use crate::multi_cursor::sync::{caret_count_differs, import_carets, report_primary};
 use crate::settings::{FileAccessScope, ShellExecution};
 use crate::state::ShellState;
 
@@ -1972,17 +1972,36 @@ impl VimController {
     /// release. Returns `true` when the engine or the editor changed: an
     /// Alt+click changes only the number of cursors.
     pub(crate) fn caret_step(&mut self, route: view::Route) -> bool {
+        let before = self.cursor_count();
         let ControllerPhase::Attached { ref mut session } = self.phase else {
             return false;
         };
         let mut entry = sync::begin_entry(session, sync::Reason::Caret);
         let changed = view::caret_step(&mut entry, route);
-        let cursors = import_carets(&mut entry);
+        import_carets(&mut entry);
         if changed {
             process::finish_engine_pass(&mut entry, None, false);
         }
         process::finish_undo_entry(&mut entry);
-        changed || cursors
+        drop(entry);
+        changed || self.cursor_count() != before
+    }
+
+    /// Take over the carets Godot added or removed without moving the main
+    /// one. Returns `true` when the engine has another number of cursors.
+    pub(crate) fn caret_count_step(&mut self) -> bool {
+        let before = self.cursor_count();
+        let ControllerPhase::Attached { ref mut session } = self.phase else {
+            return false;
+        };
+        if !caret_count_differs(session) {
+            return false;
+        }
+        let mut entry = sync::begin_entry(session, sync::Reason::Caret);
+        import_carets(&mut entry);
+        process::finish_undo_entry(&mut entry);
+        drop(entry);
+        self.cursor_count() != before
     }
 
     /// The left button was already down when the editor was attached: the
