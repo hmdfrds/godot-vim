@@ -2,8 +2,8 @@
 # and undo_n N are N calls with one reading; clear also tags the version
 # saved, as text does); trace.gd and the mock both write a reading after each. fold_region is the
 # mock's: Godot finds the same folds from the indentation. Carets are set
-# before every end and not read after an insert or remove: how an edit moves
-# the carets around it is not part of the history.
+# before every end and not read after an insert or remove; "carets" changes
+# nothing and reads them.
 text func a():\n\tvar x = 1\n\tvar y = 2\nfunc b():\n\tpass
 fold_region 0 2
 fold_region 3 4
@@ -137,3 +137,18 @@ undo_n 1023
 undo
 undo
 redo
+# a caret at the end of removed text goes to its start, and one at an insert
+# goes with the text unless it ends a selection
+text abcdef
+caret 0 3
+remove 0 1 0 3
+carets
+insert 0 1 xy
+carets
+select 0 0 0 1 0
+insert 0 1 z
+carets
+insert 0 0 w
+carets
+remove 0 0 0 1
+carets

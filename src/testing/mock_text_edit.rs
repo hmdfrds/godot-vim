@@ -656,35 +656,38 @@ impl MockTextEdit {
     }
 
     // ── Caret offset after edit ──────────────────────────────────────────
-    // When text is inserted or removed, all carets positioned after the edit
-    // point must be shifted to stay at the "same" logical position. This
-    // mirrors Godot's `_offset_carets_after` which adjusts both caret
-    // positions and selection origins.
 
-    fn offset_carets_after(&mut self, old_line: i32, old_col: i32, new_line: i32, new_col: i32) {
-        let edit_height = new_line - old_line;
-        let edit_size = new_col - old_col;
-
+    /// Godot's `_offset_carets_after`: carets and selection origins after the
+    /// edit point move with their text. One exactly at it moves too, by
+    /// `include_begin` unless it is the end of a selection, then by
+    /// `include_end`.
+    fn offset_carets_after(
+        &mut self,
+        old: (i32, i32),
+        new: (i32, i32),
+        include_begin: bool,
+        include_end: bool,
+    ) {
+        if old == new {
+            return;
+        }
         for caret in &mut self.carets {
-            Self::offset_point(
-                &mut caret.line,
-                &mut caret.column,
-                old_line,
-                old_col,
-                edit_height,
-                edit_size,
-                new_line,
-            );
-
-            if caret.selection.active {
+            let selection = &mut caret.selection;
+            let origin = (selection.origin_line, selection.origin_column);
+            let caret_at_end = selection.active && (caret.line, caret.column) > origin;
+            let (at_caret, at_origin) = if caret_at_end {
+                (include_end, include_begin)
+            } else {
+                (include_begin, include_end)
+            };
+            Self::offset_point(&mut caret.line, &mut caret.column, old, new, at_caret);
+            if selection.active {
                 Self::offset_point(
-                    &mut caret.selection.origin_line,
-                    &mut caret.selection.origin_column,
-                    old_line,
-                    old_col,
-                    edit_height,
-                    edit_size,
-                    new_line,
+                    &mut selection.origin_line,
+                    &mut selection.origin_column,
+                    old,
+                    new,
+                    at_origin,
                 );
             }
         }
@@ -693,16 +696,15 @@ impl MockTextEdit {
     fn offset_point(
         line: &mut i32,
         col: &mut i32,
-        old_line: i32,
-        old_col: i32,
-        edit_height: i32,
-        edit_size: i32,
-        new_line: i32,
+        old: (i32, i32),
+        new: (i32, i32),
+        include_at: bool,
     ) {
-        if *line > old_line || (*line == old_line && *col > old_col) {
-            *line += edit_height;
-            if *line == new_line {
-                *col += edit_size;
+        let at = (*line, *col);
+        if at > old || (at == old && include_at) {
+            *line += new.0 - old.0;
+            if *line == new.0 {
+                *col += new.1 - old.1;
             }
         }
     }
@@ -742,14 +744,14 @@ impl TextEditorPort for MockTextEdit {
     fn insert_text(&mut self, text: &str, line: i32, col: i32) {
         self.begin_complex_operation();
         let (new_line, new_col) = self.insert_text_record(line, col, text);
-        self.offset_carets_after(line, col, new_line, new_col);
+        self.offset_carets_after((line, col), (new_line, new_col), true, false);
         self.end_complex_operation();
     }
 
     fn remove_text(&mut self, from_line: i32, from_col: i32, to_line: i32, to_col: i32) {
         self.begin_complex_operation();
         self.remove_text_record(from_line, from_col, to_line, to_col);
-        self.offset_carets_after(to_line, to_col, from_line, from_col);
+        self.offset_carets_after((to_line, to_col), (from_line, from_col), true, true);
         self.end_complex_operation();
     }
 
@@ -767,7 +769,7 @@ impl TextEditorPort for MockTextEdit {
                 let to_col = self.selection_to_col(i);
 
                 self.remove_text_record(from_line, from_col, to_line, to_col);
-                self.offset_carets_after(to_line, to_col, from_line, from_col);
+                self.offset_carets_after((to_line, to_col), (from_line, from_col), true, true);
 
                 self.carets[i].selection.active = false;
                 self.carets[i].line = from_line;
@@ -779,7 +781,7 @@ impl TextEditorPort for MockTextEdit {
 
             let (new_line, new_col) = self.insert_text_record(from_line, from_col, text);
 
-            self.offset_carets_after(from_line, from_col, new_line, new_col);
+            self.offset_carets_after((from_line, from_col), (new_line, new_col), true, true);
 
             self.carets[i].line = new_line;
             self.carets[i].column = new_col;
@@ -802,7 +804,7 @@ impl TextEditorPort for MockTextEdit {
         self.begin_complex_operation();
 
         self.remove_text_record(from_line, from_col, to_line, to_col);
-        self.offset_carets_after(to_line, to_col, from_line, from_col);
+        self.offset_carets_after((to_line, to_col), (from_line, from_col), true, true);
 
         self.carets[0].selection.active = false;
         self.carets[0].line = from_line;
@@ -1586,7 +1588,7 @@ mod tests {
         mock.set_caret_column(3);
         mock.begin_complex_operation();
         mock.insert_text_record(0, 3, "\nXXX");
-        mock.offset_carets_after(0, 3, 1, 3);
+        mock.offset_carets_after((0, 3), (1, 3), true, false);
         mock.end_complex_operation();
 
         assert_eq!(mock.get_text(), "aaa\nXXX\nbbb");

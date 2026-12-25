@@ -127,6 +127,7 @@ fn mock_trace(steps: &str) -> Vec<String> {
                 mock.add_caret(n(0), n(1));
             }
             "fold" => mock.fold_line(n(0)),
+            "carets" => {}
             _ => panic!("unknown step: {line}"),
         }
         out.push(format!("{line} | {}", reading(&mock, op)));

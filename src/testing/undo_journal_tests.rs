@@ -221,7 +221,7 @@ fn pull_node_is_labelled_before_the_keys_edit() {
     let mut h = attached("abc def");
     h.godot_edit(|m| m.insert_text("Z", 0, 0));
     h.feed("x");
-    assert_eq!(h.text(), "abc def");
+    assert_eq!(h.text(), "Zbc def", "the caret goes with the insert");
 
     h.godot_undo();
     assert_eq!(h.text(), "Zabc def");

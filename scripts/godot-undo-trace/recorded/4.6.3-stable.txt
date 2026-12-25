@@ -107,3 +107,16 @@ undo_n 1023 | v=2 saved=0 undo=1 redo=1 carets=0:0 folded=- text=a12b
 undo | v=1 saved=0 undo=0 redo=1 carets=0:0 folded=- text=a1b
 undo | v=1 saved=0 undo=0 redo=1 carets=0:0 folded=- text=a1b
 redo | v=2 saved=0 undo=1 redo=1 carets=0:0 folded=- text=a12b
+text abcdef | v=0 saved=0 undo=0 redo=0 carets=0:0 folded=- text=abcdef
+caret 0 3 | v=0 saved=0 undo=0 redo=0 carets=0:3 folded=- text=abcdef
+remove 0 1 0 3 | v=1 saved=0 undo=1 redo=0 carets=* folded=- text=adef
+carets | v=1 saved=0 undo=1 redo=0 carets=0:1 folded=- text=adef
+insert 0 1 xy | v=2 saved=0 undo=1 redo=0 carets=* folded=- text=axydef
+carets | v=2 saved=0 undo=1 redo=0 carets=0:3 folded=- text=axydef
+select 0 0 0 1 0 | v=2 saved=0 undo=1 redo=0 carets=0:1/0:0 folded=- text=axydef
+insert 0 1 z | v=3 saved=0 undo=1 redo=0 carets=* folded=- text=azxydef
+carets | v=3 saved=0 undo=1 redo=0 carets=0:1/0:0 folded=- text=azxydef
+insert 0 0 w | v=4 saved=0 undo=1 redo=0 carets=* folded=- text=wazxydef
+carets | v=4 saved=0 undo=1 redo=0 carets=0:2/0:1 folded=- text=wazxydef
+remove 0 0 0 1 | v=5 saved=0 undo=1 redo=0 carets=* folded=- text=azxydef
+carets | v=5 saved=0 undo=1 redo=0 carets=0:1/0:0 folded=- text=azxydef
