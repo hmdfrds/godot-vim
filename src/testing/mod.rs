@@ -49,6 +49,9 @@ mod undo_trace_tests;
 mod undo_journal_tests;
 
 #[cfg(test)]
+mod undo_landing_tests;
+
+#[cfg(test)]
 mod corpus_tests;
 
 #[cfg(test)]

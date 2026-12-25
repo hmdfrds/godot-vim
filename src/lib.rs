@@ -294,6 +294,29 @@ mod tests {
         }
     }
 
+    /// The route moves the undo tree and adopts Godot's text. It never
+    /// reaches the editor to write: the caret and selection are the view
+    /// step's, the saved tag and the resource the entry's end.
+    #[test]
+    fn undo_route_writes_nothing_to_godot() {
+        let src = include_str!("controller/undo_route.rs");
+        let production = src
+            .split_once("\n#[cfg(test)]\nmod ")
+            .map_or(src, |(head, _)| head);
+        for needle in [
+            ["port", "_mut("].concat(),
+            ["write", "_resource("].concat(),
+            ["tag_saved", "_version("].concat(),
+            ["apply", "_effects("].concat(),
+            ["notify_name", "_changed("].concat(),
+        ] {
+            assert!(
+                !production.contains(&needle),
+                "{needle} in controller/undo_route.rs"
+            );
+        }
+    }
+
     /// Every engine entry catches up with Godot first: an engine call may
     /// stand only in a function that takes the open `Entry` or opens one
     /// with `begin_entry` above it. `controller.<call>` is the controller's

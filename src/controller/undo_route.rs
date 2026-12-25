@@ -3,12 +3,16 @@
 //! The journal (`state::undo_journal`) names each Godot text version by the
 //! undo node that holds its text. When Godot's own undo or redo arrives
 //! (Ctrl+Z, Edit > Undo), [`classify`] says where it landed in the tree: on a
-//! labelled node, between two of them, or nowhere known. This build counts
-//! the answer and records the change as before; it never moves the tree and
-//! never calls Godot's undo.
+//! labelled node, between two of them, or nowhere known. In `on` a landing
+//! on a labelled node moves the tree there, as a typed `u` would; every other
+//! answer is counted and the change recorded as a new node. Nothing here
+//! writes Godot's text or calls Godot's undo.
 
+use vim_core::effects::Effect;
+use vim_core::execution::VimEngine;
 use vim_core::execution::VimSession;
-use vim_core::primitives::NodeId;
+use vim_core::grammar::InputState;
+use vim_core::primitives::{NodeId, Offset};
 use vim_core::state::UndoTree;
 
 use super::sync::{EditClass, SyncHost, SyncPort};
@@ -65,24 +69,20 @@ impl GodotUndoSwitch {
         }
     }
 
-    /// The mode in effect. This build cannot move the tree, so `on` runs
-    /// as `shadow`.
+    /// The mode in effect.
     #[must_use]
     pub(crate) fn mode(self) -> GodotUndoMode {
-        match self.asked().0 {
-            GodotUndoMode::On => GodotUndoMode::Shadow,
-            mode => mode,
-        }
+        self.asked().0
     }
 
     /// `:vimdebug godotundo` with no argument.
     fn describe(self, counters: Option<UndoCounters>) -> String {
-        let (asked, source) = self.asked();
-        let mut out = format!("godotundo {} ({source}", self.mode().word());
-        if asked != self.mode() {
-            out.push_str(&format!(": {} is not in this version", asked.word()));
-        }
-        out.push_str(&format!("; setting {})", crate::settings::GODOT_UNDO));
+        let (mode, source) = self.asked();
+        let mut out = format!(
+            "godotundo {} ({source}; setting {})",
+            mode.word(),
+            crate::settings::GODOT_UNDO
+        );
         for (name, count) in counters.unwrap_or_default().named() {
             out.push_str(&format!(" {name}={count}"));
         }
@@ -114,7 +114,7 @@ pub(crate) fn command(
         GodotUndoMode::Shadow => {
             "godotundo shadow: Godot's undo is classified and counted".to_owned()
         }
-        GodotUndoMode::On => "godotundo on: not in this version, using shadow".to_owned(),
+        GodotUndoMode::On => "godotundo on: Godot's undo moves Vim's undo history".to_owned(),
     })
 }
 
@@ -135,7 +135,8 @@ pub(crate) enum MissReason {
     InsideChange,
     /// A mapping prefix waits for its next key.
     PendingMapping,
-    /// The mode is neither Normal nor Operator-pending.
+    /// The mode is neither Normal nor Operator-pending, or a `:s///c`
+    /// prompt waits for its answer.
     Mode,
 }
 
@@ -390,7 +391,8 @@ fn count(counters: &mut UndoCounters, outcome: &Outcome) {
 
 /// Godot's undo or redo was pulled while no Vim undo group is open: say
 /// where it landed. Returns `true` only when the tree was moved to the
-/// landing and the text adopted, which this build never does: the caller
+/// landing and `live` adopted as the agreed text, which happens in `on` for a
+/// landing on a labelled node. Otherwise nothing was changed and the caller
 /// records the change as a new node.
 pub(crate) fn step<H: SyncHost>(
     session: &mut VimSession<H>,
@@ -399,9 +401,11 @@ pub(crate) fn step<H: SyncHost>(
     version: u32,
     live: &str,
 ) -> bool {
-    if session.host_mut().shell_state().godot_undo().mode() == GodotUndoMode::Off {
-        return false;
-    }
+    let acts = match session.host_mut().shell_state().godot_undo().mode() {
+        GodotUndoMode::Off => return false,
+        GodotUndoMode::Shadow => false,
+        GodotUndoMode::On => true,
+    };
     let engine = session.engine();
     let tree = engine.undo_tree();
     // An open group takes the change in: the session it belongs to goes on.
@@ -412,7 +416,9 @@ pub(crate) fn step<H: SyncHost>(
     let host = session.host();
     let outcome = if engine.has_pending_mapping() {
         Outcome::Miss(MissReason::PendingMapping)
-    } else if !(mode.is_normal() || mode.is_operator_pending()) {
+    } else if !(mode.is_normal() || mode.is_operator_pending())
+        || engine.state().substitute_confirm().is_some()
+    {
         Outcome::Miss(MissReason::Mode)
     } else if let Some(buffer) = host.buffer_state() {
         classify(
@@ -432,7 +438,118 @@ pub(crate) fn step<H: SyncHost>(
     if outcome == Outcome::Miss(MissReason::LabelWrong) {
         journal.drop_label(version);
     }
+    match outcome {
+        Outcome::Land { node, seq, .. } if acts => land(session, node, seq, live, version),
+        _ => false,
+    }
+}
+
+/// Act on a landing: the tree goes to `node`, and `live` at `version`
+/// becomes the agreed text. Godot is not written. `false` with nothing
+/// changed when the node cannot be reached.
+pub(crate) fn land<H: SyncHost>(
+    session: &mut VimSession<H>,
+    node: NodeId,
+    seq: u64,
+    live: &str,
+    version: u32,
+) -> bool {
+    // All that can fail, before the first change: `goto_sequence` finds a
+    // live node by its sequence and stops at the end of its change.
+    let reachable = session
+        .engine()
+        .undo_tree()
+        .node_info(node)
+        .is_some_and(|n| n.sequence() == seq && !n.goes_on());
+    if !reachable {
+        return false;
+    }
+    // A pending operator, count or register belongs to the text before
+    // the undo. The one-shot Normal of Insert CTRL-O is not parser state.
+    let idle = InputState::Ready {
+        count: None,
+        register: None,
+    };
+    if *session.engine().parser().state() != idle {
+        session.engine_mut().reset_parser();
+    }
+    if !move_tree_to(session, node, seq) {
+        return false;
+    }
+    session.engine_mut().set_shadow_text(live);
+    let host = session.host_mut();
+    host.adopt_text(live.to_owned(), version);
+    let record = host.sync_record();
+    // The label's text is the live text, and the tree is on its node.
+    record.journal.clear_unsure();
+    record.undo_landed = true;
+    super::sync::collapse_carets(session);
+    true
+}
+
+/// Move the undo tree to the node with sequence `seq` with what a typed `u`
+/// or `:undo N` leaves in the engine, and no text written: the host's text
+/// is there already. `false` when the tree did not end on `node`; it is then
+/// back where it was, or the buffer is marked unsure.
+pub(crate) fn move_tree_to<H: SyncHost>(
+    session: &mut VimSession<H>,
+    node: NodeId,
+    seq: u64,
+) -> bool {
+    let (engine, host) = session.engine_and_host_mut();
+    let origin = engine.undo_tree().current_info().sequence();
+    let Some((undo, redo, _)) = engine.undo_tree_mut().goto_sequence(seq) else {
+        return false;
+    };
+    if undo + redo > 0 {
+        // The undo effect alone leaves out the caret before it and the jump
+        // (undo.c `u_undoredo()`, `setpcmark()`).
+        let text = host.text();
+        let caret = host.cursor_offset().min(text.len());
+        engine.sync_primary_cursor(caret);
+        let buffer = engine.state().current_buffer_id();
+        let line_of = |at: Offset| {
+            let end = at.get().min(text.len());
+            text.as_bytes()[..end]
+                .iter()
+                .filter(|b| **b == b'\n')
+                .count()
+        };
+        engine
+            .jump_list_mut()
+            .push_checked(Offset::new(caret), buffer, line_of);
+        engine.marks_mut().set_previous_position(Offset::new(caret));
+        walk(engine, undo, redo);
+    }
+    if engine.undo_tree().current() == node {
+        return true;
+    }
+    debug_assert!(false, "the tree is not on node {node} after the move");
+    let back = engine.undo_tree_mut().goto_sequence(origin);
+    if let Some((undo, redo, _)) = back {
+        walk(engine, undo, redo);
+    }
+    if engine.undo_tree().current_info().sequence() != origin {
+        host.sync_record().journal.mark_unsure();
+    }
     false
+}
+
+/// The order `:undo N` gives its effects (vim-core `navigate_to`): the
+/// undos, then the redos. Counts are changes, which can be several nodes.
+fn walk(engine: &mut VimEngine, undo: u32, redo: u32) {
+    if undo > 0 {
+        engine.apply_effect(&Effect::Undo {
+            count: undo,
+            steps: Vec::new(),
+        });
+    }
+    if redo > 0 {
+        engine.apply_effect(&Effect::Redo {
+            count: redo,
+            steps: Vec::new(),
+        });
+    }
 }
 
 /// The live version names the current node, when that node holds the text:
@@ -582,15 +699,15 @@ mod tests {
     }
 
     #[test]
-    fn stored_on_in_this_build() {
+    fn stored_on_acts() {
         let switch = GodotUndoSwitch {
             stored: Some(GodotUndoMode::On),
             session: None,
         };
-        assert_eq!(switch.mode(), GodotUndoMode::Shadow);
+        assert_eq!(switch.mode(), GodotUndoMode::On);
         assert_eq!(
             switch.describe(None),
-            "godotundo shadow (setting: on is not in this version; setting \
+            "godotundo on (setting; setting \
              plugins/GodotVim/debug/godot_undo) label_hit=0 label_miss=0 split_ok=0 \
              split_miss=0 route_miss=0 route_preattach=0 label_wrong=0 label_unchecked=0 \
              native_eligible=0"

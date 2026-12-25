@@ -1372,6 +1372,18 @@ impl Harness {
         )
     }
 
+    /// `undo_route::land` on its own, for Godot's live text and version.
+    pub(crate) fn land_on(&mut self, node: NodeId, seq: u64) -> bool {
+        let live = self.session.host().editor.get_text();
+        let version = self.session.host().editor.get_version();
+        crate::controller::undo_route::land(&mut self.session, node, seq, &live, version)
+    }
+
+    /// `undo_route::move_tree_to` on its own.
+    pub(crate) fn move_tree_to(&mut self, node: NodeId, seq: u64) -> bool {
+        crate::controller::undo_route::move_tree_to(&mut self.session, node, seq)
+    }
+
     /// The next text change panics after the engine answered and before
     /// Godot is written.
     pub(crate) fn panic_before_commit(&mut self) {

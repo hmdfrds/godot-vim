@@ -1036,8 +1036,8 @@ fn godotundo_switch_applies_at_next_pull() {
     assert_eq!(h.undo_counters(), hit(1), "off counts nothing");
 }
 
-/// Labels are written in every mode, so a switch back finds the journal
-/// full. `on` is not in this build and runs as `shadow`.
+/// Labels are written in every mode, so a switch to `on` finds the journal
+/// full and the first Godot undo after it lands.
 #[test]
 fn off_then_on_lands() {
     let mut h = attached("abc def");
@@ -1046,12 +1046,12 @@ fn off_then_on_lands() {
     h.feed(":vimdebug godotundo on<CR>");
     assert_eq!(
         h.status(),
-        &StatusMessage::Info("godotundo on: not in this version, using shadow".into())
+        &StatusMessage::Info("godotundo on: Godot's undo moves Vim's undo history".into())
     );
     h.godot_undo();
     assert_eq!(h.undo_counters(), hit(1));
     assert_eq!(h.text(), "abc def");
-    assert_ne!(h.current_node().0, NodeId::ROOT, "recorded as a new node");
+    assert_eq!(h.current_node().0, NodeId::ROOT, "the tree moved");
 }
 
 #[test]

@@ -889,7 +889,17 @@ fn text_step<H: SyncHost>(
         let mode = session.engine().mode();
         match class {
             Some(class) if !reload && !(mode.is_insert() || mode.is_replace()) => {
-                super::undo_route::step(session, class, agreed, version, &live);
+                let port = session.host().port();
+                let (selection, caret) = (port.selection(), port.caret());
+                if super::undo_route::step(session, class, agreed, version, &live) {
+                    super::view::after_godot_undo(session, selection, caret);
+                    return Some(Edited {
+                        class,
+                        old_version: agreed,
+                        new_version: version,
+                        fenced: false,
+                    });
+                }
             }
             None if version > max => {
                 session
@@ -1274,7 +1284,7 @@ fn fence<H: SyncHost>(session: &mut VimSession<H>, live: String, version: u32) {
 }
 
 /// An external edit moves only the primary caret, so extra carets go.
-fn collapse_carets<H: SyncHost>(session: &mut VimSession<H>) {
+pub(super) fn collapse_carets<H: SyncHost>(session: &mut VimSession<H>) {
     if !session.engine().state().multi_cursor().is_active() {
         return;
     }
