@@ -156,7 +156,7 @@ fn every_vector_is_judged_by_the_oracle_and_the_policy_as_tagged() {
         };
         counts[at] += 1;
     }
-    assert_eq!(counts, [1643, 1061, 497, 99]);
+    assert_eq!(counts, [1662, 1040, 501, 100]);
 }
 
 /// A relaxed vector runs no shell, sources nothing, maps nothing and runs

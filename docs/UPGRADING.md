@@ -29,6 +29,20 @@ Vim.
 **Insert `<C-o><Esc>` goes back to Insert**, as in Vim. 2.0.0 ended in Normal
 mode.
 
+**`:<C-u>` from Visual takes the range off**, in mappings too. In 2.0.0 the
+range was put back, so `:<C-u>d` deleted the whole selection. A mapping such as
+`vnoremap Q :<C-u>normal! gvd<CR>` now does what it does in Vim.
+
+**A command that takes no range refuses one**, as in Vim. `vnoremap <leader>h
+:noh<CR>` now shows `E481: No range allowed`, because `:` from Visual types
+`'<,'>`. Write `:<C-u>noh<CR>`, or `<Cmd>noh<CR>` to stay in Visual. The same goes
+for `:set` and the mapping commands, and for a count typed before `:`.
+godot-vim's own commands, such as `:save` and `:run`, still take one and ignore
+it.
+
+**A count before `:` opens the line with a range**: `3:` gives `:.,.+2`, so
+`3:d` deletes three lines. 2.0.0 ignored the count.
+
 **`:earlier 10s`, `5m` and `1h` work, and so does `:later` with a time.** In
 2.0.0 they moved nothing. `:undolist` shows the time of day of each change.
 `:earlier 1f` in a script not saved yet goes to the original text, where 2.0.0

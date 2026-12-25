@@ -112,7 +112,7 @@ K	nnoremap x : /"<Bar><CR>
 S	nnoremap x :g/a/nnoremap y Zd<CR>
 S	nnoremap x :!lsnormal g/<Bar>g/a/!ls<CR>
 K	nnoremap x :'asil g/g/v/a/1,<CR>
-S	nnoremap x :g/a/'annoremap y Zsil  nnoremap y Zso f<CR>
+K	nnoremap x :g/a/'annoremap y Zsil  nnoremap y Zso f<CR>
 S	nnoremap x :so f/!ls<CR>
 S	nnoremap x :<Bar>sil g/a/!lsso f/so f<CR>
 K	nnoremap x :1,"<CR>
@@ -259,7 +259,7 @@ N	nnoremap x :"!ls<CR>
 R	nnoremap x :'aso fdnormal <CR>	a mark before :so: E481
 K	nnoremap x :<Bar>s/a/b/\\sil <CR>
 K	nnoremap x :g/a//sil <CR>
-S	nnoremap x :/!ls/ nnoremap y Z\\<CR>
+N	nnoremap x :/!ls/ nnoremap y Z\\<CR>
 K	nnoremap x :'ag/<Bar>s/a/b/s/a/b/<CR>
 S	nnoremap x :!lssil <Bar><CR>
 K	nnoremap x :g/a/s/a/b/"<CR>
@@ -614,7 +614,7 @@ N	nnoremap x :normal 1,d!ls<Bar><CR>
 K	nnoremap x :"éso fdv/a//<CR>
 N	nnoremap x :g/a/normal s/a/b/ v/a/g/a/d<CR>
 K	nnoremap x :g/a/g/"v/a/dé<CR>
-S	nnoremap x :'annoremap y Zs/a/b/!ls\\<CR>
+N	nnoremap x :'annoremap y Zs/a/b/!ls\\<CR>
 K	nnoremap x :/normal so fd<CR>
 K	nnoremap x :g/nnoremap y Z/s/a/b/v/a/é<CR>
 K	nnoremap x :g/a/<Bar>/<CR>
@@ -863,7 +863,7 @@ K	nnoremap x :é/<CR>
 K	nnoremap x :"nnoremap y Z1,v/a/so fnormal "<CR>
 K	nnoremap x :és/a/b/éso fnnoremap y Z<CR>
 K	nnoremap x ://éso fnormal normal so f<CR>
-S	nnoremap x :'annoremap y Zv/a/d<CR>
+K	nnoremap x :'annoremap y Zv/a/d<CR>
 S	nnoremap x :!ls"normal !ls<CR>
 K	nnoremap x :ésil /1,<CR>
 K	nnoremap x : é <CR>
@@ -900,7 +900,7 @@ N	nnoremap x :normal v/a/!ls<CR>
 N	nnoremap x :normal normal /nnoremap y Z<Bar>v/a/<CR>
 N	nnoremap x :\\g//d!lss/a/b/<CR>
 K	nnoremap x :g/'as/a/b/nnoremap y Zso f"<CR>
-S	nnoremap x :'annoremap y Znnoremap y Z"!ls!ls!ls<CR>
+N	nnoremap x :'annoremap y Znnoremap y Z"!ls!ls!ls<CR>
 K	nnoremap x :\\v/a/<Bar>normal <CR>
 K	nnoremap x : g/a/"ég/nnoremap y Z<CR>
 N	nnoremap x :v/a/normal  sil d<CR>
@@ -978,7 +978,7 @@ S	nnoremap x :!ls1,normal <CR>
 K	nnoremap x :<Bar>1,g/<CR>
 N	nnoremap x :normal \\v/a/<Bar>v/a/d<CR>
 N	nnoremap x :normal s/a/b//g/nnoremap y Z<CR>
-S	nnoremap x :'annoremap y Z\\1,'a<CR>
+K	nnoremap x :'annoremap y Z\\1,'a<CR>
 K	nnoremap x :dg/a/1,<CR>
 S	nnoremap x :"dé!ls<Bar>so f'a<CR>
 N	nnoremap x :normal nnoremap y Z<CR>
@@ -1005,7 +1005,7 @@ N	nnoremap x :normal s/a/b/normal "so fd<CR>
 K	nnoremap x :"1,"<CR>
 S	nnoremap x :!ls\\<CR>
 K	nnoremap x :g/s/a/b/'aso f<CR>
-S	nnoremap x :sil 'annoremap y Z!ls'a<CR>
+N	nnoremap x :sil 'annoremap y Z!ls'a<CR>
 N	nnoremap x :v/a/<Bar>normal "g/nnoremap y Z<Bar><CR>
 S	nnoremap x :'ag/g/<Bar>!ls<Bar>\\<CR>
 N	nnoremap x :/normal !ls<CR>
@@ -1025,7 +1025,7 @@ S	nnoremap x :!ls'aé\\\\<CR>
 R	nnoremap x : g/a/\\/so f\\\\<CR>	the command after the :g pattern is an error
 N	nnoremap x :\\g/a/1,"'a!lsé<CR>
 K	nnoremap x :/v/a/ 1,s/a/b/s/a/b/<CR>
-S	nnoremap x :'annoremap y Znormal 1,ésil normal <CR>
+K	nnoremap x :'annoremap y Znormal 1,ésil normal <CR>
 S	nnoremap x :nnoremap y Zs/a/b/<CR>
 S	nnoremap x :v/a/<Bar>nnoremap y Zso fsil g/a/<CR>
 K	nnoremap x :'a\\/normal \\<CR>
@@ -1242,7 +1242,7 @@ N	nnoremap x :v/a/normal /nnoremap y Zsil !ls<CR>
 K	nnoremap x :g/ég/a/\\d<CR>
 K	nnoremap x : v/a/s/a/b/<CR>
 S	nnoremap x :s/a/b/normal /<Bar>!lssil <CR>
-S	nnoremap x :'annoremap y Zé<Bar> 'a<CR>
+K	nnoremap x :'annoremap y Zé<Bar> 'a<CR>
 S	nnoremap x :sil so fso fé/"<CR>
 K	nnoremap x : ég/a/év/a/nnoremap y Z<CR>
 N	nnoremap x :normal g/a//é!ls<CR>
@@ -1421,7 +1421,7 @@ N	nnoremap x : normal é"'a"<CR>
 S	nnoremap x :!lsso fv/a/<CR>
 S	nnoremap x :g/a/so f"<CR>
 S	nnoremap x :nnoremap y Z!ls!ls1,<CR>
-S	nnoremap x :'annoremap y Zés/a/b/nnoremap y Z<Bar>sil <CR>
+K	nnoremap x :'annoremap y Zés/a/b/nnoremap y Z<Bar>sil <CR>
 S	nnoremap x :g/a/1,!lsso f\\/nnoremap y Z<CR>
 S	nnoremap x :!lssil <CR>
 K	nnoremap x :g/\\  dév/a/<CR>
@@ -1544,7 +1544,7 @@ S	nnoremap x :so fd//<CR>
 K	nnoremap x :v/a/ "<CR>
 S	nnoremap x :so fso fg/<CR>
 S	nnoremap x :"normal <Bar>!ls<CR>
-S	nnoremap x ://nnoremap y Z<CR>
+K	nnoremap x ://nnoremap y Z<CR>
 S	nnoremap x :so f1,<Bar>g/1,\\d<CR>
 K	nnoremap x :\\g/a/g/<CR>
 K	nnoremap x :/ \\<CR>
@@ -1850,7 +1850,7 @@ K	nnoremap x :"1,'a<Bar><CR>
 K	nnoremap x :s/a/b/'a\\<CR>
 S	nnoremap x :!lsd g/nnoremap y Zsil <CR>
 K	nnoremap x :s/a/b/so f'ad<CR>
-S	nnoremap x :sil 'annoremap y Z'a<CR>
+K	nnoremap x :sil 'annoremap y Z'a<CR>
 K	nnoremap x :é\\v/a/so fv/a/ g/<CR>
 K	nnoremap x : sil dso f<CR>
 K	nnoremap x :v/a/énnoremap y Zv/a/so f<CR>
@@ -1908,7 +1908,7 @@ K	nnoremap x :/g/a/nnoremap y Z<CR>
 K	nnoremap x :/dsil "<CR>
 S	nnoremap x :nnoremap y Zé \\<CR>
 N	nnoremap x :\\g/a/s/a/b/g/\\!lss/a/b/<CR>
-S	nnoremap x :'annoremap y Z"\\<CR>
+K	nnoremap x :'annoremap y Z"\\<CR>
 K	nnoremap x :g/é"so fso f'ad<CR>
 K	nnoremap x :v/a/sil v/a/s/a/b/<CR>
 N	nnoremap x :g/normal 1,!lsv/a/!ls<CR>
@@ -2108,7 +2108,7 @@ S	nnoremap x :so fnnoremap y Zdnormal d<CR>
 N	nnoremap x :é!ls<Bar>g/normal é<CR>
 N	nnoremap x :normal /v/a//\\"1,<CR>
 K	nnoremap x :éso fso f<CR>
-S	nnoremap x :'a nnoremap y Z<Bar><CR>
+K	nnoremap x :'a nnoremap y Z<Bar><CR>
 K	nnoremap x :\\d\\<CR>
 K	nnoremap x : 'asil <CR>
 N	nnoremap x :normal g/g/a/!lss/a/b/nnoremap y Zg/<CR>
@@ -2124,8 +2124,8 @@ S	nnoremap x :v/a/nnoremap y Z<CR>
 K	nnoremap x :dnnoremap y Z/normal "so f<CR>
 S	nnoremap x :<Bar>nnoremap y Z nnoremap y Zév/a/é<CR>
 K	nnoremap x :g/é1,"'a\\nnoremap y Z<CR>
-S	nnoremap x :'annoremap y Znormal  sil é<CR>
-S	nnoremap x :sil 'annoremap y Z"é<CR>
+K	nnoremap x :'annoremap y Znormal  sil é<CR>
+K	nnoremap x :sil 'annoremap y Z"é<CR>
 S	nnoremap x :/sil <Bar>v/a/g/a/!lsg/a/<CR>
 K	nnoremap x :'ag/1,<CR>
 K	nnoremap x : //<CR>
@@ -2150,7 +2150,7 @@ K	nnoremap x :\\/g/a/s/a/b/normal <CR>
 K	nnoremap x :ds/a/b/ <CR>
 K	nnoremap x :g/a/g/a/<Bar>/normal <CR>
 N	nnoremap x : \\s/a/b/'a!lsso f!ls<CR>
-S	nnoremap x :sil 'annoremap y Z1,"<CR>
+K	nnoremap x :sil 'annoremap y Z1,"<CR>
 S	nnoremap x :so f'asil normal d<CR>
 K	nnoremap x :<Bar> é<CR>
 K	nnoremap x :v/a/dnormal sil "d<CR>
@@ -2525,7 +2525,7 @@ K	nnoremap x :d1,s/a/b/sil d <CR>
 N	nnoremap x :g/a/normal <Bar>g/a/<CR>
 N	nnoremap x :normal \\<CR>
 S	nnoremap x :!ls'a" <CR>
-S	nnoremap x :g/a/g//'annoremap y Z<CR>
+K	nnoremap x :g/a/g//'annoremap y Z<CR>
 K	nnoremap x :éso f/é<Bar>\\/<CR>
 K	nnoremap x :"normal sil <CR>
 K	nnoremap x :d/g/"\\sil <CR>
@@ -2731,7 +2731,7 @@ K	nnoremap x :\\so f\\sil g/a/normal <CR>
 N	nnoremap x :"!lsv/a/<CR>
 K	nnoremap x :"g/a/"1,<CR>
 K	nnoremap x :'a/dé <CR>
-S	nnoremap x :g//'annoremap y Zd<CR>
+K	nnoremap x :g//'annoremap y Zd<CR>
 K	nnoremap x :sil d1,<CR>
 K	nnoremap x :1,/dsil nnoremap y Zés/a/b/<CR>
 K	nnoremap x :/g/a/g/<CR>
@@ -2953,7 +2953,7 @@ S	cnoremap <Tab> langmap=q:<CR>
 S	cnoremap <Tab> lrm
 S	cnoremap <Tab> mapleader=","<CR>
 S	cnoremap x ar !echo hi<CR>
-S	cnoremap x alet mapleader=","<CR>
+K	cnoremap x alet mapleader=","<CR>
 S	cnoremap x let mapleader=","<Bar>
 S	cnoremap x t mapleader=","<Bar>le
 K	cnoremap <C-x> <C-u>noh<CR>
@@ -2965,8 +2965,10 @@ S	cnoremap <CR> so f<Home><Del><CR>
 S	cnoremap x so f<Home><Del>
 S	cnoremap x set langmap=q:<Home><Del>
 S	cnoremap x let mapleader=","<Home><Del>
-S	cnoremap x ,1let mapleader=","
-S	cnoremap x ,1nnoremap y Z
+K	cnoremap x ,1let mapleader=","
+K	cnoremap x ,1nnoremap y Z
+S	cnoremap x ,1!ls
+R	cnoremap x ,1so f	a range before :so: an error
 S	cnoremap <CR> <Home>so f<CR>
 S	noremap! x so f<Home><Del>
 K	cnoremap <C-e> <End>
@@ -3083,7 +3085,8 @@ S	nnoremap x :sof<Left><Cmd>m<CR><C-u>
 S	nnoremap x :let mapleader=","<Bar><Cmd>m<CR><C-u>
 S	nnoremap x <Cmd>let mapleader=","<Bar>
 S	vnoremap x :set langremap<Bar>
-S	nnoremap x yi':1set langremap<Home>:
+K	nnoremap x yi':1set langremap<Home>:
+S	nnoremap x yi':1!ls<Home>:
 K	nnoremap x :%s//g<Left><Left>
 K	nnoremap x :e<Space>
 K	nnoremap x :ls<CR>:b<Space>

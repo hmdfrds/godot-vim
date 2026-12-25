@@ -325,7 +325,7 @@ fn a_cmap_is_judged_with_the_users_text() {
 #[test]
 fn a_visual_range_and_a_windo_are_judged() {
     for (config, keys, refused) in [
-        ("vnoremap x :!echo hi<CR>", "Vx", "1,1!echo hi"),
+        ("vnoremap x :!echo hi<CR>", "Vx", "'<,'>!echo hi"),
         ("nnoremap x :windo r !echo hi<CR>", "x", "windo r !echo hi"),
     ] {
         check(&Vector {
