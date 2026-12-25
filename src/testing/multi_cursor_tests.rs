@@ -352,6 +352,14 @@ fn a_caret_past_the_end_of_its_line_is_on_the_last_character() {
 }
 
 #[test]
+fn the_cursor_left_of_several_is_where_the_motion_put_it() {
+    let mut h = carets_at(ROWS, (0, 3), &[(0, 1)]);
+    h.feed("0");
+    check(&h, "0");
+    assert_eq!(carets(&h), [(0, 0)]);
+}
+
+#[test]
 fn godots_added_carets_and_its_undo_count_at_once() {
     let count = |h: &Harness| h.engine().state().multi_cursor().selections().len();
     let mut h = carets_at(ROWS, (0, 0), &[]);
@@ -390,25 +398,27 @@ fn one_cursor_reads_no_text() {
 
 // ── Random sequences ────────────────────────────────────────────────────
 
-const RANDOM_TEXT: &str = "abcdef\nghi\n\njk lm no\npqrstu\nvwxyz";
+const RANDOM_TEXT: &str = "abcdef\nghi\n\njk lm no\npqréstu\nvwxyz";
 
 #[derive(Clone, Debug)]
 enum Step {
     Keys(&'static str),
     Click(i32, usize),
     AltClick(i32, usize),
+    AddCaret(i32, usize),
     GodotUndo,
 }
 
 fn step() -> impl Strategy<Value = Step> {
     let keys = prop::sample::select(vec![
         "x", "x", "x", "~", "~", "iXY<Esc>", "h", "j", "k", "l", "l", "0", "$", "gg", "w", "u",
-        "v", "v", "V", "<C-v>", "o", "d", "d", "y", "P", "<Esc>", "Q", "W", "@q",
+        "u", "<C-r>", "v", "v", "V", "<C-v>", "o", "d", "d", "y", "P", "<Esc>", "Q", "W", "@q",
     ]);
     prop_oneof![
         8 => keys.prop_map(Step::Keys),
         1 => (0..6, 0..8_usize).prop_map(|(line, col)| Step::Click(line, col)),
         4 => (0..6, 0..8_usize).prop_map(|(line, col)| Step::AltClick(line, col)),
+        1 => (0..6, 0..8_usize).prop_map(|(line, col)| Step::AddCaret(line, col)),
         1 => Just(Step::GodotUndo),
     ]
 }
@@ -443,16 +453,13 @@ fn by_hand(mode: Mode, keys: &str, text: &str, shown: &[CaretReading]) -> Option
         .map(|&(l, c, _)| (l as usize, c as usize))
         .collect();
     at.sort_unstable_by(|a, b| b.cmp(a));
+    at.dedup();
     match (mode, keys) {
         (Mode::Normal, "Q" | "@q") => {
             for (line, col) in &mut at {
                 *col = (*col + 1).min(lines[*line].len().saturating_sub(1));
             }
-            // vim-core runs the mapping's next key at the host's cursor when
-            // the key before left one of several.
-            if at.windows(2).any(|w| w[0] == w[1]) {
-                return None;
-            }
+            at.dedup();
             by_hand(
                 mode,
                 "x",
@@ -487,11 +494,7 @@ fn by_hand(mode: Mode, keys: &str, text: &str, shown: &[CaretReading]) -> Option
             for &(line, _, origin) in shown {
                 let origin = origin.map_or(line, |o| o.0);
                 for l in line.min(origin)..=line.max(origin) {
-                    // Areas that share a line and are not one: vim-core
-                    // leaves an empty line of them at the end of the text.
-                    if std::mem::replace(&mut gone[l as usize], true) {
-                        return None;
-                    }
+                    gone[l as usize] = true;
                 }
             }
             let mut gone = gone.into_iter();
@@ -527,6 +530,7 @@ fn run(steps: &[Step]) {
     h.feed("qqlxqu0");
     let mut to_line_end = false;
     let mut before_change: Option<String> = None;
+    let mut before_undo: Option<String> = None;
     for (i, step) in steps.iter().enumerate() {
         let label = format!("step {i} of {steps:?}");
         let (mode, text) = (h.mode(), h.text());
@@ -540,28 +544,38 @@ fn run(steps: &[Step]) {
         };
         match step {
             Step::Click(line, col) => {
-                before_change = None;
-                let (line, col) = on_text(*line, *col);
-                h.click(line, col);
-                assert_eq!(carets(&h), [(line, col)], "{label}");
+                let at = on_text(*line, *col);
+                h.click(at.0, *col as i32);
+                assert_eq!(carets(&h), [at], "{label}");
             }
             Step::AltClick(line, col) => {
-                before_change = None;
+                h.alt_click(on_text(*line, *col).0, *col as i32);
+                let lines = lines_of(&h.text());
+                for (line, col) in carets(&h) {
+                    let len = lines[line as usize].len() as i32;
+                    assert!(col < len.max(1), "{label}: ({line}, {col})");
+                }
+            }
+            // Its area in Visual is Godot's to choose.
+            Step::AddCaret(..) if mode != Mode::Normal => {}
+            Step::AddCaret(line, col) => {
                 let (line, col) = on_text(*line, *col);
-                h.alt_click(line, col);
+                // vim-core leaves some on a line break (`<C-v>d` at its end).
+                let on_break = |&(l, c): &(i32, i32)| {
+                    let len = lines_of(&text)[l as usize].len() as i32;
+                    c > 0 && c >= len
+                };
+                let shown = carets(&h);
+                if !shown.contains(&(line, col)) && !shown.iter().any(on_break) {
+                    h.godot_add_caret(line, col);
+                }
             }
             Step::GodotUndo => {
                 h.godot_undo();
-                before_change = None;
+                (before_change, before_undo) = (None, None);
             }
             // They wait for a motion there, or open a line.
             Step::Keys("d" | "y" | "o") if mode == Mode::Normal => {}
-            // vim-core's `u` leaves several cursors at their byte offsets:
-            // of another change they can be past the end then.
-            Step::Keys("u")
-                if mode == Mode::Normal
-                    && h.editor().caret_count() > 1
-                    && before_change.is_none() => {}
             Step::Keys(keys) => {
                 let shown = h.editor().carets_with_selection();
                 let want = by_hand(mode, keys, &text, &shown).filter(|_| !to_line_end);
@@ -575,14 +589,20 @@ fn run(steps: &[Step]) {
                     _ => to_line_end = false,
                 }
                 if *keys == "u" && mode == Mode::Normal {
-                    if let Some(want) = before_change.take() {
+                    before_undo = before_change.take().map(|want| {
                         assert_eq!(h.text(), want, "{label}: u");
+                        text.clone()
+                    });
+                } else if *keys == "<C-r>" && mode == Mode::Normal {
+                    if let Some(want) = before_undo.take() {
+                        assert_eq!(h.text(), want, "{label}: redo");
+                        before_change = Some(text.clone());
                     }
                 } else if h.text() != text {
-                    before_change = Some(text.clone());
+                    (before_change, before_undo) = (Some(text.clone()), None);
                 } else if mode != Mode::Normal || *keys == "~" {
-                    // A case change that changes nothing is an undo step.
-                    before_change = None;
+                    // A case change that changes no letter is an undo step.
+                    (before_change, before_undo) = (None, None);
                 }
             }
         }
