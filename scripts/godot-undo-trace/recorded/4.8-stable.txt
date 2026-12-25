@@ -76,3 +76,34 @@ end | v=13 saved=12 undo=1 redo=0 carets=0:1 folded=- text=s#!func a():\n\tazr x
 undo | v=12 saved=12 undo=1 redo=1 carets=0:0 folded=- text=#!func a():\n\tazr x = 1\n\tvar y = 2\nf!unc b():\n\tpass
 tag | v=12 saved=12 undo=1 redo=1 carets=0:0 folded=- text=#!func a():\n\tazr x = 1\n\tvar y = 2\nf!unc b():\n\tpass
 redo | v=13 saved=12 undo=1 redo=0 carets=0:1 folded=- text=s#!func a():\n\tazr x = 1\n\tvar y = 2\nf!unc b():\n\tpass
+text abc | v=0 saved=0 undo=0 redo=0 carets=0:0 folded=- text=abc
+caret 0 0 | v=0 saved=0 undo=0 redo=0 carets=0:0 folded=- text=abc
+undo | v=0 saved=0 undo=0 redo=0 carets=0:0 folded=- text=abc
+redo | v=0 saved=0 undo=0 redo=0 carets=0:0 folded=- text=abc
+begin | v=0 saved=0 undo=0 redo=0 carets=0:0 folded=- text=abc
+remove 0 0 0 1 | v=1 saved=0 undo=1 redo=0 carets=* folded=- text=bc
+insert 0 0 x | v=2 saved=0 undo=1 redo=0 carets=* folded=- text=xbc
+remove 0 1 0 2 | v=3 saved=0 undo=1 redo=0 carets=* folded=- text=xc
+insert 0 1 y | v=4 saved=0 undo=1 redo=0 carets=* folded=- text=xyc
+caret 0 2 | v=4 saved=0 undo=1 redo=0 carets=0:2 folded=- text=xyc
+end | v=4 saved=0 undo=1 redo=0 carets=0:2 folded=- text=xyc
+undo | v=0 saved=0 undo=0 redo=1 carets=0:0 folded=- text=abc
+undo | v=0 saved=0 undo=0 redo=1 carets=0:0 folded=- text=abc
+redo | v=4 saved=0 undo=1 redo=0 carets=0:2 folded=- text=xyc
+redo | v=4 saved=0 undo=1 redo=0 carets=0:2 folded=- text=xyc
+undo | v=0 saved=0 undo=0 redo=1 carets=0:0 folded=- text=abc
+clear | v=0 saved=0 undo=0 redo=0 carets=0:0 folded=- text=abc
+undo | v=0 saved=0 undo=0 redo=0 carets=0:0 folded=- text=abc
+redo | v=0 saved=0 undo=0 redo=0 carets=0:0 folded=- text=abc
+text ab | v=0 saved=0 undo=0 redo=0 carets=0:0 folded=- text=ab
+caret 0 0 | v=0 saved=0 undo=0 redo=0 carets=0:0 folded=- text=ab
+begin | v=0 saved=0 undo=0 redo=0 carets=0:0 folded=- text=ab
+insert 0 1 1 | v=1 saved=0 undo=1 redo=0 carets=* folded=- text=a1b
+insert 0 2 2 | v=2 saved=0 undo=1 redo=0 carets=* folded=- text=a12b
+caret 0 0 | v=2 saved=0 undo=1 redo=0 carets=0:0 folded=- text=a12b
+end | v=2 saved=0 undo=1 redo=0 carets=0:0 folded=- text=a12b
+fill 1023 | v=1025 saved=0 undo=1 redo=0 carets=* folded=- text=xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxa12b
+undo_n 1023 | v=2 saved=0 undo=1 redo=1 carets=0:0 folded=- text=a12b
+undo | v=1 saved=0 undo=0 redo=1 carets=0:0 folded=- text=a1b
+undo | v=1 saved=0 undo=0 redo=1 carets=0:0 folded=- text=a1b
+redo | v=2 saved=0 undo=1 redo=1 carets=0:0 folded=- text=a12b

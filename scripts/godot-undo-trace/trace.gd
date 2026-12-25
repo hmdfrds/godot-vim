@@ -33,7 +33,7 @@ func escape(s: String) -> String:
 ## Carets read "*" after an edit: see steps.txt.
 func reading(op: String) -> String:
 	var carets := PackedStringArray()
-	if op == "insert" or op == "remove":
+	if op == "insert" or op == "remove" or op == "fill":
 		carets.append("*")
 	else:
 		for i in ce.get_caret_count():
@@ -94,6 +94,18 @@ func run_steps(steps_path: String, out_path: String) -> int:
 				ce.redo()
 			"tag":
 				ce.tag_saved_version()
+			"clear":
+				ce.clear_undo_history()
+				ce.tag_saved_version()
+			"fill":
+				for i in int(n[0]):
+					ce.deselect()
+					ce.set_caret_line(0)
+					ce.set_caret_column(0)
+					ce.insert_text("x", 0, 0)
+			"undo_n":
+				for i in int(n[0]):
+					ce.undo()
 			"caret":
 				ce.deselect()
 				ce.remove_secondary_carets()

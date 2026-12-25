@@ -474,16 +474,14 @@ pub(crate) fn dispatch(
                 if let Some(node_id) = node_id {
                     undo_boundary = true;
                     let text_str: &str = &text;
-                    state
-                        .buffer(editor_id)
-                        .undo_store_mut()
-                        .end_group(node_id, text_str);
+                    state.buffer(editor_id).end_undo_group(node_id, text_str);
                 } else {
                     state.buffer(editor_id).undo_store_mut().end_empty();
                 }
             }
             Effect::Undo { steps, .. } => {
                 let mut any_applied = false;
+                let mut lost = false;
                 let mut last_cursors = None;
                 for step in &steps {
                     let current_text: &str = &text;
@@ -492,17 +490,28 @@ pub(crate) fn dispatch(
                         .undo_store_mut()
                         .undo_step(step.node_id, current_text);
                     if let Some(result) = result {
+                        lost |= result.fell_back;
                         last_cursors = Some(step.cursors.to_vec());
                         text = Cow::Owned(result.text);
                         line_index = LineIndex::new(&text);
                         any_applied = true;
                     } else {
+                        lost = true;
                         log::warn!(
                             "undo: no snapshot for node {} — skipping step",
                             step.node_id
                         );
                     }
                 }
+                if lost {
+                    // The tree moved every step; the text did not follow.
+                    state.buffer(editor_id).mark_undo_unsure();
+                }
+                state
+                    .buffer(editor_id)
+                    .sync_mut()
+                    .journal
+                    .note_walk(true, steps.iter().map(|step| step.node_id));
                 if any_applied {
                     state.buffer(editor_id).sync_mut().undo_landed = true;
                     // Each step's changes are relative to the text after the
@@ -519,6 +528,7 @@ pub(crate) fn dispatch(
             }
             Effect::Redo { steps, .. } => {
                 let mut any_applied = false;
+                let mut lost = false;
                 let mut last_cursors = None;
                 for step in &steps {
                     let current_text: &str = &text;
@@ -527,17 +537,28 @@ pub(crate) fn dispatch(
                         .undo_store_mut()
                         .redo_step(step.node_id, current_text);
                     if let Some(result) = result {
+                        lost |= result.fell_back;
                         last_cursors = Some(step.cursors.to_vec());
                         text = Cow::Owned(result.text);
                         line_index = LineIndex::new(&text);
                         any_applied = true;
                     } else {
+                        lost = true;
                         log::warn!(
                             "redo: no snapshot for node {} — skipping step",
                             step.node_id
                         );
                     }
                 }
+                if lost {
+                    // The tree moved every step; the text did not follow.
+                    state.buffer(editor_id).mark_undo_unsure();
+                }
+                state
+                    .buffer(editor_id)
+                    .sync_mut()
+                    .journal
+                    .note_walk(false, steps.iter().map(|step| step.node_id));
                 if any_applied {
                     state.buffer(editor_id).sync_mut().undo_landed = true;
                     commit_strategy = CommitStrategy::Diff;

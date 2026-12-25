@@ -1,5 +1,6 @@
-# Godot's undo history step by step. One line is one CodeEdit call;
-# trace.gd and the mock both write a reading after each. fold_region is the
+# Godot's undo history step by step. One line is one CodeEdit call (fill N
+# and undo_n N are N calls with one reading; clear also tags the version
+# saved, as text does); trace.gd and the mock both write a reading after each. fold_region is the
 # mock's: Godot finds the same folds from the indentation. Carets are set
 # before every end and not read after an insert or remove: how an edit moves
 # the carets around it is not part of the history.
@@ -94,4 +95,45 @@ caret 0 1
 end
 undo
 tag
+redo
+# a new text starts the history again; undo at its bottom and redo at its
+# top change nothing
+text abc
+caret 0 0
+undo
+redo
+# four ops in one complex operation, as two keys of Replace mode in one
+# step: one undo returns to the version before the first, one redo to the
+# version after the last, and a second of either changes nothing
+begin
+remove 0 0 0 1
+insert 0 0 x
+remove 0 1 0 2
+insert 0 1 y
+caret 0 2
+end
+undo
+undo
+redo
+redo
+# an undo, then clear_undo_history: neither direction is left and the
+# version stays where the undo put it
+undo
+clear
+undo
+redo
+# the stack keeps 1024 operations and drops the oldest, so a chain loses its
+# head: undoing what is left of it ends on a version inside the chain, with
+# nothing more to undo. Godot logs an error there
+text ab
+caret 0 0
+begin
+insert 0 1 1
+insert 0 2 2
+caret 0 0
+end
+fill 1023
+undo_n 1023
+undo
+undo
 redo

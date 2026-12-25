@@ -10,7 +10,7 @@
 
 use std::collections::HashMap;
 
-use vim_core::primitives::{ChangeSet, ChangeSetError, NodeId};
+use vim_core::primitives::{ChangeSet, ChangeSetError, NodeId, TextOp};
 
 // ── Constants ───────────────────────────────────────────────────────────────
 
@@ -47,6 +47,8 @@ struct UndoSnapshot {
 pub(crate) struct UndoApplyResult {
     /// The document text after applying the changeset.
     pub text: String,
+    /// The text is the nearest checkpoint's, which is another node's.
+    pub fell_back: bool,
 }
 
 /// Changeset-based undo storage keyed by vim-core `NodeId`.
@@ -74,6 +76,31 @@ pub(crate) struct UndoStore {
     checkpoint_interval: u32,
     /// Maximum number of entries before eviction.
     max_entries: usize,
+    /// The last node written since the entry began, with the length of its
+    /// after-text.
+    recorded: Option<(NodeId, usize)>,
+}
+
+/// The most nodes a peek walks.
+pub(crate) const PEEK_LIMIT: usize = 64;
+
+/// One step of a tree path: leave a node towards its parent, or enter one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PeekStep {
+    Undo(NodeId),
+    Redo(NodeId),
+}
+
+/// What walking a tree path through the stored changes gives.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Peek {
+    /// Every step applied, with the bytes it removed checked.
+    Text(String),
+    /// The path is longer than [`PEEK_LIMIT`], or a step on it changes no
+    /// text, which checks nothing.
+    Unchecked,
+    /// A snapshot is missing, or a step does not fit the text.
+    Mismatch,
 }
 
 impl UndoStore {
@@ -89,6 +116,79 @@ impl UndoStore {
             next_sequence: 0,
             checkpoint_interval: CHECKPOINT_INTERVAL,
             max_entries: entry_limit(None),
+            recorded: None,
+        }
+    }
+
+    /// The text at the outermost open `begin_group`.
+    #[must_use]
+    pub(crate) fn pending_text(&self) -> Option<&str> {
+        self.pending_text.as_deref()
+    }
+
+    /// An engine entry begins, or what it recorded so far no longer counts.
+    pub(crate) fn forget_recorded(&mut self) {
+        self.recorded = None;
+    }
+
+    /// The entry's last write was `node`, and `text` is what that write
+    /// left: its length, and every byte the change put in.
+    #[must_use]
+    pub(crate) fn recorded_holds(&self, node: NodeId, text: &str) -> bool {
+        self.recorded == Some((node, text.len()))
+            && self
+                .snapshots
+                .get(&node)
+                .is_some_and(|snap| strict_apply(&snap.inverse, &snap.forward, text).is_some())
+    }
+
+    /// Walk `path` from `from_text` through the stored changes, changing
+    /// nothing and with no checkpoint fallback.
+    #[must_use]
+    pub(crate) fn peek(&self, path: &[PeekStep], from_text: &str) -> Peek {
+        if path.len() > PEEK_LIMIT {
+            return Peek::Unchecked;
+        }
+        let mut text = std::borrow::Cow::Borrowed(from_text);
+        let mut unchecked = false;
+        for step in path {
+            let (id, undo) = match *step {
+                PeekStep::Undo(id) => (id, true),
+                PeekStep::Redo(id) => (id, false),
+            };
+            let Some(snap) = self.snapshots.get(&id) else {
+                return Peek::Mismatch;
+            };
+            let (apply, mirror) = if undo {
+                (&snap.inverse, &snap.forward)
+            } else {
+                (&snap.forward, &snap.inverse)
+            };
+            if apply.is_identity() {
+                if apply.input_len() != text.len() {
+                    return Peek::Mismatch;
+                }
+                unchecked = true;
+                continue;
+            }
+            match strict_apply(apply, mirror, &text) {
+                Some(next) => text = std::borrow::Cow::Owned(next),
+                None => return Peek::Mismatch,
+            }
+        }
+        if unchecked {
+            Peek::Unchecked
+        } else {
+            Peek::Text(text.into_owned())
+        }
+    }
+
+    /// [`Self::peek`], strictly: the text only when every step was checked.
+    #[must_use]
+    pub(crate) fn peek_text(&self, path: &[PeekStep], from_text: &str) -> Option<String> {
+        match self.peek(path, from_text) {
+            Peek::Text(text) => Some(text),
+            Peek::Unchecked | Peek::Mismatch => None,
         }
     }
 
@@ -108,13 +208,18 @@ impl UndoStore {
     /// an End with nothing pending, such as `:norm`'s after its keys closed
     /// their own groups. `finish_entry` replaces a kept snapshot if the id now
     /// names another node.
-    pub fn end_group(&mut self, node_id: NodeId, text_after: &str) {
+    ///
+    /// Returns whether a snapshot `node_id` already had was replaced.
+    pub fn end_group(&mut self, node_id: NodeId, text_after: &str) -> bool {
         self.depth = 0;
         match self.pending_text.take() {
             Some(before) if before != text_after || !self.snapshots.contains_key(&node_id) => {
-                self.store(node_id, &before, text_after);
+                self.store(node_id, &before, text_after)
             }
-            _ => self.kept.push((node_id, text_after.len())),
+            _ => {
+                self.kept.push((node_id, text_after.len()));
+                false
+            }
         }
     }
 
@@ -127,9 +232,9 @@ impl UndoStore {
     }
 
     /// Store a node the engine made outside the effect stream; the pending
-    /// group is left alone.
-    pub fn record(&mut self, node_id: NodeId, text_before: &str, text_after: &str) {
-        self.store(node_id, text_before, text_after);
+    /// group is left alone. Returns whether a snapshot was replaced.
+    pub fn record(&mut self, node_id: NodeId, text_before: &str, text_after: &str) -> bool {
+        self.store(node_id, text_before, text_after)
     }
 
     /// End of one engine entry: drop the nodes the tree pruned, check every
@@ -164,8 +269,9 @@ impl UndoStore {
         self.max_entries = entry_limit(undolevels);
     }
 
-    /// Store `forward` and its inverse under `node_id`, overwriting.
-    fn store(&mut self, node_id: NodeId, text_before: &str, text_after: &str) {
+    /// Store `forward` and its inverse under `node_id`, overwriting. Returns
+    /// whether there was a snapshot to overwrite.
+    fn store(&mut self, node_id: NodeId, text_before: &str, text_after: &str) -> bool {
         let forward = ChangeSet::from_diff(text_before, text_after);
         let inverse = match forward.invert(text_before) {
             Ok(inv) => inv,
@@ -175,10 +281,13 @@ impl UndoStore {
                     node_id,
                     e
                 );
-                return;
+                return false;
             }
         };
+        let replaced = self.snapshots.contains_key(&node_id);
         self.insert(node_id, forward, inverse, Some(text_after));
+        self.recorded = Some((node_id, text_after.len()));
+        replaced
     }
 
     /// Every `checkpoint_interval`-th entry also stores `text_after`.
@@ -221,7 +330,10 @@ impl UndoStore {
     pub fn undo_step(&mut self, node_id: NodeId, current_text: &str) -> Option<UndoApplyResult> {
         let snap = self.snapshots.get(&node_id)?;
         match snap.inverse.apply(current_text) {
-            Ok(text) => Some(UndoApplyResult { text }),
+            Ok(text) => Some(UndoApplyResult {
+                text,
+                fell_back: false,
+            }),
             Err(ChangeSetError::LengthMismatch { .. }) => {
                 log::warn!(
                     "undo_store: LengthMismatch on undo node {} — attempting checkpoint fallback",
@@ -247,7 +359,10 @@ impl UndoStore {
     pub fn redo_step(&mut self, node_id: NodeId, current_text: &str) -> Option<UndoApplyResult> {
         let snap = self.snapshots.get(&node_id)?;
         match snap.forward.apply(current_text) {
-            Ok(text) => Some(UndoApplyResult { text }),
+            Ok(text) => Some(UndoApplyResult {
+                text,
+                fell_back: false,
+            }),
             Err(ChangeSetError::LengthMismatch { .. }) => {
                 log::warn!(
                     "undo_store: LengthMismatch on redo node {} — attempting checkpoint fallback",
@@ -290,6 +405,7 @@ impl UndoStore {
         self.kept.clear();
         self.unstamped.clear();
         self.next_sequence = 0;
+        self.recorded = None;
     }
 
     // ── Private helpers ─────────────────────────────────────────────────
@@ -306,7 +422,10 @@ impl UndoStore {
         // the nearest checkpoint by sequence.
         let text = self.find_checkpoint_target(node_id, direction)?;
 
-        Some(UndoApplyResult { text })
+        Some(UndoApplyResult {
+            text,
+            fell_back: true,
+        })
     }
 
     /// Find the target text for checkpoint fallback.
@@ -432,6 +551,47 @@ impl UndoStore {
 
         false
     }
+}
+
+/// `ChangeSet::apply`, which checks the length only, with the bytes it
+/// removes checked too: they are what `mirror`, the opposite change, puts in.
+fn strict_apply(apply: &ChangeSet, mirror: &ChangeSet, text: &str) -> Option<String> {
+    if text.len() != apply.input_len() {
+        return None;
+    }
+    let mut put_in = mirror.ops().iter().filter_map(|op| match op {
+        TextOp::Insert(t) => Some(t.as_bytes()),
+        TextOp::Retain(_) | TextOp::Delete(_) => None,
+    });
+    let mut chunk: &[u8] = &[];
+    let mut out = String::with_capacity(apply.output_len());
+    let mut pos = 0usize;
+    for op in apply.ops() {
+        match op {
+            TextOp::Retain(n) => {
+                out.push_str(text.get(pos..pos.checked_add(*n)?)?);
+                pos += n;
+            }
+            TextOp::Insert(t) => out.push_str(t),
+            TextOp::Delete(n) => {
+                let mut gone = text.as_bytes().get(pos..pos.checked_add(*n)?)?;
+                while !gone.is_empty() {
+                    if chunk.is_empty() {
+                        chunk = put_in.next()?;
+                        continue;
+                    }
+                    let take = gone.len().min(chunk.len());
+                    if gone[..take] != chunk[..take] {
+                        return None;
+                    }
+                    gone = &gone[take..];
+                    chunk = &chunk[take..];
+                }
+                pos += n;
+            }
+        }
+    }
+    (pos == text.len() && chunk.is_empty() && put_in.next().is_none()).then_some(out)
 }
 
 /// The store's size for this `undolevels` (`None`: unlimited).

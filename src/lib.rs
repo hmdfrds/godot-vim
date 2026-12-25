@@ -272,6 +272,28 @@ mod tests {
         }
     }
 
+    /// Godot's undo and redo are classified by reading alone: no edit
+    /// action, no complex operation, and Godot's own undo or redo is never
+    /// called from there.
+    #[test]
+    fn undo_route_opens_no_godot_action_and_calls_no_godot_undo() {
+        let src = include_str!("controller/undo_route.rs");
+        for needle in [
+            ["start", "_action("].concat(),
+            ["end", "_action("].concat(),
+            ["begin_complex", "_operation("].concat(),
+            ["end_complex", "_operation("].concat(),
+            ["ComplexOp", "Guard"].concat(),
+            [".un", "do("].concat(),
+            [".re", "do("].concat(),
+        ] {
+            assert!(
+                !src.contains(&needle),
+                "{needle} in controller/undo_route.rs"
+            );
+        }
+    }
+
     /// Every engine entry catches up with Godot first: an engine call may
     /// stand only in a function that takes the open `Entry` or opens one
     /// with `begin_entry` above it. `controller.<call>` is the controller's

@@ -170,6 +170,9 @@ pub(crate) struct SettingsSnapshot {
     /// The hidden `plugins/GodotVim/debug/engine_insert`, see
     /// [`crate::controller::typist`].
     pub(crate) engine_insert: bool,
+    /// The hidden `plugins/GodotVim/debug/godot_undo`, see
+    /// [`crate::controller::undo_route`]. `None`: unset or not a mode.
+    pub(crate) godot_undo: Option<crate::controller::undo_route::GodotUndoMode>,
     /// Whether Godot's native code completion should auto-trigger on typing.
     /// Read from `text_editor/completion/code_complete_enabled` (native Godot
     /// EditorSetting, not registered by GodotVim).
@@ -325,6 +328,7 @@ impl SettingsSnapshot {
             vim_keys_priority: true,
             back_as_escape: true,
             engine_insert: false,
+            godot_undo: None,
             code_complete_enabled: true,
             line_number_mode: LineNumberMode::Hybrid,
             show_line_numbers: true,

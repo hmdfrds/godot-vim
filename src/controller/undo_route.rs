@@ -1,0 +1,600 @@
+//! Godot's undo and redo, met with Vim's undo history.
+//!
+//! The journal (`state::undo_journal`) names each Godot text version by the
+//! undo node that holds its text. When Godot's own undo or redo arrives
+//! (Ctrl+Z, Edit > Undo), [`classify`] says where it landed in the tree: on a
+//! labelled node, between two of them, or nowhere known. This build counts
+//! the answer and records the change as before; it never moves the tree and
+//! never calls Godot's undo.
+
+use vim_core::execution::VimSession;
+use vim_core::primitives::NodeId;
+use vim_core::state::UndoTree;
+
+use super::sync::{EditClass, SyncHost, SyncPort};
+use crate::state::sync::text_hash;
+use crate::state::undo_journal::{Journal, Label, Relabel, UndoCounters, Walk};
+use crate::state::undo_store::{Peek, PeekStep, UndoStore, PEEK_LIMIT};
+
+/// What godot-vim does with Godot's own undo and redo.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum GodotUndoMode {
+    /// Record the change as a new undo node; classify nothing.
+    Off,
+    /// Classify and count, then record the change as a new undo node.
+    Shadow,
+    /// Move Vim's undo history with Godot's.
+    On,
+}
+
+impl GodotUndoMode {
+    pub(crate) fn parse(word: &str) -> Option<Self> {
+        match word {
+            "off" => Some(Self::Off),
+            "shadow" => Some(Self::Shadow),
+            "on" => Some(Self::On),
+            _ => None,
+        }
+    }
+
+    const fn word(self) -> &'static str {
+        match self {
+            Self::Off => "off",
+            Self::Shadow => "shadow",
+            Self::On => "on",
+        }
+    }
+}
+
+/// The two sources of the mode: the hidden Editor Setting
+/// `plugins/GodotVim/debug/godot_undo`, and `:vimdebug godotundo`, which
+/// wins for the editor run once typed.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct GodotUndoSwitch {
+    pub(crate) stored: Option<GodotUndoMode>,
+    pub(crate) session: Option<GodotUndoMode>,
+}
+
+impl GodotUndoSwitch {
+    /// The mode asked for and where it comes from.
+    fn asked(self) -> (GodotUndoMode, &'static str) {
+        match (self.session, self.stored) {
+            (Some(mode), _) => (mode, "session"),
+            (None, Some(mode)) => (mode, "setting"),
+            (None, None) => (GodotUndoMode::Shadow, "default"),
+        }
+    }
+
+    /// The mode in effect. This build cannot move the tree, so `on` runs
+    /// as `shadow`.
+    #[must_use]
+    pub(crate) fn mode(self) -> GodotUndoMode {
+        match self.asked().0 {
+            GodotUndoMode::On => GodotUndoMode::Shadow,
+            mode => mode,
+        }
+    }
+
+    /// `:vimdebug godotundo` with no argument.
+    fn describe(self, counters: Option<UndoCounters>) -> String {
+        let (asked, source) = self.asked();
+        let mut out = format!("godotundo {} ({source}", self.mode().word());
+        if asked != self.mode() {
+            out.push_str(&format!(": {} is not in this version", asked.word()));
+        }
+        out.push_str(&format!("; setting {})", crate::settings::GODOT_UNDO));
+        for (name, count) in counters.unwrap_or_default().named() {
+            out.push_str(&format!(" {name}={count}"));
+        }
+        out
+    }
+}
+
+/// `:vimdebug godotundo [off|shadow|on]`, the part after `godotundo`: the
+/// message for the status bar, or the error. A change applies at the next
+/// pull.
+pub(crate) fn command(
+    state: &mut crate::state::ShellState,
+    editor: godot::prelude::InstanceId,
+    arg: &str,
+) -> Result<String, String> {
+    let arg = arg.trim();
+    if arg.is_empty() {
+        let counters = state.buffer_ref(editor).map(|b| b.sync().journal.counters);
+        return Ok(state.godot_undo().describe(counters));
+    }
+    let Some(mode) = GodotUndoMode::parse(arg) else {
+        return Err(format!(
+            "E474: Invalid argument: {arg} (usage: :vimdebug godotundo [off|shadow|on])"
+        ));
+    };
+    state.godot_undo_mut().session = Some(mode);
+    Ok(match mode {
+        GodotUndoMode::Off => "godotundo off: Godot's undo is recorded, not classified".to_owned(),
+        GodotUndoMode::Shadow => {
+            "godotundo shadow: Godot's undo is classified and counted".to_owned()
+        }
+        GodotUndoMode::On => "godotundo on: not in this version, using shadow".to_owned(),
+    })
+}
+
+/// Why Godot's undo or redo found no place in the tree.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum MissReason {
+    /// The version has no label and no labelled neighbours to split between.
+    NoLabel,
+    /// The version's label names a node that is gone, or another text.
+    StaleLabel,
+    /// The label's node does not hold the live text.
+    LabelWrong,
+    /// The labels around the version are not a node and its parent, or their
+    /// texts could not be checked.
+    NoSplit,
+    /// A mapping prefix waits for its next key.
+    PendingMapping,
+    /// The mode is neither Normal nor Operator-pending.
+    Mode,
+}
+
+/// A change Godot undid in part: the node `node` becomes a kept part, from
+/// its parent's text to the live text, and a rest from there on.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Split {
+    pub(crate) parent: NodeId,
+    pub(crate) node: NodeId,
+    pub(crate) parent_text: String,
+    /// Where the rest ends: the node's text, or its own rest's when the
+    /// node is a kept part already.
+    pub(crate) end_text: String,
+    pub(crate) relabel: Relabel,
+}
+
+/// Where Godot's undo or redo landed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Outcome {
+    /// On a labelled node. `checked`: its text was walked to and compared.
+    Land {
+        node: NodeId,
+        seq: u64,
+        checked: bool,
+    },
+    Split(Split),
+    Miss(MissReason),
+    /// Below the first text godot-vim saw.
+    PreAttach,
+}
+
+impl std::fmt::Display for Outcome {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Land { node, seq, checked } => {
+                write!(f, "land on node {node} (sequence {seq}, checked={checked})")
+            }
+            Self::Split(split) => write!(
+                f,
+                "split node {} under {} ({} to {} bytes): kept v{}, rest v{}, dropped {:?}",
+                split.node,
+                split.parent,
+                split.parent_text.len(),
+                split.end_text.len(),
+                split.relabel.kept,
+                split.relabel.rest,
+                split.relabel.dropped
+            ),
+            Self::Miss(reason) => write!(f, "miss ({reason:?})"),
+            Self::PreAttach => write!(f, "below the attach floor"),
+        }
+    }
+}
+
+/// The tree path between two nodes.
+enum Path {
+    Steps(Vec<PeekStep>),
+    TooLong,
+    /// A node on the way is gone.
+    Broken,
+}
+
+fn tree_path(tree: &UndoTree, from: NodeId, to: NodeId) -> Path {
+    let (Some(mut a), Some(mut b)) = (tree.node_info(from), tree.node_info(to)) else {
+        return Path::Broken;
+    };
+    let mut up = Vec::new();
+    let mut down = Vec::new();
+    while a.id() != b.id() {
+        if up.len() + down.len() >= PEEK_LIMIT {
+            return Path::TooLong;
+        }
+        let climb_a = a.depth() >= b.depth();
+        let node = if climb_a { a } else { b };
+        let Some(parent) = node.parent().and_then(|p| tree.node_info(p)) else {
+            return Path::Broken;
+        };
+        if climb_a {
+            up.push(PeekStep::Undo(a.id()));
+            a = parent;
+        } else {
+            down.push(PeekStep::Redo(b.id()));
+            b = parent;
+        }
+    }
+    down.reverse();
+    up.extend(down);
+    Path::Steps(up)
+}
+
+fn alive(tree: &UndoTree, label: &Label) -> bool {
+    tree.node_info(label.node)
+        .is_some_and(|n| n.sequence() == label.seq)
+}
+
+/// Where Godot's text `live` at `version` is in the tree. `agreed` is the
+/// text before Godot's undo or redo, which the current node holds.
+pub(crate) fn classify(
+    journal: &Journal,
+    tree: &UndoTree,
+    store: &UndoStore,
+    agreed: &str,
+    live: &str,
+    version: u32,
+) -> Outcome {
+    let current = tree.current();
+    if let Some(label) = journal.label(version) {
+        if !alive(tree, &label) || !label.same_text(live) {
+            return Outcome::Miss(MissReason::StaleLabel);
+        }
+        let land = |checked| Outcome::Land {
+            node: label.node,
+            seq: label.seq,
+            checked,
+        };
+        if journal.is_unsure() {
+            return land(false);
+        }
+        return match tree_path(tree, current, label.node) {
+            Path::TooLong => land(false),
+            Path::Broken => Outcome::Miss(MissReason::LabelWrong),
+            Path::Steps(path) => match store.peek(&path, agreed) {
+                Peek::Text(text) if text == live => land(true),
+                Peek::Unchecked => land(false),
+                Peek::Text(_) | Peek::Mismatch => Outcome::Miss(MissReason::LabelWrong),
+            },
+        };
+    }
+    if journal.floor().is_some_and(|floor| version < floor) {
+        return Outcome::PreAttach;
+    }
+    let lo = journal.below(version).find(|(_, l)| alive(tree, l));
+    let hi = journal.above(version).find(|(_, l)| alive(tree, l));
+    let (Some((_, lo)), Some(hi)) = (lo, hi) else {
+        return Outcome::Miss(MissReason::NoLabel);
+    };
+    let history = History {
+        journal,
+        tree,
+        store,
+        agreed,
+    };
+    split(&history, version, lo, hi).map_or(Outcome::Miss(MissReason::NoSplit), Outcome::Split)
+}
+
+/// What the classifier reads.
+struct History<'a> {
+    journal: &'a Journal,
+    tree: &'a UndoTree,
+    store: &'a UndoStore,
+    agreed: &'a str,
+}
+
+/// The split of `hi`'s node at the live version, when `lo`'s node is its
+/// parent and every text it needs walks out of the store as labelled.
+fn split(history: &History<'_>, version: u32, lo: Label, hi: (u32, Label)) -> Option<Split> {
+    let History {
+        journal,
+        tree,
+        store,
+        agreed,
+    } = *history;
+    let (hi_version, hi) = hi;
+    if journal.is_unsure() || tree.node_info(hi.node)?.parent() != Some(lo.node) {
+        return None;
+    }
+    let Path::Steps(path) = tree_path(tree, tree.current(), hi.node) else {
+        return None;
+    };
+    let node_text = store.peek_text(&path, agreed).filter(|t| hi.same_text(t))?;
+    let parent_text = store
+        .peek_text(&[PeekStep::Undo(hi.node)], &node_text)
+        .filter(|t| lo.same_text(t))?;
+    // A kept part whose rest holds the next label above: the new rest runs
+    // to that rest's text and takes its label, and the kept part's own
+    // label goes.
+    let rest = journal.rest_of(hi.seq).and_then(|rest_seq| {
+        journal
+            .above(hi_version)
+            .next()
+            .filter(|(_, l)| l.seq == rest_seq && alive(tree, l))
+            .filter(|(_, l)| tree.node_info(l.node).and_then(|n| n.parent()) == Some(hi.node))
+    });
+    let (end_text, relabel) = match rest {
+        Some((rest_version, rest)) => {
+            let end = store
+                .peek_text(&[PeekStep::Redo(rest.node)], &node_text)
+                .filter(|t| rest.same_text(t))?;
+            let relabel = Relabel {
+                kept: version,
+                rest: rest_version,
+                dropped: Some(hi_version),
+            };
+            (end, relabel)
+        }
+        None => {
+            let relabel = Relabel {
+                kept: version,
+                rest: hi_version,
+                dropped: None,
+            };
+            (node_text, relabel)
+        }
+    };
+    Some(Split {
+        parent: lo.node,
+        node: hi.node,
+        parent_text,
+        end_text,
+        relabel,
+    })
+}
+
+fn count(counters: &mut UndoCounters, outcome: &Outcome) {
+    match outcome {
+        Outcome::Land { checked, .. } => {
+            counters.label_hit += 1;
+            if !checked {
+                counters.label_unchecked += 1;
+            }
+        }
+        Outcome::Split(_) => counters.split_ok += 1,
+        Outcome::PreAttach => counters.route_preattach += 1,
+        Outcome::Miss(reason) => {
+            counters.route_miss += 1;
+            match reason {
+                MissReason::StaleLabel => counters.label_miss += 1,
+                MissReason::LabelWrong => counters.label_wrong += 1,
+                MissReason::NoSplit => counters.split_miss += 1,
+                MissReason::NoLabel | MissReason::PendingMapping | MissReason::Mode => {}
+            }
+        }
+    }
+}
+
+/// Godot's undo or redo was pulled while no Vim undo group is open: say
+/// where it landed. Returns `true` only when the tree was moved to the
+/// landing and the text adopted, which this build never does: the caller
+/// records the change as a new node.
+pub(crate) fn step<H: SyncHost>(
+    session: &mut VimSession<H>,
+    class: EditClass,
+    agreed: u32,
+    version: u32,
+    live: &str,
+) -> bool {
+    if session.host_mut().shell_state().godot_undo().mode() == GodotUndoMode::Off {
+        return false;
+    }
+    let engine = session.engine();
+    let tree = engine.undo_tree();
+    // An open group takes the change in: the session it belongs to goes on.
+    if tree.has_pending_group() {
+        return false;
+    }
+    let mode = engine.mode();
+    let host = session.host();
+    let outcome = if engine.has_pending_mapping() {
+        Outcome::Miss(MissReason::PendingMapping)
+    } else if !(mode.is_normal() || mode.is_operator_pending()) {
+        Outcome::Miss(MissReason::Mode)
+    } else if let Some(buffer) = host.buffer_state() {
+        classify(
+            &buffer.sync().journal,
+            tree,
+            buffer.undo_store(),
+            host.text(),
+            live,
+            version,
+        )
+    } else {
+        Outcome::Miss(MissReason::NoLabel)
+    };
+    log::debug!("godot undo: {class:?} {agreed} -> {version} in {mode:?}: {outcome}");
+    let journal = &mut session.host_mut().sync_record().journal;
+    count(&mut journal.counters, &outcome);
+    if outcome == Outcome::Miss(MissReason::LabelWrong) {
+        journal.drop_label(version);
+    }
+    false
+}
+
+/// The live version names the current node, when that node holds the text:
+/// the text cache is Godot's text, the tree and the text are not known to
+/// disagree, and no undo group is open with text in it.
+pub(crate) fn write_label<H: SyncHost>(session: &mut VimSession<H>) {
+    let tree = session.engine().undo_tree();
+    let pending = tree.has_pending_group();
+    let node = tree.current();
+    let host = session.host_mut();
+    let version = host.port().version();
+    if host.agreed_version() != version {
+        return;
+    }
+    let store = host.buffer_state().map(|b| b.undo_store());
+    // An undo break inside Insert ends one node and opens the next group in
+    // one response: the open group is still empty, so the node holds the text.
+    if pending && store.and_then(UndoStore::pending_text) != Some(host.text()) {
+        return;
+    }
+    if host.sync_record().journal.is_unsure() {
+        let recorded = host
+            .buffer_state()
+            .is_some_and(|b| b.undo_store().recorded_holds(node, host.text()));
+        if !recorded {
+            return;
+        }
+        host.sync_record().journal.clear_unsure();
+    }
+    let seq = session.engine().undo_tree().current_info().sequence();
+    let host = session.host_mut();
+    if !host.sync_record().journal.wants(version, node, seq) {
+        return;
+    }
+    let len = host.text().len();
+    let hash = host
+        .sync_record()
+        .journal
+        .known_hash(version, len)
+        .unwrap_or_else(|| text_hash(host.text()));
+    let bottom = !host.port().has_undo();
+    let journal = &mut host.sync_record().journal;
+    journal.write(
+        version,
+        Label {
+            node,
+            seq,
+            len,
+            hash,
+        },
+    );
+    if bottom {
+        journal.note_bottom(version);
+    }
+}
+
+/// The entry ends: labels above the version it started its own writes from
+/// name texts Godot dropped, a Vim undo it ran is counted when Godot's own
+/// stack held the same step, and the live version gets its label.
+pub(crate) fn end_entry<H: SyncHost>(session: &mut VimSession<H>) {
+    let host = session.host_mut();
+    let pass = host.host_sync().pass_version;
+    if host.port().version() > pass {
+        host.sync_record().journal.truncate_above(pass);
+    }
+    if let Some(walk) = host.sync_record().journal.take_walk() {
+        let counts = host.shell_state().godot_undo().mode() != GodotUndoMode::Off;
+        if counts && native_eligible(session, &walk, pass) {
+            session
+                .host_mut()
+                .sync_record()
+                .journal
+                .counters
+                .native_eligible += 1;
+        }
+    }
+    write_label(session);
+}
+
+/// Whether Godot's own undo or redo from `version` would have walked the
+/// same nodes as the Vim command did: the labels from there name exactly
+/// the nodes left (or entered), and end on the node the tree is on now, at
+/// a version Godot's stack still reaches.
+fn native_eligible<H: SyncHost>(session: &VimSession<H>, walk: &Walk, version: u32) -> bool {
+    if walk.mixed || walk.nodes.is_empty() {
+        return false;
+    }
+    let tree = session.engine().undo_tree();
+    let current = tree.current_info();
+    let Some(journal) = session.host().buffer_state().map(|b| &b.sync().journal) else {
+        return false;
+    };
+    if journal.is_unsure() {
+        return false;
+    }
+    let target = if walk.undo {
+        if journal.label(version).map(|l| l.node) != walk.nodes.first().copied() {
+            return false;
+        }
+        let mut below = journal.below(version);
+        let passed = walk.nodes[1..]
+            .iter()
+            .all(|node| below.next().is_some_and(|(_, l)| l.node == *node));
+        if !passed {
+            return false;
+        }
+        below.next()
+    } else {
+        let mut above = journal.above(version);
+        let mut last = None;
+        for node in &walk.nodes {
+            last = above.next().filter(|(_, l)| l.node == *node);
+            if last.is_none() {
+                return false;
+            }
+        }
+        last
+    };
+    target.is_some_and(|(target, label)| {
+        label.node == current.id()
+            && label.seq == current.sequence()
+            && journal.bottom().is_none_or(|bottom| target >= bottom)
+    })
+}
+
+/// Godot's history and the undo tree were dropped: the journal goes too.
+pub(crate) fn forget<H: SyncHost>(host: &mut H) {
+    host.sync_record().journal.forget();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_session_mode_wins_over_the_stored_one() {
+        let mut switch = GodotUndoSwitch::default();
+        assert_eq!(switch.mode(), GodotUndoMode::Shadow);
+        switch.stored = Some(GodotUndoMode::Off);
+        assert_eq!(switch.mode(), GodotUndoMode::Off);
+        switch.session = Some(GodotUndoMode::Shadow);
+        assert_eq!(switch.mode(), GodotUndoMode::Shadow);
+    }
+
+    #[test]
+    fn stored_on_in_this_build() {
+        let switch = GodotUndoSwitch {
+            stored: Some(GodotUndoMode::On),
+            session: None,
+        };
+        assert_eq!(switch.mode(), GodotUndoMode::Shadow);
+        assert_eq!(
+            switch.describe(None),
+            "godotundo shadow (setting: on is not in this version; setting \
+             plugins/GodotVim/debug/godot_undo) label_hit=0 label_miss=0 split_ok=0 \
+             split_miss=0 route_miss=0 route_preattach=0 label_wrong=0 label_unchecked=0 \
+             native_eligible=0"
+        );
+    }
+
+    #[test]
+    fn every_miss_counts_route_miss_and_its_own_counter() {
+        let mut counters = UndoCounters::default();
+        for reason in [
+            MissReason::NoLabel,
+            MissReason::StaleLabel,
+            MissReason::LabelWrong,
+            MissReason::NoSplit,
+            MissReason::PendingMapping,
+            MissReason::Mode,
+        ] {
+            count(&mut counters, &Outcome::Miss(reason));
+        }
+        count(&mut counters, &Outcome::PreAttach);
+        let expected = UndoCounters {
+            route_miss: 6,
+            label_miss: 1,
+            label_wrong: 1,
+            split_miss: 1,
+            route_preattach: 1,
+            ..UndoCounters::default()
+        };
+        assert_eq!(counters, expected);
+    }
+}

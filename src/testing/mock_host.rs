@@ -76,6 +76,9 @@ struct MockHost {
     resource_writes: Vec<String>,
     name_changes: usize,
     pass_undo: crate::effects::pass_undo::PassUndo,
+    /// Panic where the next text change would be applied: the engine has
+    /// answered and Godot has not been written.
+    panic_before_commit: bool,
 }
 
 impl MockHost {
@@ -106,6 +109,7 @@ impl MockHost {
             resource_writes: Vec::new(),
             name_changes: 0,
             pass_undo: crate::effects::pass_undo::PassUndo::default(),
+            panic_before_commit: false,
         }
     }
 
@@ -257,6 +261,9 @@ impl VimHost for MockHost {
             return;
         }
         let has_text_mutation = effects.iter().any(Effect::is_text_mutation);
+        if has_text_mutation && std::mem::take(&mut self.panic_before_commit) {
+            panic!("injected: before the text commit");
+        }
         let line_index_hint = if has_text_mutation {
             None
         } else {
@@ -341,10 +348,11 @@ impl VimHost for MockHost {
     }
 
     fn record_internal_undo_node(&mut self, node_id: NodeId, text_before: &str) {
-        self.state
-            .buffer(Self::editor_id())
-            .undo_store_mut()
-            .record(node_id, text_before, &self.text_cache);
+        self.state.buffer(Self::editor_id()).record_undo_node(
+            node_id,
+            text_before,
+            &self.text_cache,
+        );
         if self.sync.drift.record() {
             self.drift_warnings += 1;
         }
@@ -377,6 +385,7 @@ impl VimHost for MockHost {
         if let HostRequest::CustomExCommand { command, .. } = request {
             if let Some((result, dump)) = crate::controller::vimdebug::answer_host_command(
                 &mut self.state,
+                Self::editor_id(),
                 request.id(),
                 command,
             ) {
@@ -494,6 +503,10 @@ impl SyncHost for MockHost {
         self.state.buffer(Self::editor_id()).sync_mut()
     }
 
+    fn buffer_state(&self) -> Option<&crate::state::buffer::BufferState> {
+        self.state.buffer_ref(Self::editor_id())
+    }
+
     fn has_pending_undo(&self) -> bool {
         MockHost::has_pending_undo(self)
     }
@@ -503,6 +516,10 @@ impl SyncHost for MockHost {
             .buffer(Self::editor_id())
             .undo_store_mut()
             .clear();
+    }
+
+    fn begin_undo_entry(&mut self) {
+        self.state.buffer(Self::editor_id()).begin_undo_entry();
     }
 
     fn agreed_version(&self) -> u32 {
@@ -966,7 +983,9 @@ impl Harness {
         }
         store.set_undolevels(undolevels);
         let pruned = tree.take_pruned_ids();
-        store.finish_entry(&pruned, |id| tree.node_info(id).map(|n| n.sequence()));
+        host.state
+            .buffer(MockHost::editor_id())
+            .finish_undo_entry(&pruned, |id| tree.node_info(id).map(|n| n.sequence()));
     }
 
     /// A left-button event as `GodotVimCore::handle_pointer` takes it,
@@ -1183,6 +1202,100 @@ impl Harness {
         self.godot_edit_notified(MockTextEdit::undo);
     }
 
+    /// Ctrl+Shift+Z or Edit > Redo: Godot's own `redo()`, then `text_changed`.
+    pub(crate) fn godot_redo(&mut self) {
+        self.godot_edit_notified(MockTextEdit::redo);
+    }
+
+    fn buffer_state(&self) -> &crate::state::buffer::BufferState {
+        self.session
+            .host()
+            .state
+            .buffer_ref(MockHost::editor_id())
+            .expect("the buffer's state")
+    }
+
+    /// The buffer's undo journal.
+    pub(crate) fn journal(&self) -> &crate::state::undo_journal::Journal {
+        &self.buffer_state().sync().journal
+    }
+
+    pub(crate) fn journal_mut(&mut self) -> &mut crate::state::undo_journal::Journal {
+        &mut self
+            .session
+            .host_mut()
+            .state
+            .buffer(MockHost::editor_id())
+            .sync_mut()
+            .journal
+    }
+
+    pub(crate) fn undo_counters(&self) -> crate::state::undo_journal::UndoCounters {
+        self.journal().counters
+    }
+
+    /// The label of Godot's live version.
+    pub(crate) fn live_label(&self) -> Option<crate::state::undo_journal::Label> {
+        self.journal().label(self.editor().get_version())
+    }
+
+    pub(crate) fn undo_store(&self) -> &crate::state::undo_store::UndoStore {
+        self.buffer_state().undo_store()
+    }
+
+    pub(crate) fn undo_store_mut(&mut self) -> &mut crate::state::undo_store::UndoStore {
+        self.session
+            .host_mut()
+            .state
+            .buffer(MockHost::editor_id())
+            .undo_store_mut()
+    }
+
+    /// The undo tree's current node and its sequence.
+    pub(crate) fn current_node(&self) -> (NodeId, u64) {
+        let info = self.session.engine().undo_tree().current_info();
+        (info.id(), info.sequence())
+    }
+
+    /// `undo_route::step` as the pull calls it for a Godot undo that is
+    /// live now, without the pull.
+    pub(crate) fn classify_godot_undo(&mut self) -> bool {
+        let live = self.session.host().editor.get_text();
+        let version = self.session.host().editor.get_version();
+        let agreed = self.session.host().version;
+        crate::controller::undo_route::step(
+            &mut self.session,
+            sync::EditClass::GodotUndo,
+            agreed,
+            version,
+            &live,
+        )
+    }
+
+    /// The next text change panics after the engine answered and before
+    /// Godot is written.
+    pub(crate) fn panic_before_commit(&mut self) {
+        self.session.host_mut().panic_before_commit = true;
+    }
+
+    /// `VimController::recover_from_panic` and the cache refresh after it.
+    pub(crate) fn recover_from_panic(&mut self) {
+        let buffer = self.session.host_mut().state.buffer(MockHost::editor_id());
+        buffer.mark_undo_unsure();
+        let pending = buffer.undo_store_mut().take_pending_text();
+        self.session.engine_mut().emergency_reset();
+        if let Some(text) = pending {
+            let editor = &mut self.session.host_mut().editor;
+            let last = editor.get_line_count() - 1;
+            let end = editor.get_line(last).chars().count() as i32;
+            editor.begin_complex_operation();
+            editor.remove_text(0, 0, last, end);
+            editor.insert_text(&text, 0, 0);
+            editor.end_complex_operation();
+        }
+        self.session.host_mut().invalidate_cache();
+    }
+
     /// A completion accepted through the overlay (Enter or Tab with the popup
     /// open): `controller::completion::confirm_and_reconcile_completion`, with
     /// `confirm` doing what `CodeEdit::confirm_code_completion` does.
@@ -1347,6 +1460,7 @@ impl Harness {
                 .buffer(MockHost::editor_id())
                 .undo_store_mut()
                 .clear();
+            crate::controller::undo_route::forget(self.session.host_mut());
             self.session.host_mut().invalidate_cache();
         } else {
             sync::note_reload_without_history(&mut self.session, false);

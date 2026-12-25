@@ -2,7 +2,7 @@
 //! per-buffer state, and undo store.
 
 use vim_core::execution::BufferLocalState;
-use vim_core::primitives::{Offset, OptionOverrides};
+use vim_core::primitives::{NodeId, Offset, OptionOverrides};
 
 use crate::types::CharLineCol;
 
@@ -134,6 +134,49 @@ impl BufferState {
 
     pub(crate) fn undo_store_mut(&mut self) -> &mut UndoStore {
         &mut self.undo_store
+    }
+
+    pub(crate) fn sync(&self) -> &super::sync::SyncRecord {
+        &self.sync
+    }
+
+    /// `UndoStore::end_group`; a node whose change was replaced by one that
+    /// ends in another text loses its labels.
+    pub(crate) fn end_undo_group(&mut self, node_id: NodeId, text_after: &str) {
+        if self.undo_store.end_group(node_id, text_after) {
+            self.sync.journal.forget_overwritten(node_id, text_after);
+        }
+    }
+
+    /// `UndoStore::record`, with the same rule for a replaced change.
+    pub(crate) fn record_undo_node(&mut self, node_id: NodeId, before: &str, after: &str) {
+        if self.undo_store.record(node_id, before, after) {
+            self.sync.journal.forget_overwritten(node_id, after);
+        }
+    }
+
+    /// The undo tree and the text may disagree from here on: nothing the
+    /// entry recorded before counts as holding the text.
+    pub(crate) fn mark_undo_unsure(&mut self) {
+        self.sync.journal.mark_unsure();
+        self.undo_store.forget_recorded();
+    }
+
+    /// An entry begins: what the store recorded and the undo walk noted
+    /// before are not this entry's.
+    pub(crate) fn begin_undo_entry(&mut self) {
+        self.undo_store.forget_recorded();
+        let _ = self.sync.journal.take_walk();
+    }
+
+    /// The end of an entry: the store and the journal follow the tree.
+    pub(crate) fn finish_undo_entry(
+        &mut self,
+        pruned: &[NodeId],
+        node_sequence: impl Fn(NodeId) -> Option<u64>,
+    ) {
+        self.undo_store.finish_entry(pruned, node_sequence);
+        self.sync.journal.forget_nodes(pruned);
     }
 
     // ── Multi-cursor tracking ─────────────────────────────────────────

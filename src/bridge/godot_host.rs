@@ -416,11 +416,9 @@ impl VimHost for GodotHost {
         text_before: &str,
     ) {
         let editor_id = self.editor.instance_id();
-        self.state.buffer(editor_id).undo_store_mut().record(
-            node_id,
-            text_before,
-            &self.text_cache,
-        );
+        self.state
+            .buffer(editor_id)
+            .record_undo_node(node_id, text_before, &self.text_cache);
         if self.sync.drift.record() {
             godot_warn!(
                 "godot-vim: the engine found text it had not seen (a Godot edit it was \
@@ -570,9 +568,13 @@ impl GodotHost {
         // to execute after VimSession::process_key() returns.
         if let HostRequest::CustomExCommand { meta: _, command } = request {
             let cmd = command.as_str().trim();
-            if let Some((result, dump)) =
-                crate::controller::vimdebug::answer_host_command(&mut self.state, request.id(), cmd)
-            {
+            let editor_id = self.editor.instance_id();
+            if let Some((result, dump)) = crate::controller::vimdebug::answer_host_command(
+                &mut self.state,
+                editor_id,
+                request.id(),
+                cmd,
+            ) {
                 if let Some(dump) = dump {
                     godot_print!("{dump}");
                 }
@@ -912,7 +914,9 @@ impl GodotHost {
         let store = self.state.buffer(editor_id).undo_store_mut();
         store.set_undolevels(undolevels);
         let pruned = tree.take_pruned_ids();
-        store.finish_entry(&pruned, |id| tree.node_info(id).map(|n| n.sequence()));
+        self.state
+            .buffer(editor_id)
+            .finish_undo_entry(&pruned, |id| tree.node_info(id).map(|n| n.sequence()));
     }
 
     // ── Vimdebug support ───────────────────────────────────────────────
