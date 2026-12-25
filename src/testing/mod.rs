@@ -50,7 +50,11 @@ mod undo_journal_tests;
 
 #[cfg(test)]
 mod undo_landing_tests;
+#[cfg(test)]
 mod undo_split_tests;
+
+#[cfg(test)]
+mod undo_random_tests;
 
 #[cfg(test)]
 mod corpus_tests;

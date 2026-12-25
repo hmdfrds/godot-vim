@@ -656,6 +656,24 @@ impl Harness {
         harness
     }
 
+    /// From here on `:w` is answered `Deferred`, as `GodotHost` does.
+    pub(crate) fn defer_files(&mut self) {
+        self.session.host_mut().defer_files = true;
+    }
+
+    /// The file-op queue runs the `:w` that waits: Godot's save tags the
+    /// version, then the engine gets its answer. Returns whether one waited.
+    pub(crate) fn run_write(&mut self) -> bool {
+        let requests = self.take_file_requests();
+        for request in &requests {
+            self.godot_save();
+            if let Some(id) = request.request {
+                self.complete_file_request(&crate::host::host_success(id));
+            }
+        }
+        !requests.is_empty()
+    }
+
     /// Another buffer gets the engine and this one takes it back, with
     /// `away` done to this editor meanwhile: `VimController::leave_buffer`,
     /// `restore_buffer_engine_state` and `attach_session`.
@@ -1365,6 +1383,11 @@ impl Harness {
     /// The text of the last agreement, which the current node holds.
     pub(crate) fn agreed_text(&self) -> String {
         self.session.host().text_cache.clone()
+    }
+
+    /// The version of the last agreement.
+    pub(crate) fn agreed_version(&self) -> u32 {
+        self.session.host().version
     }
 
     /// The label of Godot's live version.
