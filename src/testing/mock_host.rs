@@ -24,7 +24,6 @@ use crate::controller::sync::{
 use crate::controller::view::{self, PointerEvent, Route};
 use crate::multi_cursor::sync::{caret_count_differs, import_carets, write_carets};
 use crate::state::sync::{HostSync, SyncRecord};
-use crate::state::undo_clock::WallTime;
 use crate::state::ShellState;
 use crate::testing::MockTextEdit;
 
@@ -83,6 +82,7 @@ struct MockHost {
     panic_before_commit: bool,
     /// The system's time; the day starts at [`MIDNIGHT`].
     unix_time: u64,
+    of_day_reads: std::cell::Cell<u32>,
 }
 
 impl MockHost {
@@ -114,6 +114,7 @@ impl MockHost {
             pass_undo: crate::effects::pass_undo::PassUndo::default(),
             panic_before_commit: false,
             unix_time: MIDNIGHT + 9 * 3600,
+            of_day_reads: std::cell::Cell::new(0),
         }
     }
 
@@ -526,11 +527,13 @@ impl SyncHost for MockHost {
         self.state.buffer(Self::editor_id()).begin_undo_entry();
     }
 
-    fn wall_time(&self) -> WallTime {
-        WallTime {
-            unix: self.unix_time,
-            of_day: (self.unix_time - MIDNIGHT) % (24 * 3600),
-        }
+    fn unix_time(&self) -> u64 {
+        self.unix_time
+    }
+
+    fn time_of_day(&self) -> u64 {
+        self.of_day_reads.set(self.of_day_reads.get() + 1);
+        (self.unix_time - MIDNIGHT) % (24 * 3600)
     }
 
     fn agreed_version(&self) -> u32 {
@@ -1322,6 +1325,11 @@ impl Harness {
 
     pub(crate) fn undo_counters(&self) -> crate::state::undo_journal::UndoCounters {
         self.journal().counters
+    }
+
+    /// How often the time of day was read.
+    pub(crate) fn time_of_day_reads(&self) -> u32 {
+        self.session.host().of_day_reads.get()
     }
 
     /// The system's time, in seconds since midnight.

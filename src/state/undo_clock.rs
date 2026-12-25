@@ -1,14 +1,6 @@
 //! The clock undo nodes get their time from: seconds since the local midnight
 //! of the day it was first read, so `:undolist` prints the time of day.
 
-/// The system's time, as the host reads it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct WallTime {
-    pub(crate) unix: u64,
-    /// Seconds since local midnight.
-    pub(crate) of_day: u64,
-}
-
 #[derive(Debug, Default)]
 pub(crate) struct UndoClock {
     /// The Unix second of the first reading's local midnight.
@@ -19,16 +11,21 @@ pub(crate) struct UndoClock {
 }
 
 impl UndoClock {
-    /// The time now. It never goes back when the system's clock does, and is
-    /// never 0, which is "no time" to vim-core.
-    pub(crate) fn tick(&mut self, now: WallTime) -> u64 {
+    /// Whether the next `tick` needs the time of day: only the first does.
+    /// It is the costly read.
+    pub(crate) const fn wants_time_of_day(&self) -> bool {
+        self.midnight.is_none()
+    }
+
+    /// The time now, from the system's Unix second and, on the first
+    /// reading, the seconds since local midnight. It never goes back when
+    /// the system's clock does, and is never 0, which is "no time" to
+    /// vim-core.
+    pub(crate) fn tick(&mut self, unix: u64, of_day: Option<u64>) -> u64 {
         let midnight = *self
             .midnight
-            .get_or_insert(now.unix.saturating_sub(now.of_day));
-        let read = now
-            .unix
-            .saturating_sub(midnight)
-            .saturating_add(self.offset);
+            .get_or_insert(unix.saturating_sub(of_day.unwrap_or(0)));
+        let read = unix.saturating_sub(midnight).saturating_add(self.offset);
         self.last = self.last.max(read).max(1);
         self.last
     }

@@ -213,6 +213,19 @@ fn clock_never_goes_back() {
     assert_eq!(now(&mut h), NINE + 1);
 }
 
+/// The time of day is read for the first entry only; later times come from
+/// the Unix second.
+#[test]
+fn time_of_day_is_read_once() {
+    let mut h = attached_at(NINE, "abcdef");
+    h.set_time(NINE + 5);
+    h.feed("x");
+    h.set_time(NINE + 9);
+    h.feed("x");
+    assert_eq!(times(&h), [NINE + 5, NINE + 9]);
+    assert_eq!(h.time_of_day_reads(), 1);
+}
+
 /// vim-core takes a time of 0 for none.
 #[test]
 fn clock_is_never_zero() {
