@@ -83,6 +83,7 @@ struct DirtyCache {
     last_recording: Option<char>,
     last_pending_command: Option<VimString>,
     last_pending_keys: Option<VimString>,
+    last_cursor_count: usize,
     cached_visual_head: Option<CharLineCol>,
 }
 
@@ -94,6 +95,7 @@ impl Default for DirtyCache {
             last_recording: None,
             last_pending_command: None,
             last_pending_keys: None,
+            last_cursor_count: 1,
             cached_visual_head: None,
         }
     }
@@ -333,6 +335,7 @@ impl UiCoordinator {
         let pending_changed = self.cache.last_pending_command.as_deref()
             != Some(snap.pending_command.as_str())
             || self.cache.last_pending_keys.as_deref() != Some(snap.pending_keys.as_str());
+        let cursors_changed = self.cache.last_cursor_count != snap.cursor_count;
         let cmdline_active = snap.cmdline.prompt.is_some();
         let vimdebug_active = snap.vimdebug.is_active();
 
@@ -340,6 +343,7 @@ impl UiCoordinator {
             || message_changed
             || recording_changed
             || pending_changed
+            || cursors_changed
             || cmdline_active
             || vimdebug_active
         {
@@ -351,6 +355,7 @@ impl UiCoordinator {
             self.cache.last_recording = snap.recording_register;
             self.cache.last_pending_command = Some(snap.pending_command.clone());
             self.cache.last_pending_keys = Some(snap.pending_keys.clone());
+            self.cache.last_cursor_count = snap.cursor_count;
         }
 
         // ── 2. Cursor ────────────────────────────────────────────────────
