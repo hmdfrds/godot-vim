@@ -993,6 +993,14 @@ fn text_step<H: SyncHost>(
     if class == EditClass::GodotTyping && insert_like {
         session.host_mut().host_sync().follow = true;
     }
+    if insert_like
+        && (typed.is_some() || lines.is_some())
+        && session.engine().state().multi_cursor().is_active()
+    {
+        // vim-core records the key for one cursor. Godot made the edit at
+        // all of its carets: they stay, and are taken over again.
+        clear_extra_cursors(session);
+    }
     // Godot's undo in Insert is reported as typing, and vim-core drops a
     // waiting prefix it takes back with nothing of it recorded.
     let drops_prefix = class == EditClass::GodotUndo && insert_like;
@@ -1270,6 +1278,12 @@ fn collapse_carets<H: SyncHost>(session: &mut VimSession<H>) {
     if !session.engine().state().multi_cursor().is_active() {
         return;
     }
+    clear_extra_cursors(session);
+    session.host_mut().port_mut().remove_secondary_carets();
+}
+
+/// Leave the engine its primary cursor.
+fn clear_extra_cursors<H: SyncHost>(session: &mut VimSession<H>) {
     let text = session.host().text().to_owned();
     let ctx = MultiCursorContext {
         text: &text,
@@ -1279,7 +1293,6 @@ fn collapse_carets<H: SyncHost>(session: &mut VimSession<H>) {
     let _ = session
         .engine_mut()
         .execute_multi_cursor(&MultiCursorCommand::ClearSecondary, &ctx);
-    session.host_mut().port_mut().remove_secondary_carets();
 }
 
 /// Record the undo nodes the engine made while reconciling an external edit
