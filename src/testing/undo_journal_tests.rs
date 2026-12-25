@@ -703,6 +703,46 @@ fn godot_undo_into_a_joined_node_is_a_miss() {
     assert_eq!(h.undo_counters(), expected, "{}", h.text());
 }
 
+/// Godot's undo of part of a node whose change goes on in a joined node: no
+/// Vim command stops there, so it is no split.
+#[test]
+fn godot_undo_of_part_of_a_change_that_goes_on_is_a_miss() {
+    let mut engine = VimEngine::new();
+    let _ = crate::config::source_text(&mut engine, "nnoremap Q :undojoin<CR>x");
+    let mut h = Harness::with_engine(engine, "xyz def");
+    h.attach_pull();
+    h.feed("Rab<Esc>");
+    let first = h.current_node().0;
+    h.feed("wQ");
+    assert_eq!(h.text(), "abz ef");
+    let info = |h: &Harness, node| h.engine().undo_tree().node_info(node).expect("a node");
+    assert!(info(&h, h.current_node().0).joined());
+    assert!(info(&h, first).goes_on());
+
+    undo_unpulled(&mut h);
+    undo_unpulled(&mut h);
+    let live = h.editor().get_text();
+    assert_eq!(live, "ayz def", "inside the first node");
+    let outcome = classify(
+        h.journal(),
+        h.engine().undo_tree(),
+        h.undo_store(),
+        &h.agreed_text(),
+        &live,
+        h.editor().get_version(),
+    );
+    assert_eq!(
+        outcome,
+        Outcome::Miss(crate::controller::undo_route::MissReason::InsideChange)
+    );
+    h.pull_signal();
+    let expected = UndoCounters {
+        route_miss: 1,
+        ..UndoCounters::default()
+    };
+    assert_eq!(h.undo_counters(), expected);
+}
+
 /// Insert `<C-o>` leaves no undo group open: what was typed is a node by
 /// then. Godot's undo in the one-shot Normal is classified like any other,
 /// and so is the next one after `<Esc><Esc>`: the first `<Esc>` cancels the

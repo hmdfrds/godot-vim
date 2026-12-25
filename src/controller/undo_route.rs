@@ -130,7 +130,7 @@ pub(crate) enum MissReason {
     /// The labels around the version are not a node and its parent, or their
     /// texts could not be checked.
     NoSplit,
-    /// Between two nodes of one Vim change (`:m`, `:undojoin`), where no
+    /// Inside one Vim change of several nodes (`:m`, `:undojoin`), where no
     /// Vim command stops.
     InsideChange,
     /// A mapping prefix waits for its next key.
@@ -284,10 +284,12 @@ pub(crate) fn classify(
         store,
         agreed,
     };
+    let part_of_change = |node| {
+        tree.node_info(node)
+            .is_some_and(|n| n.joined() || n.goes_on())
+    };
     match split(&history, version, lo, hi) {
-        Some(split) if tree.node_info(split.node).is_some_and(|n| n.joined()) => {
-            Outcome::Miss(MissReason::InsideChange)
-        }
+        Some(split) if part_of_change(split.node) => Outcome::Miss(MissReason::InsideChange),
         Some(split) => Outcome::Split(split),
         None => Outcome::Miss(MissReason::NoSplit),
     }
