@@ -507,7 +507,12 @@ fn save_point_step<H: SyncHost>(
     };
     record.save_unmarked = candidate.filter(|_| group_open);
     match candidate {
-        None => Saved::No,
+        None => match point {
+            Some(point) if !point.self_tagged && !reload && point.saved_version != version => {
+                Saved::Before(point.saved_version)
+            }
+            _ => Saved::No,
+        },
         Some(_) if group_open => Saved::InGroup,
         Some(_) => {
             log::debug!("pull: save point at version {version}");
@@ -521,6 +526,8 @@ fn save_point_step<H: SyncHost>(
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Saved {
     No,
+    /// At this version, which Godot left again before the pull.
+    Before(u32),
     /// The saved text is not a node yet.
     InGroup,
     Marked,
@@ -529,11 +536,13 @@ enum Saved {
 /// Move the buffer's saved point after the pull: to the current node at a
 /// save, a reload (no save number, as Neovim's reload) or an attach that
 /// reads clean; a save inside an open group keeps its text and no node, until
-/// Godot's undo makes one for it. The fence sets its own. Godot reading clean
-/// alone never sets it.
+/// Godot's undo makes one for it. A save Godot left before the pull (Ctrl+S,
+/// Ctrl+Z) moves it to the node of the saved version, or to its text. The fence
+/// sets its own. Godot reading clean alone never sets it.
 fn saved_point_step<H: SyncHost>(
     session: &mut Entry<'_, H>,
     saved: Saved,
+    left: Option<SavedPoint>,
     reload: bool,
     attach: bool,
 ) {
@@ -544,6 +553,12 @@ fn saved_point_step<H: SyncHost>(
         Saved::InGroup => {
             let text = port.text();
             session.host_mut().sync_record().saved_point = Some(SavedPoint::of_no_node(&text));
+            return;
+        }
+        Saved::Before(version) => {
+            let record = session.host_mut().sync_record();
+            let label = record.journal.label(version);
+            record.saved_point = label.map(|label| SavedPoint::of_label(&label)).or(left);
             return;
         }
         Saved::No => (reload || attach) && clean,
@@ -663,6 +678,9 @@ fn pull<H: SyncHost>(session: &mut Entry<'_, H>, reason: Reason) -> Pulled {
         saved_version: saved,
         self_tagged,
     });
+    // A save at the agreed version, which Godot left again.
+    let left = (saved_moved && saved == agreed && version != agreed)
+        .then(|| SavedPoint::of_no_node(session.host().text()));
     let edit = if version != agreed || saved_moved {
         text_step(session, reason, agreed, version, note)
     } else {
@@ -686,7 +704,7 @@ fn pull<H: SyncHost>(session: &mut Entry<'_, H>, reason: Reason) -> Pulled {
     let reload =
         reason == Reason::Reload || edit.is_some_and(|e| e.class == EditClass::Reload || e.fenced);
     let saved = save_point_step(session, save_point, reload);
-    saved_point_step(session, saved, reload, reason == Reason::Attach);
+    saved_point_step(session, saved, left, reload, reason == Reason::Attach);
     if edit.is_some_and(|e| matches!(e.class, EditClass::GodotUndo | EditClass::GodotRedo)) {
         let port = session.host().port();
         if port.version() == port.saved_version() {

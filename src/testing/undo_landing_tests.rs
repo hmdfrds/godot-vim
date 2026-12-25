@@ -652,6 +652,50 @@ fn equal_text_undo_onto_the_saved_text_reads_clean() {
     );
 }
 
+/// Ctrl+S then Ctrl+Z in one frame: the saved node is the one that was left,
+/// not the one of the write before it. `<C-r>` onto it reads saved, and `u`
+/// back does not.
+#[test]
+fn save_then_undo_before_the_pull_moves_the_saved_point() {
+    for mode in [GodotUndoMode::On, GodotUndoMode::Off] {
+        let mut h = routing("xyz");
+        set_mode(&mut h, mode);
+        h.feed("x");
+        let saved = h.current_node().1;
+        h.godot_save();
+        h.godot_undo();
+        assert_eq!(h.text(), "xyz");
+        assert_eq!(h.saved_seqs(), [saved], "{mode:?}");
+        assert!(h.modified(), "{mode:?}");
+        h.feed(if mode == GodotUndoMode::On {
+            "<C-r>"
+        } else {
+            "u"
+        });
+        assert_eq!(h.text(), "yz");
+        assert!(!h.modified(), "{mode:?}");
+        h.feed("u");
+        assert_eq!(h.text(), "xyz");
+        assert!(h.modified(), "{mode:?}");
+    }
+}
+
+/// The same inside a session, where the saved text has no node: the part cut
+/// at that text later reads saved.
+#[test]
+fn save_then_undo_inside_a_session_keeps_the_saved_text() {
+    let mut h = routing("xyz");
+    h.feed("Rb");
+    h.godot_save();
+    h.godot_undo();
+    assert_eq!(h.text(), "xyz");
+    h.feed("ba<Esc>");
+    h.godot_undo();
+    assert_eq!(h.text(), "byz");
+    assert_eq!(h.undo_counters().split_ok, 1);
+    assert!(!h.modified());
+}
+
 /// In shadow the equal-text undo is still no edit to the rest of the pull.
 #[test]
 fn equal_text_undo_in_shadow_is_no_edit() {

@@ -76,6 +76,15 @@ impl SavedPoint {
         }
     }
 
+    /// The text and the node of a version that was saved.
+    pub(crate) fn of_label(label: &super::undo_journal::Label) -> Self {
+        Self {
+            seqs: smallvec::smallvec![label.seq],
+            len: label.len,
+            hash: label.hash,
+        }
+    }
+
     /// The last write's text when no node holds it.
     pub(crate) fn of_no_node(text: &str) -> Self {
         Self {
