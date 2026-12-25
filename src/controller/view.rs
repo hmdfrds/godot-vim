@@ -13,7 +13,7 @@ use vim_core::primitives::{Offset, SelectionShape};
 
 use super::sync::{Entry, GodotSelection, SelectionMode, SyncHost, SyncPort};
 use crate::bridge::codec::{self, LineIndex};
-use crate::multi_cursor::sync::{import_carets, report_primary};
+use crate::multi_cursor::sync::{import_carets, put_carets_on_characters, report_primary};
 use crate::state::sync::{GestureState, PointerGesture};
 
 /// A left-button event, as `gui_input` sees it before TextEdit does.
@@ -632,6 +632,7 @@ fn adopt_caret<H: SyncHost>(entry: &mut Entry<'_, H>) -> bool {
     if len > 0 && col >= len {
         entry.host_mut().port_mut().set_caret((line, len - 1));
     }
+    put_carets_on_characters(entry.host_mut());
     entry.host_mut().refresh_view();
     set_curswant(entry);
     false

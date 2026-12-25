@@ -343,6 +343,15 @@ fn an_edit_of_godots_leaves_one_cursor() {
 }
 
 #[test]
+fn a_caret_past_the_end_of_its_line_is_on_the_last_character() {
+    let mut h = carets_at(ROWS, (0, 6), &[(2, 6)]);
+    assert_eq!(carets(&h), [(0, 5), (2, 5)]);
+    h.feed("x");
+    check(&h, "x");
+    assert_eq!(h.text(), "abcde\nabcdef\nabcde\nabcdef");
+}
+
+#[test]
 fn godots_added_carets_and_its_undo_count_at_once() {
     let count = |h: &Harness| h.engine().state().multi_cursor().selections().len();
     let mut h = carets_at(ROWS, (0, 0), &[]);

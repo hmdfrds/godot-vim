@@ -246,6 +246,24 @@ pub(crate) fn caret_count_differs<H: SyncHost>(session: &mut VimSession<H>) -> b
     i32_to_usize(carets) != engine.state().multi_cursor().selections().len()
 }
 
+/// After a click in Normal: Vim's cursor is on a character, so none of
+/// several carets stays past the last one of its line.
+pub(crate) fn put_carets_on_characters<H: SyncHost>(host: &mut H) {
+    if host.with_editor(|editor, _| editor.get_caret_count()) < 2 {
+        return;
+    }
+    let shown = host.with_editor(|editor, _| read_carets(editor));
+    for (idx, at) in shown.into_iter().enumerate() {
+        let line = i32_to_usize(at.line);
+        let last = usize_to_i32(host.line_index().line_char_count(host.text(), line)) - 1;
+        if at.col > last.max(0) {
+            host.with_editor(|editor, _| {
+                editor.set_caret_column_for(last.max(0), usize_to_i32(idx))
+            });
+        }
+    }
+}
+
 fn had_several<H: SyncHost>(host: &H) -> bool {
     host.buffer_state().is_some_and(|b| !b.carets().is_empty())
 }
