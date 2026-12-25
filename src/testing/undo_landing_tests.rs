@@ -696,6 +696,28 @@ fn save_then_undo_inside_a_session_keeps_the_saved_text() {
     assert!(!h.modified());
 }
 
+/// A clean buffer in the background, undone by Godot and saved: a save of an
+/// older version, not a file read again. The labels Godot's redo needs stay.
+#[test]
+fn undone_and_saved_in_the_background_is_no_reload() {
+    let mut h = routing("xyz");
+    h.feed("x");
+    h.godot_save();
+    h.pull_signal();
+    let changed = h.current_node().1;
+    let pulled = h.visit_other_buffer(|editor| {
+        editor.undo();
+        editor.tag_saved_version();
+    });
+    assert_eq!(pulled.edit.map(|e| e.class), Some(EditClass::GodotUndo));
+    assert_eq!(node(&h), NodeId::ROOT);
+    assert_eq!(h.saved_seqs(), [0]);
+    h.godot_edit(MockTextEdit::redo);
+    h.pull_signal();
+    assert_eq!(h.text(), "yz");
+    assert_eq!(h.current_node().1, changed);
+}
+
 /// In shadow the equal-text undo is still no edit to the rest of the pull.
 #[test]
 fn equal_text_undo_in_shadow_is_no_edit() {

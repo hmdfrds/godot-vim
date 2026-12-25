@@ -656,6 +656,25 @@ impl Harness {
         harness
     }
 
+    /// Another buffer gets the engine and this one takes it back, with
+    /// `away` done to this editor meanwhile: `VimController::leave_buffer`,
+    /// `restore_buffer_engine_state` and `attach_session`.
+    pub(crate) fn visit_other_buffer(&mut self, away: impl FnOnce(&mut MockTextEdit)) -> Pulled {
+        self.detach_like();
+        self.leave_buffer();
+        let caret = self.session.host().cursor_offset;
+        let engine = self.session.engine_mut();
+        let left = engine.on_buffer_leave(caret);
+        engine.on_buffer_enter(vim_core::execution::BufferLocalState::default());
+        away(&mut self.session.host_mut().editor);
+        let engine = self.session.engine_mut();
+        let _ = engine.on_buffer_leave(0);
+        engine.on_buffer_enter(left);
+        let agreed = self.agreed_text();
+        self.session.engine_mut().set_shadow_text(agreed);
+        self.attach_pull()
+    }
+
     /// The id of the editor the harness stands for.
     pub(crate) fn editor_id() -> InstanceId {
         MockHost::editor_id()

@@ -661,12 +661,14 @@ fn pull<H: SyncHost>(session: &mut Entry<'_, H>, reason: Reason) -> Pulled {
     let self_tagged = std::mem::take(&mut record.self_tag_poke);
     let saved_before = record.saved_version.replace(saved);
     let saved_moved = saved_before.is_some_and(|s| s != saved);
+    let newest = record.max_version.max(agreed);
     // A background tab clean before and clean again with new text was
-    // reloaded from disk; one that was dirty and is clean now was saved.
+    // reloaded from disk; one that was dirty and is clean now was saved, and
+    // so was one at a version seen before (Godot's undo).
     let reason = if reason == Reason::Attach
         && saved_moved
         && saved == version
-        && version != agreed
+        && version > newest
         && saved_before == Some(agreed)
     {
         Reason::Reload
