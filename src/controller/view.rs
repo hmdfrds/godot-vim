@@ -252,6 +252,7 @@ fn gesture_step<H: SyncHost>(entry: &mut Entry<'_, H>, mut gesture: PointerGestu
     } else {
         match selection {
             Some(selection) if !gesture.entered_visual => {
+                import_carets(entry);
                 let extents = visual_extents(entry.host().text(), &selection, gesture.mode);
                 enter_visual(entry, extents);
                 true

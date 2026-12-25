@@ -1969,18 +1969,20 @@ impl VimController {
     }
 
     /// The view after a caret change godot-vim did not make, or after a
-    /// release. Returns `true` when the engine or the editor changed.
+    /// release. Returns `true` when the engine or the editor changed: an
+    /// Alt+click changes only the number of cursors.
     pub(crate) fn caret_step(&mut self, route: view::Route) -> bool {
         let ControllerPhase::Attached { ref mut session } = self.phase else {
             return false;
         };
         let mut entry = sync::begin_entry(session, sync::Reason::Caret);
         let changed = view::caret_step(&mut entry, route);
+        let cursors = import_carets(&mut entry);
         if changed {
             process::finish_engine_pass(&mut entry, None, false);
         }
         process::finish_undo_entry(&mut entry);
-        changed
+        changed || cursors
     }
 
     /// The left button was already down when the editor was attached: the

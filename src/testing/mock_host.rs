@@ -1061,6 +1061,7 @@ impl Harness {
     pub(crate) fn caret_step(&mut self, route: Route) {
         let mut entry = begin_entry(&mut self.session, Reason::Caret);
         let changed = view::caret_step(&mut entry, route);
+        import_carets(&mut entry);
         if changed {
             write_carets(&mut entry);
         }
@@ -1083,6 +1084,42 @@ impl Harness {
         if (self.caret(), self.editor().has_selection()) != before {
             self.caret_step(Route::Caret);
         }
+    }
+
+    /// A left click at (line, column).
+    pub(crate) fn click(&mut self, line: i32, col: i32) {
+        self.press(line, col);
+        self.release(SelectionMode::Pointer);
+    }
+
+    /// An Alt+click (`text_edit.cpp` `gui_input`): it removes the caret it is
+    /// on, or on whose selection it is, unless that is the only one; anywhere
+    /// else it adds one.
+    pub(crate) fn alt_click(&mut self, line: i32, col: i32) {
+        self.pointer(PointerEvent::Press, SelectionMode::None);
+        let editor = &mut self.session.host_mut().editor;
+        let carets = editor.carets_with_selection();
+        let on = carets.iter().position(|&(l, c, origin)| {
+            let (caret, origin) = ((l, c), origin.unwrap_or((l, c)));
+            (caret.min(origin)..=caret.max(origin)).contains(&(line, col))
+        });
+        match on {
+            Some(caret) if carets.len() > 1 => editor.remove_caret(codec::usize_to_i32(caret)),
+            Some(_) => {}
+            None => {
+                editor.add_caret(line, col);
+            }
+        }
+        if !sync::view_is_agreed(self.session.host_mut()) {
+            self.caret_step(Route::Caret);
+        }
+        self.release(SelectionMode::None);
+    }
+
+    /// The Visual area the host tells vim-core, as `(anchor, head)` bytes.
+    pub(crate) fn kept_area(&self) -> Option<(usize, usize)> {
+        let area = VimHost::selection(self.session.host())?;
+        Some((area.anchor().get(), area.head().get()))
     }
 
     /// Motion with the button held to (line, column): TextEdit selects from

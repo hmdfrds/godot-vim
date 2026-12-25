@@ -34,6 +34,9 @@ mod godot_typing_tests;
 mod view_tests;
 
 #[cfg(test)]
+mod multi_cursor_tests;
+
+#[cfg(test)]
 mod undo_rules_tests;
 
 #[cfg(test)]
