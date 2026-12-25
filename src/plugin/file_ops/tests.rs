@@ -519,21 +519,27 @@ fn a_key_pass_while_an_action_runs_is_consumed_without_the_engine() {
     assert_eq!(h.text(), "bc\n");
 }
 
-/// A pass that panics halfway is recovered, and the next key works.
+/// A pass that panics halfway is recovered, its key does not reach Godot,
+/// and the next key works.
 #[test]
 fn a_panicking_key_pass_is_recovered_and_the_next_key_works() {
     let mut h = Harness::new("abc\n");
+    let mut steps = Vec::new();
     let ended = key_pass(
-        &mut h,
+        &mut (&mut h, &mut steps),
         "test",
-        |_| unreachable!(),
-        |h| {
+        |(_, steps)| steps.push("consume"),
+        |(h, _)| {
             h.feed("d");
             panic!("a pass that panics with an operator pending");
         },
-        |h| h.engine_mut().emergency_reset(),
+        |(h, steps)| {
+            steps.push("recover");
+            h.engine_mut().emergency_reset();
+        },
     );
     assert_eq!(ended, KeyPass::Recovered);
+    assert_eq!(steps, ["consume", "recover"]);
     assert_eq!(h.engine().mode(), vim_core::primitives::Mode::Normal);
     key_pass(&mut h, "test", |_| unreachable!(), |h| h.feed("x"), |_| {});
     assert_eq!(h.text(), "bc\n", "x deletes a character, not a d motion");
