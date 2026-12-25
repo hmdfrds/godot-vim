@@ -658,7 +658,7 @@ fn pull<H: SyncHost>(session: &mut Entry<'_, H>, reason: Reason) -> Pulled {
     let saved = host.port().saved_version();
     let record = host.sync_record();
     let note = record.host_note.take();
-    let self_tagged = std::mem::take(&mut record.self_tag_poke);
+    let self_tagged = record.self_tag_poke.take() == Some(saved);
     let saved_before = record.saved_version.replace(saved);
     let saved_moved = saved_before.is_some_and(|s| s != saved);
     let newest = record.max_version.max(agreed);
@@ -726,7 +726,8 @@ fn pull<H: SyncHost>(session: &mut Entry<'_, H>, reason: Reason) -> Pulled {
 /// godot-vim tagged the attached buffer saved itself (`:q!`, `:e!`): the
 /// next pull sees the saved version move and counts no save.
 pub(crate) fn note_self_tag<H: SyncHost>(host: &mut H) {
-    host.sync_record().self_tag_poke = true;
+    let tagged = host.port().saved_version();
+    host.sync_record().self_tag_poke = Some(tagged);
 }
 
 /// The pull right after `:e!` put the disk text in with `set_text` and

@@ -696,6 +696,23 @@ fn save_then_undo_inside_a_session_keeps_the_saved_text() {
     assert!(!h.modified());
 }
 
+/// `u` back to the saved text, then a save that also changes the text (trim
+/// on save) before the next pull: that save counts, and `u` back to what was
+/// saved before it reads changed.
+#[test]
+fn a_save_after_u_to_the_saved_text_is_seen() {
+    let mut h = routing("xyz");
+    h.feed("xu");
+    assert!(!h.modified());
+    h.godot_edit(|editor| editor.insert_text("ab", 0, 0));
+    h.godot_save();
+    h.pull_signal();
+    assert_eq!(h.saved_seqs(), [h.current_node().1]);
+    h.feed("u");
+    assert_eq!(h.text(), "xyz");
+    assert!(h.modified());
+}
+
 /// A clean buffer in the background, undone by Godot and saved: a save of an
 /// older version, not a file read again. The labels Godot's redo needs stay.
 #[test]
