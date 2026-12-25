@@ -133,13 +133,15 @@ pub(crate) enum KeyPass {
     /// An action ran: the key was consumed and the engine not entered.
     Gated,
     Ran,
-    /// The pass panicked and `recover` ran.
+    /// The pass panicked: the key was consumed and `recover` ran.
     Recovered,
 }
 
 /// The rules every key handler of the attached editor runs its pass under:
 /// while an action runs, `consume` and nothing else; otherwise `pass` under
-/// a panic guard, and `recover` when it panicked.
+/// a panic guard, and `consume` and `recover` when it panicked. A key left
+/// to Godot there would type into the text. `consume` comes first: `recover`
+/// can detach the editor.
 pub(crate) fn key_pass<S>(
     state: &mut S,
     label: &str,
@@ -162,6 +164,7 @@ pub(crate) fn key_pass<S>(
     if ok {
         KeyPass::Ran
     } else {
+        consume(state);
         recover(state);
         KeyPass::Recovered
     }
