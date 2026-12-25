@@ -288,14 +288,19 @@ pub(crate) fn classify(
         tree,
         store,
         agreed,
+        live,
     };
-    let part_of_change = |node| {
-        tree.node_info(node)
-            .is_some_and(|n| n.joined() || n.goes_on())
-    };
+    let info = |node| tree.node_info(node);
     match split(&history, version, lo, hi) {
-        Some(split) if part_of_change(split.node) => Outcome::Miss(MissReason::InsideChange),
-        Some(split) => Outcome::Split(split),
+        Some(Outcome::Split(split))
+            if info(split.node).is_some_and(|n| n.joined() || n.goes_on()) =>
+        {
+            Outcome::Miss(MissReason::InsideChange)
+        }
+        Some(Outcome::Land { node, .. }) if info(node).is_some_and(|n| n.goes_on()) => {
+            Outcome::Miss(MissReason::InsideChange)
+        }
+        Some(outcome) => outcome,
         None => Outcome::Miss(MissReason::NoSplit),
     }
 }
@@ -306,17 +311,26 @@ struct History<'a> {
     tree: &'a UndoTree,
     store: &'a UndoStore,
     agreed: &'a str,
+    live: &'a str,
 }
 
 /// The split of `hi`'s node at the live version, when `lo`'s node is its
-/// parent and every text it needs walks out of the store as labelled.
-fn split(history: &History<'_>, version: u32, lo: Label, hi: (u32, Label)) -> Option<Split> {
+/// parent and every text it needs walks out of the store as labelled. When
+/// the live text is the text of one end, a part would change nothing: it is
+/// a landing on the node that holds that text.
+fn split(history: &History<'_>, version: u32, lo: Label, hi: (u32, Label)) -> Option<Outcome> {
     let History {
         journal,
         tree,
         store,
         agreed,
+        live,
     } = *history;
+    let land = |label: Label| Outcome::Land {
+        node: label.node,
+        seq: label.seq,
+        checked: true,
+    };
     let (hi_version, hi) = hi;
     if journal.is_unsure() || tree.node_info(hi.node)?.parent() != Some(lo.node) {
         return None;
@@ -328,6 +342,9 @@ fn split(history: &History<'_>, version: u32, lo: Label, hi: (u32, Label)) -> Op
     let parent_text = store
         .peek_text(&[PeekStep::Undo(hi.node)], &node_text)
         .filter(|t| lo.same_text(t))?;
+    if parent_text == live {
+        return Some(land(lo));
+    }
     // A kept part whose rest holds the next label above: the new rest runs
     // to that rest's text and takes its label, and the kept part's own
     // label goes.
@@ -343,6 +360,9 @@ fn split(history: &History<'_>, version: u32, lo: Label, hi: (u32, Label)) -> Op
             let end = store
                 .peek_text(&[PeekStep::Redo(rest.node)], &node_text)
                 .filter(|t| rest.same_text(t))?;
+            if end == live {
+                return Some(land(rest));
+            }
             let relabel = Relabel {
                 kept: version,
                 rest: rest_version,
@@ -351,6 +371,9 @@ fn split(history: &History<'_>, version: u32, lo: Label, hi: (u32, Label)) -> Op
             (end, relabel)
         }
         None => {
+            if node_text == live {
+                return Some(land(hi));
+            }
             let relabel = Relabel {
                 kept: version,
                 rest: hi_version,
@@ -359,13 +382,13 @@ fn split(history: &History<'_>, version: u32, lo: Label, hi: (u32, Label)) -> Op
             (node_text, relabel)
         }
     };
-    Some(Split {
+    Some(Outcome::Split(Split {
         parent: lo.node,
         node: hi.node,
         parent_text,
         end_text,
         relabel,
-    })
+    }))
 }
 
 fn count(counters: &mut UndoCounters, outcome: &Outcome) {

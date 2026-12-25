@@ -14,6 +14,7 @@
 4.5-stable::undo-ctrlz-partial-redo b4081f96   # needs 2.1.0: split
 4.5-stable::undo-ctrlz-partial-twice 0fc5da54   # needs 2.1.0: split
 4.5-stable::undo-ctrlz-redo f40e3bce   # needs 2.1.0: route
+4.5-stable::undo-ctrlz-same-text c315ba8e   # needs 2.1.0: split
 4.5-stable::undo-ctrlz-shiftz 49cf3cc6   # needs 2.1.0: route
 4.5-stable::undo-ctrlz-then-u 11d23e11   # needs 2.1.0: route
 4.5-stable::undo-ctrlz-u-redo d7da01cc   # needs 2.1.0: split
@@ -39,6 +40,7 @@
 4.6.3-stable::undo-ctrlz-partial-redo b4081f96   # needs 2.1.0: split
 4.6.3-stable::undo-ctrlz-partial-twice 0fc5da54   # needs 2.1.0: split
 4.6.3-stable::undo-ctrlz-redo f40e3bce   # needs 2.1.0: route
+4.6.3-stable::undo-ctrlz-same-text c315ba8e   # needs 2.1.0: split
 4.6.3-stable::undo-ctrlz-shiftz 49cf3cc6   # needs 2.1.0: route
 4.6.3-stable::undo-ctrlz-then-u 11d23e11   # needs 2.1.0: route
 4.6.3-stable::undo-ctrlz-u-redo d7da01cc   # needs 2.1.0: split
@@ -64,6 +66,7 @@
 4.7.2-stable::undo-ctrlz-partial-redo b4081f96   # needs 2.1.0: split
 4.7.2-stable::undo-ctrlz-partial-twice 0fc5da54   # needs 2.1.0: split
 4.7.2-stable::undo-ctrlz-redo f40e3bce   # needs 2.1.0: route
+4.7.2-stable::undo-ctrlz-same-text c315ba8e   # needs 2.1.0: split
 4.7.2-stable::undo-ctrlz-shiftz 49cf3cc6   # needs 2.1.0: route
 4.7.2-stable::undo-ctrlz-then-u 11d23e11   # needs 2.1.0: route
 4.7.2-stable::undo-ctrlz-u-redo d7da01cc   # needs 2.1.0: split
@@ -89,6 +92,7 @@
 4.8-stable::undo-ctrlz-partial-redo b4081f96   # needs 2.1.0: split
 4.8-stable::undo-ctrlz-partial-twice 0fc5da54   # needs 2.1.0: split
 4.8-stable::undo-ctrlz-redo f40e3bce   # needs 2.1.0: route
+4.8-stable::undo-ctrlz-same-text c315ba8e   # needs 2.1.0: split
 4.8-stable::undo-ctrlz-shiftz 49cf3cc6   # needs 2.1.0: route
 4.8-stable::undo-ctrlz-then-u 11d23e11   # needs 2.1.0: route
 4.8-stable::undo-ctrlz-u-redo d7da01cc   # needs 2.1.0: split

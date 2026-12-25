@@ -5,7 +5,9 @@ use vim_core::primitives::{MarkName, Mode, NodeId};
 
 use super::mock_host::Harness;
 use crate::bridge::port::TextEditorPort;
-use crate::controller::undo_route::{fail_cut_at, CutStep, GodotUndoMode, Outcome, Split};
+use crate::controller::undo_route::{
+    classify, fail_cut_at, CutStep, GodotUndoMode, MissReason, Outcome, Split,
+};
 use crate::controller::view::Route;
 use crate::state::undo_journal::{Relabel, UndoCounters};
 use crate::state::undo_store::PeekStep;
@@ -431,6 +433,225 @@ fn rest_of_a_saved_kept_part_is_not_saved() {
     assert_eq!(h.saved_seqs(), [kept]);
     godot_undo(&mut h);
     assert_eq!(h.saved_seqs(), [kept]);
+}
+
+// ── A part that would change nothing ────────────────────────────────────
+
+/// Godot's undo all the way down and its redo all the way up again, with
+/// the tree, the text and every label checked after each press. Returns the
+/// texts on the way down.
+fn down_and_up(h: &mut Harness, first: &str) -> Vec<String> {
+    let mut texts = std::collections::BTreeMap::new();
+    #[track_caller]
+    fn check(h: &Harness, first: &str, texts: &mut std::collections::BTreeMap<u32, String>) {
+        agrees(h, first);
+        texts.insert(h.editor().get_version(), h.text());
+        for version in h.journal().versions() {
+            let label = h.journal().label(version).expect("a label");
+            if let Some(text) = texts.get(&version) {
+                assert_eq!(&tree_text(h, first, label.node), text, "v{version}");
+            }
+        }
+    }
+    check(h, first, &mut texts);
+    let mut down = Vec::new();
+    while h.editor().has_undo() {
+        godot_undo(h);
+        check(h, first, &mut texts);
+        down.push(h.text());
+    }
+    while h.editor().has_redo() {
+        godot_redo(h);
+        check(h, first, &mut texts);
+    }
+    down
+}
+
+fn nodes(h: &Harness) -> usize {
+    h.engine().undo_tree().snapshot().nodes.len()
+}
+
+/// `<BS>` in Replace gives the old letters back, so a session can pass the
+/// same text twice. Godot's undo onto the text the rest above a kept part
+/// holds cuts nothing: the tree lands on that rest, and the version names it.
+#[test]
+fn text_of_the_rest_lands_on_it() {
+    let mut h = routing("xyz");
+    h.feed("0Rab<BS><BS>cd<Esc>");
+    assert_eq!(h.text(), "cdz");
+    for text in ["cyz", "xyz", "ayz", "abz"] {
+        godot_undo(&mut h);
+        assert_eq!(h.text(), text);
+    }
+    // The start of the session has no node: the `ayz` before it is new.
+    let counted = UndoCounters {
+        split_ok: 2,
+        label_hit: 1,
+        split_miss: 1,
+        route_miss: 1,
+        ..UndoCounters::default()
+    };
+    assert_eq!(h.undo_counters(), counted);
+    let rest = h.journal().label(6).expect("a label");
+    let made = nodes(&h);
+
+    godot_undo(&mut h);
+    assert_eq!(h.text(), "ayz");
+    assert_eq!(h.current_node(), (rest.node, rest.seq));
+    assert_eq!(nodes(&h), made, "no new node");
+    let counted = UndoCounters {
+        label_hit: 2,
+        ..counted
+    };
+    assert_eq!(h.undo_counters(), counted);
+    agrees(&h, "xyz");
+
+    godot_redo(&mut h);
+    assert_eq!(h.text(), "abz");
+    godot_redo(&mut h);
+    assert_eq!(h.text(), "ayz");
+    assert_eq!(h.current_node(), (rest.node, rest.seq));
+    assert_eq!(nodes(&h), made);
+}
+
+/// The same sessions, and one that ends on a text it had before, walked all
+/// the way down and up: the tree holds Godot's text after every press, and
+/// `u` and `<C-r>` go on from where Godot's redo ended.
+#[test]
+fn sessions_that_pass_a_text_twice_stay_equal() {
+    let cases = [
+        (
+            "0Rab<BS><BS>cd<Esc>",
+            vec!["cyz", "xyz", "ayz", "abz", "ayz", "xyz"],
+        ),
+        ("0Ra<BS>bc<Esc>", vec!["byz", "xyz", "ayz", "xyz"]),
+        ("0Rabc<BS><Esc>", vec!["abc", "abz", "ayz", "xyz"]),
+        ("0Rab<BS>b<Esc>", vec!["ayz", "abz", "ayz", "xyz"]),
+    ];
+    for (keys, texts) in cases {
+        let mut h = routing("xyz");
+        h.feed(keys);
+        let end = h.text();
+        assert_eq!(down_and_up(&mut h, "xyz"), texts, "{keys}");
+        assert_eq!(h.text(), end, "{keys}");
+        h.feed("u");
+        assert_eq!(h.text(), texts[0], "{keys}");
+        h.feed("<C-r>");
+        assert_eq!(h.text(), end, "{keys}");
+        agrees(&h, "xyz");
+    }
+}
+
+/// Godot's undo onto the text of the parent, at a version with no label of
+/// its own: the tree lands on the parent, so `u` finds nothing older.
+#[test]
+fn text_of_the_parent_lands_on_it() {
+    let mut h = routing("xyz");
+    h.feed("0Ra<BS>bc<Esc>");
+    assert_eq!(h.journal().versions(), [0, 4, 8]);
+    h.journal_mut().drop_label(4);
+    godot_undo(&mut h);
+    assert_eq!(h.text(), "byz");
+    let made = nodes(&h);
+
+    godot_undo(&mut h);
+    assert_eq!(h.text(), "xyz");
+    assert_eq!(h.current_node().0, NodeId::ROOT);
+    assert_eq!(nodes(&h), made, "no new node");
+    let counted = UndoCounters {
+        split_ok: 1,
+        label_hit: 1,
+        ..UndoCounters::default()
+    };
+    assert_eq!(h.undo_counters(), counted);
+    agrees(&h, "xyz");
+    h.feed("u");
+    assert_eq!(h.text(), "xyz");
+    h.feed("<C-r>");
+    assert_eq!(h.text(), "byz");
+}
+
+/// Two of Godot's undos before one pull, onto a text the session had
+/// before and ends on: nothing is cut, and the version names the node.
+#[test]
+fn text_of_the_node_lands_on_it() {
+    let mut h = routing("xyz");
+    h.feed("0Rab<BS>b<Esc>");
+    assert_eq!(h.text(), "abz");
+    let node = h.current_node();
+    let made = nodes(&h);
+    h.godot_edit(MockTextEdit::undo);
+    h.godot_edit(MockTextEdit::undo);
+    assert_eq!(h.text(), "abz");
+    h.pull_signal();
+    assert_eq!(h.current_node(), node);
+    assert_eq!(nodes(&h), made);
+    let counted = UndoCounters {
+        label_hit: 1,
+        ..UndoCounters::default()
+    };
+    assert_eq!(h.undo_counters(), counted);
+    agrees(&h, "xyz");
+}
+
+/// The text of a node whose change goes on is no place to land, by its text
+/// as little as by its label.
+#[test]
+fn text_of_a_node_inside_a_change_is_a_miss() {
+    const TEXT: &str = "a\nb\nc";
+    let mut h = routing(TEXT);
+    h.feed("x");
+    h.feed(":m+1<CR>");
+    let tree = h.engine().undo_tree();
+    let joined = tree.current_info();
+    let inside = tree
+        .node_info(joined.parent().expect("a parent"))
+        .expect("a node");
+    assert!(joined.joined() && inside.goes_on());
+    let top = h.editor().get_version();
+    assert_eq!(h.live_label().map(|l| l.node), Some(joined.id()));
+    let (inside, seq) = (inside.id(), inside.sequence());
+    let before = tree_text(&h, TEXT, inside);
+    h.journal_mut().write_text(top - 2, inside, seq, &before);
+    let outcome = classify(
+        h.journal(),
+        h.engine().undo_tree(),
+        h.undo_store(),
+        &h.text(),
+        &before,
+        top - 1,
+    );
+    assert_eq!(outcome, Outcome::Miss(MissReason::InsideChange));
+}
+
+/// A landing by its text on a node that holds the last write, at a version
+/// Godot does not read as saved: the tab reads saved again.
+#[test]
+fn text_of_a_saved_rest_reads_saved() {
+    let mut h = routing("xyz");
+    h.feed("0Rab<BS><BS>cd<Esc>");
+    for _ in 0..3 {
+        godot_undo(&mut h);
+    }
+    assert_eq!(h.text(), "ayz");
+    h.godot_save();
+    h.pull_signal();
+    godot_undo(&mut h);
+    assert_eq!(h.text(), "abz");
+    assert!(h.modified());
+    let names = h.name_changes();
+
+    h.godot_edit(MockTextEdit::undo);
+    h.pull_signal();
+    assert_eq!(h.text(), "ayz");
+    assert!(!h.modified(), "the rest holds the saved text");
+    assert_eq!(h.name_changes(), names + 1);
+    assert!(h.saved_seqs().contains(&h.current_node().1));
+
+    h.godot_edit(MockTextEdit::undo);
+    h.pull_signal();
+    assert_eq!(h.text(), "xyz");
+    assert!(h.modified());
 }
 
 // ── What is not cut ─────────────────────────────────────────────────────
