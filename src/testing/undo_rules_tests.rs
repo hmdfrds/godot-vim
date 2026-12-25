@@ -216,6 +216,23 @@ fn ctrl_z_after_dot_of_a_change_undoes_the_repeat() {
     assert_eq!(h.editor().empty_complex_pairs(), 0);
 }
 
+/// `.` types a Backspace again at the start of the text, where it deletes
+/// nothing: Godot's undo still takes one change, not two.
+#[test]
+fn a_repeated_backspace_with_nothing_to_delete_opens_no_operation() {
+    let mut h = Harness::new("wxyz");
+    h.editor_mut()
+        .set_godot_types(crate::testing::GodotTypes::gdscript(false, 4));
+    h.attach_pull();
+    h.type_keys("xli<BS><Esc>");
+    assert_eq!((h.text().as_str(), h.caret()), ("yz", (0, 0)));
+    h.type_keys(".");
+    assert_eq!(h.text(), "yz");
+    assert_eq!(h.editor().empty_complex_pairs(), 0);
+    h.godot_undo();
+    assert_eq!(h.text(), "xyz");
+}
+
 /// A pass that changes nothing opens no Godot operation.
 #[test]
 fn a_pass_without_a_change_opens_no_operation() {
