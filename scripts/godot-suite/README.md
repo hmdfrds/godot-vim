@@ -141,7 +141,7 @@ case. A key costs two frames (press, release) plus the gap; so do `<undo>`,
 `<redo>`, `<reloadclear>`, `<select>` and the mouse steps. Snapshots are `start` (after
 setup), every `<snap:NAME>`, and `end` (400 ms after the last step).
 
-Mouse steps take `S-` and `C-` prefixes (`<S-click:1,4>`) and always reach
+Mouse steps take `S-`, `C-` and `A-` prefixes (`<S-click:1,4>`) and always reach
 Godot through `Input.parse_input_event`, whatever the case's `delivery`: a
 headless viewport reads the pointer from `Input`, which `push_input` never
 moves, and TextEdit's press and drag read it there. The pointer goes to the

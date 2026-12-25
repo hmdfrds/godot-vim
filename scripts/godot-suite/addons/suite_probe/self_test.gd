@@ -63,10 +63,10 @@ func _tokens() -> void:
 	_check(C.tokens("<E-Down>", {"<Down>": 1}) == PackedStringArray(["<E-Down>"]), "key repeat")
 	_check(C.types_plain_key(C.tokens("<Esc>u", NAMES)), "u types a plain key")
 	_check(not C.types_plain_key(C.tokens("<Esc><wait>", NAMES)), "no plain key")
-	var steps := "<undo><redo><select:0,1,2,3><press:1,2><S-move:1,3><C-S-release:1,3><click:0,0>"
-	_check(C.tokens(steps, NAMES) == PackedStringArray(["<undo>", "<redo>", "<select:0,1,2,3>", "<press:1,2>", "<S-move:1,3>", "<C-S-release:1,3>", "<click:0,0>"]), "editor steps")
+	var steps := "<undo><redo><select:0,1,2,3><press:1,2><S-move:1,3><C-S-release:1,3><A-click:0,0>"
+	_check(C.tokens(steps, NAMES) == PackedStringArray(["<undo>", "<redo>", "<select:0,1,2,3>", "<press:1,2>", "<S-move:1,3>", "<C-S-release:1,3>", "<A-click:0,0>"]), "editor steps")
 	_check(C.tokens("<press:1><select:1,2,3>", NAMES).size() == 23, "steps with missing numbers are typed literally")
-	_check(C.same(C.mouse_step("<C-S-release:1,3>"), {"kind": "release", "row": 1, "col": 3, "shift": true, "ctrl": true}), "a mouse step reads its modifiers and cell")
+	_check(C.same(C.mouse_step("<C-S-release:1,3>"), {"kind": "release", "row": 1, "col": 3, "shift": true, "ctrl": true, "alt": false}), "a mouse step reads its modifiers and cell")
 	_check(C.mouse_step("<select:1,2,3,4>").is_empty() and C.same(C.select_args("<select:1,2,3,4>"), [1, 2, 3, 4]), "select reads four numbers")
 	_check(C.frames(120) == 8 and C.frames(600) == 36 and C.frames(400) == 24 and C.frames(100) == 6, "ms to frames rounds up")
 

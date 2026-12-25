@@ -129,3 +129,4 @@ func _place(ev: InputEventMouse, at: Vector2, m: Dictionary) -> void:
 	ev.global_position = at
 	ev.shift_pressed = m["shift"]
 	ev.ctrl_pressed = m["ctrl"]
+	ev.alt_pressed = m["alt"]

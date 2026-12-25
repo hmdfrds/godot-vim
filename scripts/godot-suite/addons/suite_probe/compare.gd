@@ -59,9 +59,9 @@ const MODE_RE := "^(?:recording @. )?(NORMAL|INSERT|VISUAL|V-LINE|V-BLOCK|SELECT
 # status bar of the first editor (src/config/source.rs, `status`).
 const LOAD_REPORT_RE := "(?:; see Output(?: or :messages)?|panel keys come from the active config only)$"
 
-const HARNESS_RE := "^(?:now|same|confirm|reopen|away|undo|redo|reloadclear|wait(?::\\d+)?|(?:snap|set):[a-z0-9_-]+|select:\\d+,\\d+,\\d+,\\d+|(?:[SC]-)*(?:press|move|release|click):\\d+,\\d+)$"
+const HARNESS_RE := "^(?:now|same|confirm|reopen|away|undo|redo|reloadclear|wait(?::\\d+)?|(?:snap|set):[a-z0-9_-]+|select:\\d+,\\d+,\\d+,\\d+|(?:[SCA]-)*(?:press|move|release|click):\\d+,\\d+)$"
 
-const MOUSE_RE := "^<((?:[SC]-)*)(press|move|release|click):(\\d+),(\\d+)>$"
+const MOUSE_RE := "^<((?:[SCA]-)*)(press|move|release|click):(\\d+),(\\d+)>$"
 
 
 # JSON numbers parse as floats and Array == is type-strict, so every value is
@@ -204,13 +204,14 @@ static func types_plain_key(toks: PackedStringArray) -> bool:
 	return false
 
 
-# {"kind", "row", "col", "shift", "ctrl"} for a mouse step, else {}.
+# {"kind", "row", "col", "shift", "ctrl", "alt"} for a mouse step, else {}.
 static func mouse_step(tok: String) -> Dictionary:
 	var m := RegEx.create_from_string(MOUSE_RE).search(tok)
 	if m == null:
 		return {}
 	return {"kind": m.get_string(2), "row": int(m.get_string(3)), "col": int(m.get_string(4)),
-		"shift": m.get_string(1).contains("S-"), "ctrl": m.get_string(1).contains("C-")}
+		"shift": m.get_string(1).contains("S-"), "ctrl": m.get_string(1).contains("C-"),
+		"alt": m.get_string(1).contains("A-")}
 
 
 # The four numbers of <select:R1,C1,R2,C2>, else [].
