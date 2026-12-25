@@ -14,9 +14,8 @@ use std::fmt::Write as _;
 use proptest::prelude::*;
 use proptest::sample::select;
 use proptest::test_runner::{Config, RngSeed, TestError, TestRunner};
-use vim_core::execution::{MultiCursorContext, VimEngine};
+use vim_core::execution::VimEngine;
 use vim_core::primitives::NodeId;
-use vim_core::state::MultiCursorCommand;
 
 use super::mock_host::Harness;
 use crate::bridge::port::TextEditorPort;
@@ -573,14 +572,6 @@ impl World {
                 self.key("l");
                 self.check_press(&before, press.redo);
             }
-            // In Visual vim-core keeps the ends of the area when `g-` makes the
-            // text shorter, and the next motion reads outside the text.
-            Some("g-") if self.h.mode().is_visual_or_select() => {
-                self.signal();
-                if !self.h.mode().is_visual_or_select() {
-                    self.keys("g-");
-                }
-            }
             Some(keys) => self.keys(keys),
         }
     }
@@ -993,29 +984,6 @@ impl World {
         self.key("<Esc>");
     }
 
-    /// Commands at several carets have faults of their own: `yyp` on the last
-    /// line, and `u` past a caret's line then `Ra`, give an offset outside the
-    /// text (vim-core). Each step starts at one caret, also after a `u` that
-    /// brought a node's carets back.
-    fn one_caret(&mut self) {
-        if !self.h.engine().state().multi_cursor().is_active() && self.h.editor().caret_count() == 1
-        {
-            return;
-        }
-        let text = self.h.agreed_text();
-        let ctx = MultiCursorContext {
-            text: &text,
-            search_pattern: None,
-            line_count: 0,
-        };
-        let _ = self
-            .h
-            .engine_mut()
-            .execute_multi_cursor(&MultiCursorCommand::ClearSecondary, &ctx);
-        self.h.editor_mut().remove_secondary_carets();
-        self.count("several carets dropped");
-    }
-
     fn walk(&mut self, redo: bool, times: u8) {
         for _ in 0..times {
             self.press(Press {
@@ -1031,7 +999,9 @@ impl World {
         let name = format!("{step:?}");
         let end = name.find([' ', '(', '{']).unwrap_or(name.len());
         self.count(format!("step: {}", &name[..end]));
-        self.one_caret();
+        if self.h.editor().caret_count() > 1 {
+            self.count("step: starts at several carets");
+        }
         match step {
             Step::Keys(keys) => self.keys(keys),
             Step::Replace(keys) => self.session("R", keys),
@@ -1086,13 +1056,7 @@ impl World {
                     let len = self.h.line(line).chars().count() as i32;
                     self.raw(|m| {
                         if at % 3 == 0 && len > 0 {
-                            let caret = (m.get_caret_line(), m.get_caret_column());
                             m.remove_text(line, 0, line, 1);
-                            // As `_offset_carets_after`, which takes the caret
-                            // at the end of the removed text with it.
-                            if caret == (line, 1) {
-                                m.set_caret_column(0);
-                            }
                         } else {
                             m.insert_text("ab", line, at % (len + 1));
                         }
