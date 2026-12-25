@@ -148,8 +148,11 @@ pub struct GodotVimCore {
     key_notice_flush_queued: bool,
     /// The upgrade list was shown in this session, or is not owed.
     upgrade_list_done: bool,
-    /// The ledger key of an upgrade list shown, until the deferred write.
-    upgrade_list_unsaved: Option<String>,
+    /// The stored debug settings' notices were shown in this session, or are
+    /// not owed.
+    switch_notices_done: bool,
+    /// The sections of per-minor notices shown, until the deferred write.
+    minor_notices_unsaved: Vec<&'static str>,
     /// Which key, on which surface, means which verb.
     ///
     /// Rebuilt from the provider defaults (and, from the config phase, the
@@ -192,7 +195,8 @@ impl INode for GodotVimCore {
             key_notices: crate::settings::notices::KeyNotices::default(),
             key_notice_flush_queued: false,
             upgrade_list_done: false,
-            upgrade_list_unsaved: None,
+            switch_notices_done: false,
+            minor_notices_unsaved: Vec::new(),
             controller: None,
             attached_editor: None,
             last_editor_id: None,
