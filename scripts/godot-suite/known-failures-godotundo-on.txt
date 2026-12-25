@@ -4,34 +4,10 @@
 # one version's lines with --profile godotundo-on --bless.
 4.5-stable::ctrl-o-dd c4b95cb2   # vim-core keeps the caret's column after a linewise delete, as Neovim's default 'nostartofline' does, so y goes after bar (bary); Vim's default 'startofline' puts the caret on the first non-blank (ybar); vim-core has no 'startofline'
 4.5-stable::doc-k:log   # CanvasItem RID and ObjectDB instances leak at exit after K on 4.5; cause unknown
-4.5-stable::issue40-block-ctrlz a462533c   # needs 2.1.0: split
-4.5-stable::undo-ctrlz-partial bbb2d0ab   # needs 2.1.0: split
-4.5-stable::undo-ctrlz-partial-redo e46ff9c3   # needs 2.1.0: split
-4.5-stable::undo-ctrlz-partial-twice 0fc5da54   # needs 2.1.0: split
-4.5-stable::undo-ctrlz-u-redo d7da01cc   # needs 2.1.0: split
-4.5-stable::undo-saved-split f03f00ed   # needs 2.1.0: split
 4.5-stable::view-visual-godot-undo 1a4e5337   # vim-core: an undo drops the last Visual area when the change saved none, so gv finds nothing (undo.c u_undoredo keeps it)
 4.6.3-stable::ctrl-o-dd c4b95cb2   # vim-core keeps the caret's column after a linewise delete, as Neovim's default 'nostartofline' does, so y goes after bar (bary); Vim's default 'startofline' puts the caret on the first non-blank (ybar); vim-core has no 'startofline'
-4.6.3-stable::issue40-block-ctrlz a462533c   # needs 2.1.0: split
-4.6.3-stable::undo-ctrlz-partial bbb2d0ab   # needs 2.1.0: split
-4.6.3-stable::undo-ctrlz-partial-redo e46ff9c3   # needs 2.1.0: split
-4.6.3-stable::undo-ctrlz-partial-twice 0fc5da54   # needs 2.1.0: split
-4.6.3-stable::undo-ctrlz-u-redo d7da01cc   # needs 2.1.0: split
-4.6.3-stable::undo-saved-split f03f00ed   # needs 2.1.0: split
 4.6.3-stable::view-visual-godot-undo 1a4e5337   # vim-core: an undo drops the last Visual area when the change saved none, so gv finds nothing (undo.c u_undoredo keeps it)
 4.7.2-stable::ctrl-o-dd c4b95cb2   # vim-core keeps the caret's column after a linewise delete, as Neovim's default 'nostartofline' does, so y goes after bar (bary); Vim's default 'startofline' puts the caret on the first non-blank (ybar); vim-core has no 'startofline'
-4.7.2-stable::issue40-block-ctrlz a462533c   # needs 2.1.0: split
-4.7.2-stable::undo-ctrlz-partial bbb2d0ab   # needs 2.1.0: split
-4.7.2-stable::undo-ctrlz-partial-redo e46ff9c3   # needs 2.1.0: split
-4.7.2-stable::undo-ctrlz-partial-twice 0fc5da54   # needs 2.1.0: split
-4.7.2-stable::undo-ctrlz-u-redo d7da01cc   # needs 2.1.0: split
-4.7.2-stable::undo-saved-split f03f00ed   # needs 2.1.0: split
 4.7.2-stable::view-visual-godot-undo 1a4e5337   # vim-core: an undo drops the last Visual area when the change saved none, so gv finds nothing (undo.c u_undoredo keeps it)
 4.8-stable::ctrl-o-dd c4b95cb2   # vim-core keeps the caret's column after a linewise delete, as Neovim's default 'nostartofline' does, so y goes after bar (bary); Vim's default 'startofline' puts the caret on the first non-blank (ybar); vim-core has no 'startofline'
-4.8-stable::issue40-block-ctrlz a462533c   # needs 2.1.0: split
-4.8-stable::undo-ctrlz-partial bbb2d0ab   # needs 2.1.0: split
-4.8-stable::undo-ctrlz-partial-redo e46ff9c3   # needs 2.1.0: split
-4.8-stable::undo-ctrlz-partial-twice 0fc5da54   # needs 2.1.0: split
-4.8-stable::undo-ctrlz-u-redo d7da01cc   # needs 2.1.0: split
-4.8-stable::undo-saved-split f03f00ed   # needs 2.1.0: split
 4.8-stable::view-visual-godot-undo 1a4e5337   # vim-core: an undo drops the last Visual area when the change saved none, so gv finds nothing (undo.c u_undoredo keeps it)
