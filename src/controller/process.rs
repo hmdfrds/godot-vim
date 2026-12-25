@@ -176,7 +176,6 @@ pub(super) fn process_cycle_impl(
     let engine_mode = session.engine().mode();
     let scrolloff = usize_to_i32(session.engine().options().scrolloff());
 
-    // ── Gap 2: Import mouse-added Ctrl+Click carets before process_key ──
     import_godot_carets_into_engine(session);
 
     session.host_mut().set_scrolloff(scrolloff);
@@ -408,7 +407,6 @@ pub(super) fn resolve_mapping_timeout_impl(
     log::debug!("resolve_mapping_timeout: resolving pending mapping");
     ctx.transient.operations_this_cycle = 0;
 
-    // Gap 2: Import mouse-added carets before processing.
     import_godot_carets_into_engine(session);
 
     let (passes_before, copies_before) = (perf::counts().passes, session.whole_text_copies());
@@ -868,104 +866,43 @@ fn update_ime_position(editor: &Gd<CodeEdit>) {
 // Multi-cursor pipeline helpers
 // ═══════════════════════════════════════════════════════════════════════════════
 
-/// Gap 2: Import mouse-added Ctrl+Click carets from Godot into vim-core.
-///
-/// Called before `process_key` so the engine sees any carets the user added
-/// via mouse interaction since the last keystroke.
-///
-/// Delegates to `compute_import_action` (in `multi_cursor::sync`) for the
-/// algorithm, making that function the single source of truth for the
-/// Godot→Engine import decision logic.
+/// Before `process_key`: the engine takes over the carets Godot moved, added
+/// or removed since the last pass (`compute_import_action`).
 fn import_godot_carets_into_engine(session: &mut vim_core::execution::VimSession<GodotHost>) {
-    use crate::multi_cursor::sync::{compute_import_action, ImportAction};
-    use vim_core::execution::MultiCursorContext;
-    use vim_core::primitives::Offset;
-    use vim_core::state::MultiCursorCommand;
+    use crate::multi_cursor::sync::{compute_import_action, read_carets, ImportAction};
 
-    let editor_id = session.host().editor().instance_id();
-    let last_count = session
-        .host()
+    let host = session.host();
+    let editor_id = host.editor().instance_id();
+    let had_several = host
         .state()
         .buffer_ref(editor_id)
-        .map_or(1, |b| b.last_caret_count());
-
-    // Fast path: if caret count hasn't changed, skip the text allocation entirely.
-    let current_count = session.host().editor().get_caret_count() as usize;
-    if current_count == last_count {
+        .is_some_and(|b| !b.carets().is_empty());
+    if !had_several && host.editor().get_caret_count() <= 1 {
         return;
     }
 
-    // Only allocate text/line_index now that we know an import is needed.
-    let text = session.host().text_cache().to_owned();
-    let line_index = session.host().line_index().clone();
-
-    // Compute the import action using the shared algorithm.
-    // Scope the mutable editor borrow so it's released before engine access.
-    let action = {
+    let now = {
         let (editor, _state, pending_ui_actions) = session.host_mut().editor_and_state_mut();
-        let port = crate::bridge::port_impl::CodeEditPort(editor, pending_ui_actions);
-        compute_import_action(&port, last_count, &line_index, &text)
+        read_carets(&crate::bridge::port_impl::CodeEditPort(
+            editor,
+            pending_ui_actions,
+        ))
     };
-
-    match action {
-        ImportAction::NoChange => return,
-        ImportAction::AddCursors(offsets) => {
-            let line_count = line_index.line_count();
-            let host_cursor = {
-                use vim_core::execution::VimHost;
-                session.host().cursor_offset()
-            };
-            let (engine, _host) = session.engine_and_host_mut();
-            // Fix the stale primary cursor before adding secondaries.
-            // The keybinding path bypasses process_key, so the engine's
-            // primary is wherever the last command left it — not where
-            // Godot's caret actually is. sync_primary_cursor fixes this.
-            engine.sync_primary_cursor(host_cursor);
-            let ctx = MultiCursorContext {
-                text: &text,
-                search_pattern: None,
-                line_count,
-            };
-            for offset in &offsets {
-                if let Err(e) = engine.execute_multi_cursor(
-                    &MultiCursorCommand::AddCursor(Offset::new(*offset)),
-                    &ctx,
-                ) {
-                    log::debug!("multi-cursor import AddCursor: {e}");
-                }
-            }
-        }
-        ImportAction::FullResync(new_secondary_offsets) => {
-            let line_count = line_index.line_count();
-            let host_cursor = {
-                use vim_core::execution::VimHost;
-                session.host().cursor_offset()
-            };
-            let (engine, _host) = session.engine_and_host_mut();
-            engine.sync_primary_cursor(host_cursor);
-            let ctx = MultiCursorContext {
-                text: &text,
-                search_pattern: None,
-                line_count,
-            };
-            if let Err(e) = engine.execute_multi_cursor(&MultiCursorCommand::ClearSecondary, &ctx) {
-                log::debug!("multi-cursor import ClearSecondary: {e}");
-            }
-            for offset in &new_secondary_offsets {
-                if let Err(e) = engine.execute_multi_cursor(
-                    &MultiCursorCommand::AddCursor(Offset::new(*offset)),
-                    &ctx,
-                ) {
-                    log::debug!("multi-cursor import AddCursor: {e}");
-                }
-            }
-        }
+    let (engine, host) = session.engine_and_host_mut();
+    let action = compute_import_action(
+        &now,
+        host.state()
+            .buffer_ref(editor_id)
+            .map_or(&[], |b| b.carets()),
+        engine.state().multi_cursor().selections().primary_index(),
+        host.line_index(),
+        host.text_cache(),
+    );
+    if action == ImportAction::NoChange {
+        return;
     }
-
-    // Update buffer state's last_caret_count.
-    let current_count = session.host().editor().get_caret_count() as usize;
-    let buf = session.host_mut().state_mut().buffer(editor_id);
-    buf.set_last_caret_count(current_count);
+    action.apply(engine, host.text_cache(), host.line_index().line_count());
+    host.state_mut().buffer(editor_id).set_carets(now);
 }
 
 /// The last write of an engine pass into the CodeEdit: the engine's carets,
@@ -1016,7 +953,7 @@ fn sync_multi_cursors_to_godot(session: &mut vim_core::execution::VimSession<God
             .host()
             .state()
             .buffer_ref(editor_id)
-            .is_some_and(|b| b.last_caret_count() > 1);
+            .is_some_and(|b| !b.carets().is_empty());
 
         // MC→single transition: dispatch may have skipped SetCursor effects
         // (it used Godot's stale pre-command cursor_count > 1). Reposition the
@@ -1045,7 +982,7 @@ fn sync_multi_cursors_to_godot(session: &mut vim_core::execution::VimSession<God
         }
 
         let buf = state.buffer(editor_id);
-        buf.set_last_caret_count(1);
+        buf.set_carets(Vec::new());
         return;
     }
 
@@ -1140,10 +1077,9 @@ fn sync_multi_cursors_to_godot(session: &mut vim_core::execution::VimSession<God
     let host = session.host_mut();
     let (editor, state, pending_ui_actions) = host.editor_and_state_mut();
     let mut port = crate::bridge::port_impl::CodeEditPort(editor, pending_ui_actions);
-    let buffer_state = state.buffer(editor_id);
 
     // Gap 1: Sync cursor positions to editor.
-    crate::multi_cursor::sync::sync_cursors_to_editor(&positions, &mut port, buffer_state);
+    crate::multi_cursor::sync::sync_cursors_to_editor(&positions, &mut port);
 
     // Gap 5: Sync visual selections if applicable.
     if let Some(ref sels) = visual_selections {
@@ -1156,6 +1092,8 @@ fn sync_multi_cursors_to_godot(session: &mut vim_core::execution::VimSession<God
         port.adjust_viewport_to_caret();
         crate::effects::cursor::enforce_scrolloff(&mut port, scrolloff);
     }
+
+    crate::multi_cursor::sync::record_carets(&port, state.buffer(editor_id));
 }
 
 #[cfg(test)]

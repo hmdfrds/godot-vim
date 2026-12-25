@@ -61,9 +61,6 @@ struct MockHost {
     /// What `GodotHost` would `godot_warn!` about drift.
     drift_warnings: usize,
     cursor_offset: usize,
-    /// The caret count the engine last saw, as `BufferState` keeps it for
-    /// `GodotHost`.
-    caret_record: crate::state::buffer::BufferState,
     state: ShellState,
     clipboard: MockClipboard,
     scrolloff: i32,
@@ -102,7 +99,6 @@ impl MockHost {
             sync: HostSync::default(),
             drift_warnings: 0,
             cursor_offset: 0,
-            caret_record: crate::state::buffer::BufferState::default(),
             state: ShellState::default(),
             clipboard: MockClipboard::new(),
             scrolloff: 0,
@@ -1601,39 +1597,25 @@ fn godot_handles(editor: &mut MockTextEdit, key: vim_core::keymap::KeyEvent) {
     }
 }
 
-/// `process::import_godot_carets_into_engine` for the mock: carets added to
-/// or removed from the mock editor since the last key reach the engine.
+/// `process::import_godot_carets_into_engine` for the mock.
 fn import_carets(entry: &mut Entry<'_, MockHost>) {
-    use crate::multi_cursor::sync::{compute_import_action, ImportAction};
-    use vim_core::execution::MultiCursorContext;
-    use vim_core::state::MultiCursorCommand;
-    let host = entry.host();
-    let last = host.caret_record.last_caret_count();
-    let action = compute_import_action(&host.editor, last, &host.line_index, &host.text_cache);
-    let (clear, offsets) = match action {
-        ImportAction::NoChange => return,
-        ImportAction::AddCursors(offsets) => (false, offsets),
-        ImportAction::FullResync(offsets) => (true, offsets),
-    };
-    let text = host.text_cache.clone();
-    let line_count = host.line_index.line_count();
-    let cursor = host.cursor_offset;
-    let count = codec::i32_to_usize(host.editor.get_caret_count());
+    use crate::multi_cursor::sync::{compute_import_action, read_carets, ImportAction};
     let (engine, host) = entry.engine_and_host_mut();
-    engine.sync_primary_cursor(cursor);
-    let ctx = MultiCursorContext {
-        text: &text,
-        search_pattern: None,
-        line_count,
-    };
-    if clear {
-        let _ = engine.execute_multi_cursor(&MultiCursorCommand::ClearSecondary, &ctx);
+    let now = read_carets(&host.editor);
+    let action = compute_import_action(
+        &now,
+        host.state
+            .buffer_ref(MockHost::editor_id())
+            .map_or(&[], |b| b.carets()),
+        engine.state().multi_cursor().selections().primary_index(),
+        &host.line_index,
+        &host.text_cache,
+    );
+    if action == ImportAction::NoChange {
+        return;
     }
-    for offset in offsets {
-        let _ =
-            engine.execute_multi_cursor(&MultiCursorCommand::AddCursor(Offset::new(offset)), &ctx);
-    }
-    host.caret_record.set_last_caret_count(count);
+    action.apply(engine, &host.text_cache, host.line_index.line_count());
+    host.state.buffer(MockHost::editor_id()).set_carets(now);
 }
 
 /// `process::sync_multi_cursors_to_godot` for the mock, carets only: the
@@ -1651,12 +1633,13 @@ fn write_back_carets(entry: &mut Entry<'_, MockHost>) {
         )
     };
     if selections.len() <= 1 {
-        if host.caret_record.last_caret_count() > 1 {
+        let buffer = host.state.buffer(MockHost::editor_id());
+        if !buffer.carets().is_empty() {
             let (line, col, _) = at(selections.primary().head().get());
             TextEditorPort::remove_secondary_carets(&mut host.editor);
             host.editor.set_caret_line(codec::usize_to_i32(line));
             host.editor.set_caret_column(codec::usize_to_i32(col));
-            host.caret_record.set_last_caret_count(1);
+            buffer.set_carets(Vec::new());
         }
         return;
     }
@@ -1665,10 +1648,10 @@ fn write_back_carets(entry: &mut Entry<'_, MockHost>) {
         .iter()
         .map(|r| at(r.head().get()))
         .collect();
-    crate::multi_cursor::sync::sync_cursors_to_editor(
-        &positions,
-        &mut host.editor,
-        &mut host.caret_record,
+    crate::multi_cursor::sync::sync_cursors_to_editor(&positions, &mut host.editor);
+    crate::multi_cursor::sync::record_carets(
+        &host.editor,
+        host.state.buffer(MockHost::editor_id()),
     );
 }
 

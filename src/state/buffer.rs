@@ -36,9 +36,9 @@ pub(crate) struct BufferState {
 
     undo_store: UndoStore,
 
-    /// How many Godot carets existed on the last frame. Used to detect
-    /// mouse-added/removed carets.
-    last_caret_count: usize,
+    /// Godot's carets as the last pass left them, in Godot's order. Empty for
+    /// one caret.
+    carets: Vec<CharLineCol>,
 
     /// Cursor positions (line, col, byte_offset) saved by SaveSelections effect,
     /// restored by RestoreSelections.
@@ -67,7 +67,7 @@ impl Default for BufferState {
             visual: None,
             engine_state: None,
             undo_store: UndoStore::new(),
-            last_caret_count: 1,
+            carets: Vec::new(),
             saved_selections: None,
             ftplugin: None,
             file_path: None,
@@ -182,12 +182,13 @@ impl BufferState {
     // ── Multi-cursor tracking ─────────────────────────────────────────
 
     #[must_use]
-    pub(crate) fn last_caret_count(&self) -> usize {
-        self.last_caret_count
+    pub(crate) fn carets(&self) -> &[CharLineCol] {
+        &self.carets
     }
 
-    pub(crate) fn set_last_caret_count(&mut self, count: usize) {
-        self.last_caret_count = count;
+    /// One caret is kept as none.
+    pub(crate) fn set_carets(&mut self, carets: Vec<CharLineCol>) {
+        self.carets = if carets.len() > 1 { carets } else { Vec::new() };
     }
 
     #[must_use]

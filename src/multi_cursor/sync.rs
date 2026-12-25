@@ -1,11 +1,15 @@
 //! Bidirectional cursor synchronization between vim-core and Godot.
 //!
 //! - Engine→Godot: after process_key, sync vim-core's cursor positions to Godot carets
-//! - Godot→Engine: before process_key, import mouse-added carets into vim-core
+//! - Godot→Engine: before process_key, take over the carets Godot moved, added or removed
 
 use crate::bridge::codec::{usize_to_i32, LineIndex};
 use crate::bridge::port::TextEditorPort;
 use crate::state::buffer::BufferState;
+use crate::types::CharLineCol;
+use vim_core::execution::{MultiCursorContext, VimEngine};
+use vim_core::primitives::Offset;
+use vim_core::state::MultiCursorCommand;
 
 /// A cursor position as `(line, col, byte_offset)`.
 /// The `byte_offset` field is the engine-internal byte position in the document.
@@ -47,7 +51,6 @@ impl Drop for MulticaretEditGuard<'_> {
 pub(crate) fn sync_cursors_to_editor(
     cursor_positions: &[CursorPosition],
     editor: &mut dyn TextEditorPort,
-    buffer_state: &mut BufferState,
 ) {
     // Safety: empty positions should not happen, but if it does, leave Godot unchanged.
     if cursor_positions.is_empty() {
@@ -114,84 +117,109 @@ pub(crate) fn sync_cursors_to_editor(
             final_count
         );
     }
-
-    buffer_state.set_last_caret_count(final_count as usize);
 }
 
-/// The result of comparing Godot's current caret count against the last known count.
-///
-/// This is the single source of truth for the import-carets algorithm. Both the
-/// callback-based `import_godot_carets` (for testability) and the production
-/// `import_godot_carets_into_engine` (in `process.rs`) delegate to
-/// `compute_import_action` to determine what to do, then apply the action
-/// using their respective APIs.
+/// Godot's carets in Godot's order.
+pub(crate) fn read_carets(editor: &dyn TextEditorPort) -> Vec<CharLineCol> {
+    (0..editor.get_caret_count())
+        .map(|idx| {
+            CharLineCol::new(
+                editor.get_caret_line_for(idx),
+                editor.get_caret_column_for(idx),
+            )
+        })
+        .collect()
+}
+
+/// Keep the carets as Godot has them now, after the pass's last caret write:
+/// Godot merges and clamps what it was asked for.
+pub(crate) fn record_carets(editor: &dyn TextEditorPort, buffer_state: &mut BufferState) {
+    buffer_state.set_carets(read_carets(editor));
+}
+
+/// What the engine must do to run at the carets Godot shows, as byte offsets.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum ImportAction {
-    /// No change in caret count — nothing to do.
+    /// Godot's carets are where the last pass left them.
     NoChange,
-    /// User added carets (Ctrl+Click). Contains byte offsets of the NEW carets only.
-    AddCursors(Vec<usize>),
-    /// User removed carets. Contains byte offsets of ALL current secondary carets
-    /// (indices 1..current_count). The caller must clear all engine secondaries
-    /// first, then re-add these.
-    FullResync(Vec<usize>),
+    /// New carets behind the recorded ones. `primary` is Godot's one caret
+    /// from before, which the engine may not have followed.
+    AddCursors {
+        primary: Option<usize>,
+        added: Vec<usize>,
+    },
+    /// Any other change: the engine takes Godot's list.
+    TakeOver { primary: usize, others: Vec<usize> },
 }
 
-/// Compute the import action by reading caret positions from the editor.
-///
-/// This is the SINGLE source of truth for the Godot→Engine import algorithm.
-/// It reads the editor's current caret state, compares against `last_count`,
-/// and returns an `ImportAction` describing what the caller must do.
-///
-/// After applying the action, the caller must update `buffer_state.set_last_caret_count`.
+/// Compare Godot's carets with the recorded ones, empty for one caret.
+/// `primary_index` is the engine's: a pass writes the carets in the order of
+/// the engine's selections.
 pub(crate) fn compute_import_action(
-    editor: &dyn TextEditorPort,
-    last_count: usize,
+    now: &[CharLineCol],
+    recorded: &[CharLineCol],
+    primary_index: usize,
     line_index: &LineIndex,
     text: &str,
 ) -> ImportAction {
-    let current_count = editor.get_caret_count() as usize;
-
-    if current_count == last_count {
+    let byte = |at: &CharLineCol| line_index.line_col_to_byte(text, at.line, at.col);
+    let bytes = |carets: &[CharLineCol]| carets.iter().map(byte).collect::<Vec<_>>();
+    if now == recorded || (recorded.is_empty() && now.len() <= 1) {
         return ImportAction::NoChange;
     }
+    if recorded.is_empty() {
+        return ImportAction::AddCursors {
+            primary: Some(byte(&now[0])),
+            added: bytes(&now[1..]),
+        };
+    }
+    if let Some(added) = now.strip_prefix(recorded) {
+        return ImportAction::AddCursors {
+            primary: None,
+            added: bytes(added),
+        };
+    }
+    let kept = recorded
+        .get(primary_index)
+        .and_then(|primary| now.iter().position(|at| at == primary))
+        .unwrap_or(0);
+    let mut others = bytes(now);
+    let primary = others.remove(kept);
+    ImportAction::TakeOver { primary, others }
+}
 
-    if current_count > last_count {
-        // User added carets — compute byte offsets for only the new ones.
-        let offsets = (last_count..current_count)
-            .map(|idx| {
-                let line = editor.get_caret_line_for(idx as i32);
-                let col = editor.get_caret_column_for(idx as i32);
-                line_index.line_col_to_byte(text, line, col)
-            })
-            .collect();
-        ImportAction::AddCursors(offsets)
-    } else {
-        // User removed carets — compute byte offsets for all current secondaries.
-        let offsets = (1..current_count)
-            .map(|idx| {
-                let line = editor.get_caret_line_for(idx as i32);
-                let col = editor.get_caret_column_for(idx as i32);
-                line_index.line_col_to_byte(text, line, col)
-            })
-            .collect();
-        ImportAction::FullResync(offsets)
+impl ImportAction {
+    /// Give the engine the cursors.
+    pub(crate) fn apply(&self, engine: &mut VimEngine, text: &str, line_count: usize) {
+        let (primary, clear, added) = match self {
+            Self::NoChange => return,
+            Self::AddCursors { primary, added } => (*primary, false, added),
+            Self::TakeOver { primary, others } => (Some(*primary), true, others),
+        };
+        let ctx = MultiCursorContext {
+            text,
+            search_pattern: None,
+            line_count,
+        };
+        let run = |engine: &mut VimEngine, command: MultiCursorCommand| {
+            if let Err(e) = engine.execute_multi_cursor(&command, &ctx) {
+                log::debug!("multi-cursor import {command:?}: {e}");
+            }
+        };
+        if clear {
+            run(engine, MultiCursorCommand::ClearSecondary);
+        }
+        if let Some(primary) = primary {
+            engine.sync_primary_cursor(primary);
+        }
+        for offset in added {
+            run(engine, MultiCursorCommand::AddCursor(Offset::new(*offset)));
+        }
     }
 }
 
-/// Import mouse-added Godot carets into vim-core (Godot→Engine direction).
-///
-/// Detects when the user Ctrl+Clicks in Godot to add/remove carets and
-/// informs the engine via the provided callbacks. Called before `process_key`
-/// so the engine sees the updated cursor set.
-///
-/// When carets are added (current > last), the new ones are converted to byte
-/// offsets and forwarded via `add_cursor`. When carets are removed (current < last),
-/// all vim-core secondary cursors are cleared and re-added from current Godot state
-/// (full resync) since we cannot determine which specific caret was removed.
-///
-/// The core algorithm lives in `compute_import_action` — this function is a
-/// thin callback-based adapter for testability.
+/// [`compute_import_action`] on an editor with callbacks for the engine's
+/// side: `remove_cursor(0)` clears the secondary cursors.
 #[cfg(test)]
 pub(crate) fn import_godot_carets(
     editor: &dyn TextEditorPort,
@@ -201,31 +229,19 @@ pub(crate) fn import_godot_carets(
     line_index: &LineIndex,
     text: &str,
 ) {
-    let last_count = buffer_state.last_caret_count();
-    let action = compute_import_action(editor, last_count, line_index, text);
-
-    match action {
+    let now = read_carets(editor);
+    let added = match compute_import_action(&now, buffer_state.carets(), 0, line_index, text) {
         ImportAction::NoChange => return,
-        ImportAction::AddCursors(offsets) => {
-            for offset in &offsets {
-                add_cursor(*offset);
-            }
-        }
-        ImportAction::FullResync(new_secondary_offsets) => {
-            // Signal "clear all secondaries" with a single remove_cursor(0) call,
-            // matching the production code's ClearSecondary semantics. We do NOT
-            // read positions from old indices (they may be OOB since the editor
-            // has already lost those carets).
+        ImportAction::AddCursors { added, .. } => added,
+        ImportAction::TakeOver { others, .. } => {
             remove_cursor(0);
-            // Re-add current secondaries.
-            for offset in &new_secondary_offsets {
-                add_cursor(*offset);
-            }
+            others
         }
+    };
+    for offset in added {
+        add_cursor(offset);
     }
-
-    let current_count = editor.get_caret_count() as usize;
-    buffer_state.set_last_caret_count(current_count);
+    buffer_state.set_carets(now);
 }
 
 /// Synchronize vim-core's per-cursor visual selections to Godot's editor.
@@ -242,8 +258,6 @@ pub(crate) fn sync_selections_to_editor(
     selections: &[(usize, usize, usize, usize)],
     editor: &mut dyn TextEditorPort,
 ) {
-    use crate::types::CharLineCol;
-
     let caret_count = editor.get_caret_count() as usize;
 
     for (caret_idx, &(from_line, from_col, to_line, to_col)) in selections.iter().enumerate() {
@@ -278,15 +292,13 @@ mod tests {
     #[test]
     fn single_cursor_positions_correctly() {
         let mut mock = MockTextEdit::new("hello\nworld\nfoo");
-        let mut bs = default_buffer_state();
 
         let positions = vec![(1, 3, 9)]; // line 1, col 3
-        sync_cursors_to_editor(&positions, &mut mock, &mut bs);
+        sync_cursors_to_editor(&positions, &mut mock);
 
         assert_eq!(mock.get_caret_count(), 1);
         assert_eq!(mock.get_caret_line(), 1);
         assert_eq!(mock.get_caret_column(), 3);
-        assert_eq!(bs.last_caret_count(), 1);
     }
 
     // ── Ctrl+D scenario: 3 cursors on matching words, then movement ───────
@@ -297,18 +309,16 @@ mod tests {
         // has 3 cursors at (0,0), (2,0), (4,0). User types 'l' (move right),
         // engine moves all to col 1. Sync should position all 3 at col 1.
         let mut mock = MockTextEdit::new("foo bar\nbaz\nfoo baz\nqux\nfoo end");
-        let mut bs = default_buffer_state();
 
         // Initial state: 3 cursors at start of each "foo"
         let positions = vec![(0, 0, 0), (2, 0, 12), (4, 0, 24)];
-        sync_cursors_to_editor(&positions, &mut mock, &mut bs);
+        sync_cursors_to_editor(&positions, &mut mock);
 
         assert_eq!(mock.get_caret_count(), 3);
-        assert_eq!(bs.last_caret_count(), 3);
 
         // After 'l' (move right): all cursors move to col 1
         let moved_positions = vec![(0, 1, 1), (2, 1, 13), (4, 1, 25)];
-        sync_cursors_to_editor(&moved_positions, &mut mock, &mut bs);
+        sync_cursors_to_editor(&moved_positions, &mut mock);
 
         assert_eq!(mock.get_caret_count(), 3);
         // Primary caret (index 0)
@@ -322,14 +332,12 @@ mod tests {
         // User types 'x' in insert mode. Engine reports new positions at col 4.
         // (Text mutation is handled separately; sync only positions carets.)
         let mut mock = MockTextEdit::new("foo bar\nbaz\nfoo baz\nqux\nfoo end");
-        let mut bs = default_buffer_state();
 
         // After typing 'x': engine has moved cursors past the inserted char
         let positions = vec![(0, 4, 4), (2, 4, 16), (4, 4, 28)];
-        sync_cursors_to_editor(&positions, &mut mock, &mut bs);
+        sync_cursors_to_editor(&positions, &mut mock);
 
         assert_eq!(mock.get_caret_count(), 3);
-        assert_eq!(bs.last_caret_count(), 3);
     }
 
     // ── Add cursor above/below (vertical placement) ───────────────────────
@@ -339,13 +347,11 @@ mod tests {
         // Scenario: cursor at (2, 5), user presses Ctrl+Alt+Down twice.
         // Engine reports cursors at (2,5), (3,5), (4,5).
         let mut mock = MockTextEdit::new("abcdefgh\nabcdefgh\nabcdefgh\nabcdefgh\nabcdefgh");
-        let mut bs = default_buffer_state();
 
         let positions = vec![(2, 5, 23), (3, 5, 32), (4, 5, 41)];
-        sync_cursors_to_editor(&positions, &mut mock, &mut bs);
+        sync_cursors_to_editor(&positions, &mut mock);
 
         assert_eq!(mock.get_caret_count(), 3);
-        assert_eq!(bs.last_caret_count(), 3);
     }
 
     #[test]
@@ -353,10 +359,9 @@ mod tests {
         // Scenario: cursor at (3, 2), user presses Ctrl+Alt+Up twice.
         // Engine reports cursors at (1,2), (2,2), (3,2).
         let mut mock = MockTextEdit::new("abcdefgh\nabcdefgh\nabcdefgh\nabcdefgh");
-        let mut bs = default_buffer_state();
 
         let positions = vec![(1, 2, 11), (2, 2, 20), (3, 2, 29)];
-        sync_cursors_to_editor(&positions, &mut mock, &mut bs);
+        sync_cursors_to_editor(&positions, &mut mock);
 
         assert_eq!(mock.get_caret_count(), 3);
         // All on same column, different lines
@@ -369,12 +374,11 @@ mod tests {
         // If a line is shorter than the target column, Godot/mock clamps.
         // Engine would not send out-of-range, but verify mock handles gracefully.
         let mut mock = MockTextEdit::new("long line here\nab\nlong line here");
-        let mut bs = default_buffer_state();
 
         // Engine says col 10 on line 1, but line 1 ("ab") is only 2 chars.
         // Mock should clamp to col 2 (matching Godot's real behavior).
         let positions = vec![(0, 10, 10), (1, 10, 25), (2, 10, 27)];
-        sync_cursors_to_editor(&positions, &mut mock, &mut bs);
+        sync_cursors_to_editor(&positions, &mut mock);
 
         assert_eq!(mock.get_caret_count(), 3);
     }
@@ -385,25 +389,21 @@ mod tests {
     fn rapid_add_remove_cycle() {
         // Scenario: add 5, remove 3, add 2 — final state is 4 cursors.
         let mut mock = MockTextEdit::new("line0\nline1\nline2\nline3\nline4\nline5\nline6");
-        let mut bs = default_buffer_state();
 
         // Step 1: Engine has 5 cursors (one per line 0..4)
         let step1 = vec![(0, 0, 0), (1, 0, 6), (2, 0, 12), (3, 0, 18), (4, 0, 24)];
-        sync_cursors_to_editor(&step1, &mut mock, &mut bs);
+        sync_cursors_to_editor(&step1, &mut mock);
         assert_eq!(mock.get_caret_count(), 5);
-        assert_eq!(bs.last_caret_count(), 5);
 
         // Step 2: Engine removes 3 cursors — now 2 remain (lines 0, 1)
         let step2 = vec![(0, 0, 0), (1, 0, 6)];
-        sync_cursors_to_editor(&step2, &mut mock, &mut bs);
+        sync_cursors_to_editor(&step2, &mut mock);
         assert_eq!(mock.get_caret_count(), 2);
-        assert_eq!(bs.last_caret_count(), 2);
 
         // Step 3: Engine adds 2 more — now 4 (lines 0, 1, 5, 6)
         let step3 = vec![(0, 0, 0), (1, 0, 6), (5, 0, 30), (6, 0, 36)];
-        sync_cursors_to_editor(&step3, &mut mock, &mut bs);
+        sync_cursors_to_editor(&step3, &mut mock);
         assert_eq!(mock.get_caret_count(), 4);
-        assert_eq!(bs.last_caret_count(), 4);
     }
 
     #[test]
@@ -411,24 +411,21 @@ mod tests {
         // Add to 3, shrink to 1, grow to 4 — tests that removal from highest
         // index down doesn't corrupt lower indices.
         let mut mock = MockTextEdit::new("aaaa\nbbbb\ncccc\ndddd\neeee");
-        let mut bs = default_buffer_state();
 
         // Grow to 3
         let step1 = vec![(0, 2, 2), (1, 2, 7), (2, 2, 12)];
-        sync_cursors_to_editor(&step1, &mut mock, &mut bs);
+        sync_cursors_to_editor(&step1, &mut mock);
         assert_eq!(mock.get_caret_count(), 3);
 
         // Shrink to 1 (primary only)
         let step2 = vec![(0, 2, 2)];
-        sync_cursors_to_editor(&step2, &mut mock, &mut bs);
+        sync_cursors_to_editor(&step2, &mut mock);
         assert_eq!(mock.get_caret_count(), 1);
-        assert_eq!(bs.last_caret_count(), 1);
 
         // Grow to 4
         let step3 = vec![(0, 0, 0), (1, 0, 5), (2, 0, 10), (3, 0, 15)];
-        sync_cursors_to_editor(&step3, &mut mock, &mut bs);
+        sync_cursors_to_editor(&step3, &mut mock);
         assert_eq!(mock.get_caret_count(), 4);
-        assert_eq!(bs.last_caret_count(), 4);
     }
 
     // ── Edge cases ────────────────────────────────────────────────────────
@@ -436,11 +433,10 @@ mod tests {
     #[test]
     fn empty_positions_is_noop() {
         let mut mock = MockTextEdit::new("hello");
-        let mut bs = default_buffer_state();
         mock.set_caret_line(0);
         mock.set_caret_column(3);
 
-        sync_cursors_to_editor(&[], &mut mock, &mut bs);
+        sync_cursors_to_editor(&[], &mut mock);
 
         // Nothing changed
         assert_eq!(mock.get_caret_count(), 1);
@@ -452,32 +448,37 @@ mod tests {
     fn position_update_without_count_change() {
         // Same number of cursors but positions moved (e.g., all cursors moved right).
         let mut mock = MockTextEdit::new("abcdef\nghijkl\nmnopqr");
-        let mut bs = default_buffer_state();
 
         // Initial: 2 cursors
         let initial = vec![(0, 0, 0), (1, 0, 7)];
-        sync_cursors_to_editor(&initial, &mut mock, &mut bs);
+        sync_cursors_to_editor(&initial, &mut mock);
         assert_eq!(mock.get_caret_count(), 2);
 
         // Same count, moved positions
         let moved = vec![(0, 3, 3), (1, 3, 10)];
-        sync_cursors_to_editor(&moved, &mut mock, &mut bs);
+        sync_cursors_to_editor(&moved, &mut mock);
         assert_eq!(mock.get_caret_count(), 2);
         assert_eq!(mock.get_caret_line(), 0);
         assert_eq!(mock.get_caret_column(), 3);
     }
 
     #[test]
-    fn buffer_state_tracks_last_caret_count() {
-        let mut mock = MockTextEdit::new("a\nb\nc\nd\ne");
+    fn the_record_is_what_godot_has() {
+        let mut mock = MockTextEdit::new("a\nb\nc");
         let mut bs = default_buffer_state();
-        assert_eq!(bs.last_caret_count(), 1); // default
+        assert!(bs.carets().is_empty());
 
-        sync_cursors_to_editor(&[(0, 0, 0), (1, 0, 2), (2, 0, 4)], &mut mock, &mut bs);
-        assert_eq!(bs.last_caret_count(), 3);
+        // Two on one spot merge, and column 9 is clamped.
+        sync_cursors_to_editor(&[(0, 0, 0), (0, 0, 0), (2, 9, 5)], &mut mock);
+        record_carets(&mock, &mut bs);
+        assert_eq!(
+            bs.carets(),
+            [CharLineCol::new(0, 0), CharLineCol::new(2, 1)]
+        );
 
-        sync_cursors_to_editor(&[(0, 0, 0)], &mut mock, &mut bs);
-        assert_eq!(bs.last_caret_count(), 1);
+        sync_cursors_to_editor(&[(1, 0, 2)], &mut mock);
+        record_carets(&mock, &mut bs);
+        assert!(bs.carets().is_empty(), "one caret is kept as none");
     }
 
     // ── Mock behavioral fidelity ──────────────────────────────────────────
@@ -564,6 +565,76 @@ mod tests {
     // Godot→Engine import tests (import_godot_carets)
     // ══════════════════════════════════════════════════════════════════════
 
+    /// How many carets the record stands for.
+    fn known(bs: &BufferState) -> usize {
+        bs.carets().len().max(1)
+    }
+
+    #[test]
+    fn the_import_compares_positions() {
+        // Column 0 of row N is byte 2N.
+        let text = "a\nb\nc\nd\ne\nf";
+        let line_index = LineIndex::new(text);
+        let rows = |rows: &[i32]| -> Vec<CharLineCol> {
+            rows.iter().map(|&row| CharLineCol::new(row, 0)).collect()
+        };
+        let add = |primary, added: &[usize]| ImportAction::AddCursors {
+            primary,
+            added: added.to_vec(),
+        };
+        let take = |primary, others: &[usize]| ImportAction::TakeOver {
+            primary,
+            others: others.to_vec(),
+        };
+        // Recorded, the engine's primary index, Godot's carets now.
+        let table = [
+            (vec![], 0, vec![4], ImportAction::NoChange),
+            (vec![1, 3], 1, vec![1, 3], ImportAction::NoChange),
+            (vec![], 0, vec![3, 1], add(Some(6), &[2])),
+            (vec![1, 3], 1, vec![1, 3, 5], add(None, &[10])),
+            (vec![0, 1], 0, vec![3, 4], take(6, &[8])),
+            (vec![0, 1, 2], 0, vec![0, 1, 4], take(0, &[2, 8])),
+            // The primary cursor stays where Godot still has a caret.
+            (vec![0, 1, 2], 2, vec![1, 2], take(4, &[2])),
+            (vec![0, 1, 2], 1, vec![0, 2], take(0, &[4])),
+            (vec![0, 1], 1, vec![3], take(6, &[])),
+            // The same carets in another order are another list.
+            (vec![1, 3], 0, vec![3, 1], take(2, &[6])),
+        ];
+        for (recorded, primary, now, want) in table {
+            let got =
+                compute_import_action(&rows(&now), &rows(&recorded), primary, &line_index, text);
+            assert_eq!(got, want, "{recorded:?} primary {primary} -> {now:?}");
+        }
+    }
+
+    #[test]
+    fn an_import_gives_the_engine_godots_carets() {
+        let text = "a\nb\nc\nd\ne\nf";
+        let cursors = |engine: &VimEngine| {
+            let selections = engine.state().multi_cursor().selections();
+            let heads: Vec<_> = selections.iter().map(|s| s.head().get()).collect();
+            (heads, selections.primary().head().get())
+        };
+        let mut engine = VimEngine::new();
+        let add = |primary, added: &[usize]| ImportAction::AddCursors {
+            primary,
+            added: added.to_vec(),
+        };
+        add(Some(6), &[2]).apply(&mut engine, text, 6);
+        assert_eq!(cursors(&engine), (vec![2, 6], 6));
+        add(None, &[10]).apply(&mut engine, text, 6);
+        assert_eq!(cursors(&engine), (vec![2, 6, 10], 6));
+        ImportAction::TakeOver {
+            primary: 8,
+            others: vec![0, 4],
+        }
+        .apply(&mut engine, text, 6);
+        assert_eq!(cursors(&engine), (vec![0, 4, 8], 8));
+        ImportAction::NoChange.apply(&mut engine, text, 6);
+        assert_eq!(cursors(&engine), (vec![0, 4, 8], 8));
+    }
+
     #[test]
     fn import_carets_added_calls_add_cursor_with_correct_offsets() {
         // Start with 1 caret, mock adds 2 more (set count to 3).
@@ -572,7 +643,6 @@ mod tests {
         let line_index = LineIndex::new(text);
         let mut mock = MockTextEdit::new(text);
         let mut bs = default_buffer_state();
-        // bs defaults to last_caret_count=1
 
         // Simulate user Ctrl+Clicking to add carets at (1, 2) and (2, 1)
         mock.add_caret(1, 2); // "world" col 2 -> byte offset = 6 + 2 = 8
@@ -594,7 +664,7 @@ mod tests {
         // add_cursor called twice with byte offsets for the two new carets
         assert_eq!(added, vec![8, 13]);
         assert!(removed.is_empty());
-        assert_eq!(bs.last_caret_count(), 3);
+        assert_eq!(known(&bs), 3);
     }
 
     #[test]
@@ -611,8 +681,7 @@ mod tests {
         mock.add_caret(2, 2); // byte 8+2=10
         assert_eq!(mock.get_caret_count(), 3);
 
-        // Pretend last sync saw 3 carets
-        bs.set_last_caret_count(3);
+        record_carets(&mock, &mut bs);
 
         // Now simulate user removing one caret: remove idx 2 so only (0,0) and (1,1) remain
         mock.remove_caret(2);
@@ -635,12 +704,12 @@ mod tests {
         assert_eq!(removed.len(), 1); // single "clear all" signal
         assert_eq!(removed, vec![0]);
         assert_eq!(added, vec![5]); // re-added current secondary at idx 1 -> (1,1) -> byte 5
-        assert_eq!(bs.last_caret_count(), 2);
+        assert_eq!(known(&bs), 2);
     }
 
     #[test]
-    fn import_carets_count_unchanged_no_callbacks() {
-        // Count unchanged → verify no callbacks fired.
+    fn import_one_caret_no_callbacks() {
+        // One caret and one recorded → no callbacks.
         let text = "hello\nworld";
         let line_index = LineIndex::new(text);
         let mock = MockTextEdit::new(text);
@@ -648,7 +717,7 @@ mod tests {
 
         // Both mock and buffer_state agree on 1 caret
         assert_eq!(mock.get_caret_count(), 1);
-        assert_eq!(bs.last_caret_count(), 1);
+        assert_eq!(known(&bs), 1);
 
         let mut added: Vec<usize> = Vec::new();
         let mut removed: Vec<usize> = Vec::new();
@@ -664,12 +733,12 @@ mod tests {
 
         assert!(added.is_empty());
         assert!(removed.is_empty());
-        assert_eq!(bs.last_caret_count(), 1);
+        assert_eq!(known(&bs), 1);
     }
 
     #[test]
-    fn import_carets_count_unchanged_multiple_no_callbacks() {
-        // Already have 3 carets, count stays 3 → no callbacks.
+    fn import_carets_unmoved_no_callbacks() {
+        // Three carets where the pass left them → no callbacks.
         let text = "aaa\nbbb\nccc";
         let line_index = LineIndex::new(text);
         let mut mock = MockTextEdit::new(text);
@@ -677,7 +746,7 @@ mod tests {
 
         mock.add_caret(1, 0);
         mock.add_caret(2, 0);
-        bs.set_last_caret_count(3);
+        record_carets(&mock, &mut bs);
 
         let mut added: Vec<usize> = Vec::new();
         let mut removed: Vec<usize> = Vec::new();
@@ -693,17 +762,17 @@ mod tests {
 
         assert!(added.is_empty());
         assert!(removed.is_empty());
-        assert_eq!(bs.last_caret_count(), 3);
+        assert_eq!(known(&bs), 3);
     }
 
     #[test]
-    fn import_carets_updates_last_caret_count_on_add() {
-        // Verify last_caret_count is updated after adding.
+    fn import_carets_updates_the_record_on_add() {
+        // Verify the record is updated after adding.
         let text = "abc\ndef\nghi";
         let line_index = LineIndex::new(text);
         let mut mock = MockTextEdit::new(text);
         let mut bs = default_buffer_state();
-        assert_eq!(bs.last_caret_count(), 1);
+        assert_eq!(known(&bs), 1);
 
         // Add 4 carets total (1 primary + 3 secondary)
         mock.add_caret(1, 0);
@@ -723,12 +792,12 @@ mod tests {
         );
 
         assert_eq!(added.len(), 3);
-        assert_eq!(bs.last_caret_count(), 4);
+        assert_eq!(known(&bs), 4);
     }
 
     #[test]
-    fn import_carets_updates_last_caret_count_on_remove() {
-        // Verify last_caret_count is updated after removing.
+    fn import_carets_updates_the_record_on_remove() {
+        // Verify the record is updated after removing.
         let text = "line0\nline1\nline2\nline3";
         let line_index = LineIndex::new(text);
         let mut mock = MockTextEdit::new(text);
@@ -738,7 +807,7 @@ mod tests {
         mock.add_caret(1, 0);
         mock.add_caret(2, 0);
         mock.add_caret(3, 0);
-        bs.set_last_caret_count(4);
+        record_carets(&mock, &mut bs);
 
         // Remove 2 carets -> 2 remain
         mock.remove_caret(3);
@@ -757,7 +826,7 @@ mod tests {
             text,
         );
 
-        assert_eq!(bs.last_caret_count(), 2);
+        assert_eq!(known(&bs), 2);
     }
 
     #[test]
@@ -832,7 +901,6 @@ mod tests {
         let line_index = LineIndex::new(text);
         let mut mock = MockTextEdit::new(text);
         let mut bs = default_buffer_state();
-        bs.set_last_caret_count(1);
 
         // User Ctrl+Clicks at:
         //   (1, 8)  -> "x" in "let x = 1;" -> byte 15 + 8 = 23
@@ -863,7 +931,7 @@ mod tests {
         // No removals on the add path.
         assert!(removed.is_empty());
         // Buffer state updated to 4.
-        assert_eq!(bs.last_caret_count(), 4);
+        assert_eq!(known(&bs), 4);
     }
 
     #[test]
@@ -882,7 +950,7 @@ mod tests {
 
         // Primary is at (0,0). User previously Ctrl+Clicked (2,3) -> byte 11.
         mock.add_caret(2, 3);
-        bs.set_last_caret_count(2);
+        record_carets(&mock, &mut bs);
 
         // User Ctrl+Clicks (2,3) AGAIN — Godot adds another caret at same spot.
         mock.add_caret(2, 3);
@@ -904,7 +972,7 @@ mod tests {
         assert_eq!(added.len(), 1);
         assert_eq!(added[0], line_index.line_col_to_byte(text, 2, 3));
         assert!(removed.is_empty());
-        assert_eq!(bs.last_caret_count(), 3);
+        assert_eq!(known(&bs), 3);
     }
 
     #[test]
@@ -926,7 +994,7 @@ mod tests {
         mock.add_caret(1, 2); // idx 1 -> byte 6+2=8
         mock.add_caret(2, 3); // idx 2 -> byte 11+3=14
         mock.add_caret(3, 1); // idx 3 -> byte 17+1=18
-        bs.set_last_caret_count(4);
+        record_carets(&mock, &mut bs);
         assert_eq!(mock.get_caret_count(), 4);
 
         // User Ctrl+Clicks the caret at (2,3) to remove it. In Godot this
@@ -959,7 +1027,7 @@ mod tests {
         assert_eq!(added[0], line_index.line_col_to_byte(text, 1, 2));
         assert_eq!(added[1], line_index.line_col_to_byte(text, 3, 1));
 
-        assert_eq!(bs.last_caret_count(), 3);
+        assert_eq!(known(&bs), 3);
     }
 
     #[test]
@@ -976,7 +1044,6 @@ mod tests {
 
         let mut mock = MockTextEdit::new(text);
         let mut bs = default_buffer_state();
-        bs.set_last_caret_count(1);
 
         // ── Round 1: Add 2 carets (1 → 3) ───────���────────────────────────
         mock.add_caret(1, 1); // byte 4+1=5
@@ -998,7 +1065,7 @@ mod tests {
         assert_eq!(a1[0], 5);
         assert_eq!(a1[1], 16);
         assert!(r1.is_empty());
-        assert_eq!(bs.last_caret_count(), 3);
+        assert_eq!(known(&bs), 3);
 
         // ── Round 2: Add 1 more caret (3 → 4) ───────────────────────────
         mock.add_caret(4, 0); // byte 19
@@ -1018,7 +1085,7 @@ mod tests {
         assert_eq!(a2.len(), 1);
         assert_eq!(a2[0], 19);
         assert!(r2.is_empty());
-        assert_eq!(bs.last_caret_count(), 4);
+        assert_eq!(known(&bs), 4);
 
         // ── Round 3: Remove 2 carets (4 → 2) ────────���───────────────────
         mock.remove_caret(3); // remove last
@@ -1042,7 +1109,7 @@ mod tests {
         assert_eq!(r3[0], 0);
         assert_eq!(a3.len(), 1);
         assert_eq!(a3[0], line_index.line_col_to_byte(text, 3, 2)); // 16
-        assert_eq!(bs.last_caret_count(), 2);
+        assert_eq!(known(&bs), 2);
 
         // ── Round 4: Add 1 back (2 → 3) — state stays consistent ────────
         mock.add_caret(2, 0); // byte 8
@@ -1062,7 +1129,7 @@ mod tests {
         assert_eq!(a4.len(), 1);
         assert_eq!(a4[0], 8);
         assert!(r4.is_empty());
-        assert_eq!(bs.last_caret_count(), 3);
+        assert_eq!(known(&bs), 3);
     }
 
     #[test]
@@ -1092,7 +1159,7 @@ mod tests {
         mock.add_caret(3, 3); // byte 18
         mock.add_caret(4, 0); // byte 20
         mock.add_caret(5, 2); // byte 27
-        bs.set_last_caret_count(6);
+        record_carets(&mock, &mut bs);
         assert_eq!(mock.get_caret_count(), 6);
 
         // Remove 3 carets from the middle: idx 4, 3, 2 (highest first to
@@ -1124,22 +1191,20 @@ mod tests {
         assert_eq!(added[0], line_index.line_col_to_byte(text, 1, 2)); // byte 7
         assert_eq!(added[1], line_index.line_col_to_byte(text, 5, 2)); // byte 27
 
-        assert_eq!(bs.last_caret_count(), 3);
+        assert_eq!(known(&bs), 3);
     }
 
     #[test]
     fn sync_multicaret_edit_allows_overlapping_add_then_merges() {
         let mut mock = MockTextEdit::new("aaa\nbbb");
-        let mut bs = default_buffer_state();
 
         // Engine wants 3 cursors but two have the same position.
         // Inside begin_multicaret_edit (used by sync), add_caret must succeed
         // even for overlapping positions. end_multicaret_edit then merges.
         let positions = vec![(0, 0, 0), (0, 0, 0), (1, 0, 4)];
-        sync_cursors_to_editor(&positions, &mut mock, &mut bs);
+        sync_cursors_to_editor(&positions, &mut mock);
 
         // After end_multicaret_edit, overlapping carets at (0,0) merge to one.
         assert_eq!(mock.get_caret_count(), 2);
-        assert_eq!(bs.last_caret_count(), 2);
     }
 }
