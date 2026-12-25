@@ -378,6 +378,19 @@ pub(crate) fn visual_before_edit<H: SyncHost>(
     Some((range.anchor().get(), range.head().get(), shape.into()))
 }
 
+/// Tell vim-core the selection an edit about to be reported finds, for `gv`
+/// after its undo. vim-core keeps those of several cursors itself.
+pub(crate) fn tell_selection_before_edit<H: SyncHost>(entry: &mut Entry<'_, H>) {
+    if !entry.engine().mode().is_visual_or_select()
+        || entry.engine().state().multi_cursor().is_active()
+    {
+        return;
+    }
+    if let Some(selection) = entry.host().selection() {
+        entry.engine_mut().set_selection_before_edit(selection);
+    }
+}
+
 /// Move Visual's extents through a host edit and show them again.
 pub(crate) fn remap_visual<H: SyncHost>(
     entry: &mut Entry<'_, H>,

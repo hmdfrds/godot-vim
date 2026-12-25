@@ -988,6 +988,7 @@ fn text_step<H: SyncHost>(
         // it before the edit that undoes or replaces it.
         session.engine_mut().commit_host_prefix();
     }
+    super::view::tell_selection_before_edit(session);
     if fenced {
         fence(session, live, version);
     } else if let Some((key, selection)) = typed {

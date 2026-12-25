@@ -485,6 +485,27 @@ fn godot_undo_in_visual_leaves_visual_with_gv_kept_then_deselects() {
     );
 }
 
+/// Vim `ops.c` `do_pending_operator` saves the area before the change, and
+/// `u` brings it back.
+#[test]
+fn undo_of_a_godot_edit_in_visual_brings_back_the_area_before_it() {
+    for (keys, shape) in [("viw", VisualType::Char), ("viw<C-g>", VisualType::Char)] {
+        let mut h = Harness::new(TEXT);
+        h.place_caret(1, 5);
+        h.feed(keys);
+        h.godot_edit_notified(|m| {
+            m.begin_complex_operation();
+            m.insert_text("#", 1, 0);
+            m.end_complex_operation();
+        });
+        h.feed("<Esc>u");
+        assert_eq!(h.text(), TEXT, "{keys}");
+        h.feed("gv");
+        assert_eq!(h.mode(), Mode::Visual(shape), "{keys}");
+        assert_eq!(h.selection(), Some(((1, 5), (1, 10))), "{keys}");
+    }
+}
+
 #[test]
 fn a_click_resolves_a_pending_mapping_prefix() {
     let mut engine = VimEngine::new();
