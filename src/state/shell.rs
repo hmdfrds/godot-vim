@@ -28,7 +28,6 @@ pub(crate) struct ShellState {
     cursor_style: CursorStyle,
     /// Godot's indent as last written into the engine.
     synced_indent: Option<Indent>,
-    typist: crate::controller::typist::TypistSwitch,
     godot_undo: crate::controller::undo_route::GodotUndoSwitch,
     undo_clock: super::undo_clock::UndoClock,
     trace: crate::controller::trace::Trace,
@@ -46,7 +45,6 @@ impl Default for ShellState {
                 blink: false,
             },
             synced_indent: None,
-            typist: crate::controller::typist::TypistSwitch::default(),
             godot_undo: crate::controller::undo_route::GodotUndoSwitch::default(),
             undo_clock: super::undo_clock::UndoClock::default(),
             trace: crate::controller::trace::Trace::default(),
@@ -55,15 +53,6 @@ impl Default for ShellState {
 }
 
 impl ShellState {
-    /// Who types Insert mode, for the next Insert entry.
-    pub(crate) fn typist(&self) -> crate::controller::typist::TypistSwitch {
-        self.typist
-    }
-
-    pub(crate) fn typist_mut(&mut self) -> &mut crate::controller::typist::TypistSwitch {
-        &mut self.typist
-    }
-
     /// What Godot's own undo and redo do, from the next pull.
     pub(crate) fn godot_undo(&self) -> crate::controller::undo_route::GodotUndoSwitch {
         self.godot_undo

@@ -42,7 +42,6 @@ pub(crate) fn read_all(settings: &EditorSettings) -> SettingsSnapshot {
             defaults::VIM_KEYS_PRIORITY,
         ),
         back_as_escape: read_bool(settings, keys::BACK_AS_ESCAPE, defaults::BACK_AS_ESCAPE),
-        engine_insert: read_bool(settings, keys::ENGINE_INSERT, false),
         godot_undo: crate::controller::undo_route::GodotUndoMode::parse(&read_string(
             settings,
             keys::GODOT_UNDO,

@@ -13,9 +13,9 @@ use crate::types::MatchRange;
 const STEP_DESC_MAX_LEN: usize = 60;
 
 /// The `:vimdebug` subcommands that touch only the shell state
-/// (`clock`, `engineinsert`, `godotundo`, `trace`), answered by the host itself: the
-/// result, and a dump for the Output panel. `None` for any other command
-/// line. `editor` is the attached editor, whose counters `godotundo` shows.
+/// (`clock`, `godotundo`, `trace`), answered by the host itself: the result,
+/// and a dump for the Output panel. `None` for any other command line.
+/// `editor` is the attached editor, whose counters `godotundo` shows.
 pub(crate) fn answer_host_command(
     state: &mut crate::state::ShellState,
     editor: godot::prelude::InstanceId,
@@ -26,7 +26,6 @@ pub(crate) fn answer_host_command(
     let (word, arg) = rest.split_once(' ').unwrap_or((rest, ""));
     let answer = match word {
         "clock" => state.undo_clock_mut().command(arg).map(|msg| (msg, None)),
-        "engineinsert" => super::typist::command(state, arg).map(|msg| (msg, None)),
         "godotundo" => super::undo_route::command(state, editor, arg).map(|msg| (msg, None)),
         "trace" => super::trace::command(state.trace_mut(), arg),
         _ => return None,

@@ -27,7 +27,6 @@ pub(crate) mod reconcile;
 pub(crate) mod route;
 pub(crate) mod sync;
 pub(crate) mod trace;
-pub(crate) mod typist;
 pub(crate) mod undo_route;
 pub(crate) mod view;
 pub(crate) mod vimdebug;
@@ -713,7 +712,6 @@ impl VimController {
         self.ctx.last_applied = Some(snapshot.clone());
         self.set_passthrough_keys(&snapshot.passthrough_keys);
         self.ctx.vim_keys_priority = snapshot.vim_keys_priority;
-        self.shell_state_mut().typist_mut().stored = snapshot.engine_insert;
         self.shell_state_mut().godot_undo_mut().stored = snapshot.godot_undo;
         self.set_security_policy(crate::host::SecurityPolicy {
             shell_execution: snapshot.shell_execution,
