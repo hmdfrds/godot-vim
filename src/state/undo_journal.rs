@@ -328,7 +328,6 @@ impl Journal {
 
     /// Put a split's relabelling in: the live version names the kept part,
     /// the dropped label goes and the rest takes the label it was given.
-    #[cfg(test)]
     pub(crate) fn apply_relabel(
         &mut self,
         relabel: &Relabel,

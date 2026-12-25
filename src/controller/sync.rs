@@ -90,6 +90,8 @@ pub(crate) trait SyncHost: VimHost + Document {
     fn buffer_state(&self) -> Option<&crate::state::buffer::BufferState>;
     fn has_pending_undo(&self) -> bool;
     fn clear_undo_store(&mut self);
+    /// Keep the change of a node the engine made outside the effects.
+    fn record_undo_node(&mut self, node: NodeId, before: &str, after: &str);
     /// An entry begins: nothing the undo store recorded before is this
     /// entry's, and no undo walk is.
     fn begin_undo_entry(&mut self);
@@ -1508,6 +1510,13 @@ impl SyncHost for GodotHost {
     fn clear_undo_store(&mut self) {
         let editor_id = self.editor_id();
         self.state_mut().buffer(editor_id).undo_store_mut().clear();
+    }
+
+    fn record_undo_node(&mut self, node: NodeId, before: &str, after: &str) {
+        let editor_id = self.editor_id();
+        self.state_mut()
+            .buffer(editor_id)
+            .record_undo_node(node, before, after);
     }
 
     fn begin_undo_entry(&mut self) {

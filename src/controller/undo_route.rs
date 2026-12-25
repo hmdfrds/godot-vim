@@ -4,13 +4,13 @@
 //! undo node that holds its text. When Godot's own undo or redo arrives
 //! (Ctrl+Z, Edit > Undo), [`classify`] says where it landed in the tree: on a
 //! labelled node, between two of them, or nowhere known. In `on` a landing
-//! on a labelled node moves the tree there, as a typed `u` would; every other
-//! answer is counted and the change recorded as a new node. Nothing here
-//! writes Godot's text or calls Godot's undo.
+//! on a labelled node moves the tree there, as a typed `u` would, and a
+//! landing between a node and its parent cuts the node in the part Godot
+//! kept and the rest; every other answer is counted and the change recorded
+//! as a new node. Nothing here writes Godot's text or calls Godot's undo.
 
 use vim_core::effects::Effect;
-use vim_core::execution::VimEngine;
-use vim_core::execution::VimSession;
+use vim_core::execution::{ExternalEdit, ExternalEditKind, VimEngine, VimSession};
 use vim_core::grammar::InputState;
 use vim_core::primitives::{NodeId, Offset};
 use vim_core::state::UndoTree;
@@ -19,6 +19,10 @@ use super::sync::{EditClass, SyncHost, SyncPort};
 use crate::state::sync::text_hash;
 use crate::state::undo_journal::{Journal, Label, Relabel, UndoCounters, Walk};
 use crate::state::undo_store::{Peek, PeekStep, UndoStore, PEEK_LIMIT};
+
+/// Whether `on` cuts a change Godot undid in part. Off, such a change is
+/// recorded as a new node, as every mode but `on` does.
+const CUTS: bool = true;
 
 /// What godot-vim does with Godot's own undo and redo.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -392,8 +396,8 @@ fn count(counters: &mut UndoCounters, outcome: &Outcome) {
 /// Godot's undo or redo was pulled while no Vim undo group is open: say
 /// where it landed. Returns `true` only when the tree was moved to the
 /// landing and `live` adopted as the agreed text, which happens in `on` for a
-/// landing on a labelled node. Otherwise nothing was changed and the caller
-/// records the change as a new node.
+/// landing on a labelled node or between a node and its parent. Otherwise the
+/// tree is where it was and the caller records the change as a new node.
 pub(crate) fn step<H: SyncHost>(
     session: &mut VimSession<H>,
     class: EditClass,
@@ -440,7 +444,29 @@ pub(crate) fn step<H: SyncHost>(
     }
     match outcome {
         Outcome::Land { node, seq, .. } if acts => land(session, node, seq, live, version),
+        Outcome::Split(split) if acts && CUTS => {
+            let done = cut(session, &split, live, version);
+            if !done {
+                let counters = &mut session.host_mut().sync_record().journal.counters;
+                counters.split_ok -= 1;
+                counters.split_miss += 1;
+                counters.route_miss += 1;
+            }
+            done
+        }
         _ => false,
+    }
+}
+
+/// A pending operator, count or register belongs to the text before the
+/// undo. The one-shot Normal of Insert CTRL-O is not parser state.
+fn drop_parser_state<H: SyncHost>(session: &mut VimSession<H>) {
+    let idle = InputState::Ready {
+        count: None,
+        register: None,
+    };
+    if *session.engine().parser().state() != idle {
+        session.engine_mut().reset_parser();
     }
 }
 
@@ -464,15 +490,7 @@ pub(crate) fn land<H: SyncHost>(
     if !reachable {
         return false;
     }
-    // A pending operator, count or register belongs to the text before
-    // the undo. The one-shot Normal of Insert CTRL-O is not parser state.
-    let idle = InputState::Ready {
-        count: None,
-        register: None,
-    };
-    if *session.engine().parser().state() != idle {
-        session.engine_mut().reset_parser();
-    }
+    drop_parser_state(session);
     if !move_tree_to(session, node, seq) {
         return false;
     }
@@ -550,6 +568,161 @@ fn walk(engine: &mut VimEngine, undo: u32, redo: u32) {
             steps: Vec::new(),
         });
     }
+}
+
+/// A step of [`cut`] that can be made to fail in a test.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum CutStep {
+    Move,
+    Kept,
+    Rest,
+    Return,
+    /// The rest fails, and the tree does not go back either.
+    Back,
+}
+
+#[cfg(test)]
+thread_local! {
+    static FAILING: std::cell::Cell<Option<CutStep>> = const { std::cell::Cell::new(None) };
+}
+
+/// The next cuts on this thread fail at `step`.
+#[cfg(test)]
+pub(crate) fn fail_cut_at(step: Option<CutStep>) {
+    FAILING.with(|failing| failing.set(step));
+}
+
+#[cfg(test)]
+fn fails(step: CutStep) -> bool {
+    let failing = FAILING.with(std::cell::Cell::get);
+    failing == Some(step) || (step == CutStep::Rest && failing == Some(CutStep::Back))
+}
+
+#[cfg(not(test))]
+const fn fails(_: CutStep) -> bool {
+    false
+}
+
+/// Act on a split: the tree goes to the parent, the part Godot kept and the
+/// rest are recorded under it as two nodes, and the tree ends on the kept
+/// part with `live` at `version` as the agreed text. The node that was cut
+/// stays beside them as a branch. Godot is not written. `false` when it
+/// cannot be done: the tree is then back where it was, with the agreed text.
+pub(crate) fn cut<H: SyncHost>(
+    session: &mut VimSession<H>,
+    split: &Split,
+    live: &str,
+    version: u32,
+) -> bool {
+    // An edit of Godot's own, as the new node of a miss is.
+    const KIND: ExternalEditKind = ExternalEditKind::HostNotified;
+    // All that can fail, before the first change. A group or a merge that
+    // is open would take the two edits in, and a parent whose change goes
+    // on (the node is then joined to it, or a branch off it) is no place
+    // the tree stops at.
+    let tree = session.engine().undo_tree();
+    let (Some(parent), Some(node)) = (tree.node_info(split.parent), tree.node_info(split.node))
+    else {
+        return false;
+    };
+    let fits = node.parent() == Some(split.parent)
+        && !node.goes_on()
+        && !parent.goes_on()
+        && !tree.has_pending_group()
+        && !tree.is_merging();
+    let parent_seq = parent.sequence();
+    let origin = tree.current_info().sequence();
+    let kept = super::reconcile::whole_edit(&split.parent_text, live, KIND);
+    let rest = super::reconcile::whole_edit(live, &split.end_text, KIND);
+    let (true, Some(kept), Some(rest)) = (fits, kept, rest) else {
+        return false;
+    };
+    drop_parser_state(session);
+    if fails(CutStep::Move) || !move_tree_to(session, split.parent, parent_seq) {
+        return false;
+    }
+    let Some((kept, rest)) = make_parts(session, split, live, kept, rest) else {
+        put_back(session, origin);
+        return false;
+    };
+    session.engine_mut().set_shadow_text(live);
+    let host = session.host_mut();
+    host.adopt_text(live.to_owned(), version);
+    let record = host.sync_record();
+    // The rest holds the text of the node its label comes from, so it is
+    // saved when that node is. The kept part is new: it is in no saved set.
+    let source = record.journal.label(split.relabel.rest).map(|l| l.seq);
+    record
+        .journal
+        .apply_relabel(&split.relabel, kept, rest, live);
+    if let Some(point) = &mut record.saved_point {
+        let saved = source.is_some_and(|seq| point.seqs.contains(&seq));
+        if saved && !point.seqs.contains(&rest.1) {
+            point.seqs.push(rest.1);
+        }
+    }
+    super::sync::collapse_carets(session);
+    true
+}
+
+/// With the tree on the split's parent: record the kept part and the rest
+/// below it and come back to the kept part. Each is given with its sequence.
+/// `None` when a step did not make its node; what was made stays in the tree
+/// and the store, off the path to the node that was to be cut.
+fn make_parts<H: SyncHost>(
+    session: &mut VimSession<H>,
+    split: &Split,
+    live: &str,
+    kept: ExternalEdit,
+    rest: ExternalEdit,
+) -> Option<((NodeId, u64), (NodeId, u64))> {
+    let (engine, host) = session.engine_and_host_mut();
+    engine.set_shadow_text(&split.parent_text);
+    // Its undo leaves the cursors and the mode as the undo of the node does.
+    let kept = made(engine, CutStep::Kept, |engine| {
+        let _ = engine.apply_external_edit_for(kept, split.node);
+    })?;
+    host.record_undo_node(kept.0, &split.parent_text, live);
+    let rest = made(engine, CutStep::Rest, |engine| {
+        let _ = engine.apply_external_edit(rest);
+    })?;
+    host.record_undo_node(rest.0, live, &split.end_text);
+    if !fails(CutStep::Return) {
+        walk(engine, 1, 0);
+    }
+    (engine.undo_tree().current() == kept.0).then_some((kept, rest))
+}
+
+/// The node `edit` made, under the current node.
+fn made(
+    engine: &mut VimEngine,
+    step: CutStep,
+    edit: impl FnOnce(&mut VimEngine),
+) -> Option<(NodeId, u64)> {
+    if fails(step) {
+        return None;
+    }
+    edit(engine);
+    let _ = engine.take_last_force_committed_node();
+    let node = engine.take_last_external_edit_node()?;
+    let info = engine.undo_tree().node_info(node)?;
+    Some((node, info.sequence()))
+}
+
+/// A cut that failed: the tree goes back to the node with sequence `origin`
+/// and the engine's text to the agreed one. A tree that cannot go back is
+/// marked unsure.
+fn put_back<H: SyncHost>(session: &mut VimSession<H>, origin: u64) {
+    let (engine, host) = session.engine_and_host_mut();
+    if engine.undo_tree().current_info().sequence() != origin && !fails(CutStep::Back) {
+        if let Some((undo, redo, _)) = engine.undo_tree_mut().goto_sequence(origin) {
+            walk(engine, undo, redo);
+        }
+    }
+    if engine.undo_tree().current_info().sequence() != origin {
+        host.sync_record().journal.mark_unsure();
+    }
+    engine.set_shadow_text(host.text());
 }
 
 /// The live version names the current node, when that node holds the text:

@@ -523,6 +523,12 @@ impl SyncHost for MockHost {
             .clear();
     }
 
+    fn record_undo_node(&mut self, node: NodeId, before: &str, after: &str) {
+        self.state
+            .buffer(Self::editor_id())
+            .record_undo_node(node, before, after);
+    }
+
     fn begin_undo_entry(&mut self) {
         self.state.buffer(Self::editor_id()).begin_undo_entry();
     }
@@ -1378,6 +1384,32 @@ impl Harness {
             version,
             &live,
         )
+    }
+
+    /// What `undo_route::classify` says of a Godot undo that is live now.
+    pub(crate) fn live_outcome(&self) -> crate::controller::undo_route::Outcome {
+        let host = self.session.host();
+        crate::controller::undo_route::classify(
+            self.journal(),
+            self.session.engine().undo_tree(),
+            self.undo_store(),
+            &host.text_cache,
+            &host.editor.get_text(),
+            host.editor.get_version(),
+        )
+    }
+
+    /// `undo_route::cut` on its own, for Godot's live text and version.
+    pub(crate) fn cut(&mut self, split: &crate::controller::undo_route::Split) -> bool {
+        let live = self.session.host().editor.get_text();
+        let version = self.session.host().editor.get_version();
+        crate::controller::undo_route::cut(&mut self.session, split, &live, version)
+    }
+
+    /// The sequences of the nodes that hold the saved text.
+    pub(crate) fn saved_seqs(&self) -> Vec<u64> {
+        let point = self.buffer_state().sync().saved_point.as_ref();
+        point.map(|p| p.seqs.to_vec()).unwrap_or_default()
     }
 
     /// `undo_route::land` on its own, for Godot's live text and version.

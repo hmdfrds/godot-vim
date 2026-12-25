@@ -112,6 +112,23 @@ pub(super) fn removed_lines(
     last.then_some((to, before.len()))
 }
 
+/// The change from `before` to `after` as one edit, with the caret behind
+/// what it put in. `None` when the texts are equal.
+pub(super) fn whole_edit(
+    before: &str,
+    after: &str,
+    kind: ExternalEditKind,
+) -> Option<ExternalEdit> {
+    let diff = diff_texts(before, after, usize::MAX)?;
+    let (start, end) = diff.deleted_range;
+    Some(ExternalEdit::new(
+        Range::new(Offset::new(start), Offset::new(end)),
+        diff.inserted_text,
+        Offset::new(start + diff.inserted_text.len()),
+        kind,
+    ))
+}
+
 /// Diff `before_text` against `after_text` and reconcile with the engine
 /// via [`VimEngine::apply_external_edit_with_recording`].
 ///
