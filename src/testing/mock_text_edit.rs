@@ -261,6 +261,11 @@ impl MockTextEdit {
         self.lines.len() as i32 - 1
     }
 
+    /// Godot's columns are characters.
+    fn line_len(&self, line: i32) -> i32 {
+        self.lines[line as usize].chars().count() as i32
+    }
+
     fn is_line_hidden(&self, line: i32) -> bool {
         self.folded
             .iter()
@@ -271,7 +276,7 @@ impl MockTextEdit {
         if self.wrap_width <= 0 {
             return 0;
         }
-        let len = self.lines[line as usize].len() as i32;
+        let len = self.line_len(line);
         (len.max(1) - 1) / self.wrap_width
     }
 
@@ -415,7 +420,7 @@ impl MockTextEdit {
                 .find(|(h, last)| caret.line > *h && caret.line <= *last)
             {
                 caret.line = *header;
-                caret.column = self.lines[*header as usize].len() as i32;
+                caret.column = self.lines[*header as usize].chars().count() as i32;
                 caret.selection.active = false;
             }
         }
@@ -709,7 +714,7 @@ impl MockTextEdit {
     }
 
     fn clamp_column(&self, line: i32, col: i32) -> i32 {
-        let line_len = self.lines[line as usize].len() as i32;
+        let line_len = self.line_len(line);
         col.clamp(0, line_len)
     }
 }

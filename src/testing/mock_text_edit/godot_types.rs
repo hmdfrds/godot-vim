@@ -486,7 +486,7 @@ impl MockTextEdit {
         self.begin_complex_operation();
         let mut from_line = if to_col > 0 { to_line } else { to_line - 1 };
         let mut from_col = if to_col == 0 {
-            self.lines[from_line as usize].len() as i32
+            self.line_len(from_line)
         } else {
             to_col - 1
         };
@@ -519,7 +519,7 @@ impl MockTextEdit {
             return;
         }
         let (line, col) = (self.carets[0].line, self.carets[0].column);
-        let len = self.lines[line as usize].len() as i32;
+        let len = self.line_len(line);
         if line == self.lines.len() as i32 - 1 && col == len {
             return;
         }
@@ -593,7 +593,7 @@ impl MockTextEdit {
         } else {
             moved.rotate_left(1);
         }
-        let end = self.lines[last as usize].len() as i32;
+        let end = self.line_len(last);
         self.remove_text_record(first, 0, last, end);
         self.insert_text_record(first, 0, &moved.join("\n"));
         let by = if down { 1 } else { -1 };
@@ -611,7 +611,7 @@ impl MockTextEdit {
         self.begin_complex_operation();
         TextEditorPort::deselect(self);
         let last = self.lines.len() as i32 - 1;
-        let len = |s: &Self, line: i32| s.lines[line as usize].len() as i32;
+        let len = |s: &Self, line: i32| s.line_len(line);
         let (at, col) = if last == 0 {
             let end = len(self, 0);
             self.remove_text_record(0, 0, 0, end);
@@ -729,7 +729,7 @@ impl MockTextEdit {
                 if result.closing.is_some() {
                     let up = self.carets[0].line - 1;
                     TextEditorPort::set_caret_line(self, up);
-                    let len = self.lines[up as usize].len() as i32;
+                    let len = self.line_len(up);
                     TextEditorPort::set_caret_column(self, len);
                 }
             }
@@ -738,12 +738,12 @@ impl MockTextEdit {
                 let (ins, col) = if above {
                     (format!("{}\n", result.indent), 0)
                 } else {
-                    (format!("\n{}", result.indent), line.len() as i32)
+                    (format!("\n{}", result.indent), self.line_len(cl))
                 };
                 self.godot_insert_text(&ins, cl, col, above, above);
                 TextEditorPort::deselect(self);
                 TextEditorPort::set_caret_line(self, if above { cl } else { cl + 1 });
-                let len = self.lines[self.carets[0].line as usize].len() as i32;
+                let len = self.line_len(self.carets[0].line);
                 TextEditorPort::set_caret_column(self, len);
             }
         }
