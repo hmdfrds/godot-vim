@@ -1016,7 +1016,6 @@ Godot-specific ex-commands, in addition to standard Vim commands.
 | `:perf` | | Show keystroke performance stats, with the whole-text reads per key Godot typed and the engine's whole-text copies per key it ran from a mapping, macro or repeat |
 | `:perf reset` | | Clear the stats and the counters |
 | `:perf gate` | | Check the counters since `:perf reset`: at most one whole-text read per key Godot typed, and no whole-text copy for keys the engine ran from a mapping |
-| `:vimdebug` | | Toggle debug annotations |
 | `:vimdebug trace [clear]` | | Print the last 512 keys to Output: each key's route, the mapping prefix it starts and who holds it, the version Godot was given it at, what the pull after it found, and the caret before and after; `clear` empties the list |
 | `:vimdebug clock [+N]` | | Show the time new changes get in `:undolist`; `+N` moves it N seconds on for this editor run, to try `:earlier 10s` without waiting |
 | `:vimdebug godotundo [off\|shadow\|on]` | | What Godot's undo and redo do to Vim's undo history, for this editor run: `on` moves it, `off` records them as new changes, as 2.0 did, and `shadow` does that and counts them. With no argument, show the mode, where it comes from and the counts ([details](#when-undo-goes-wrong)) |
