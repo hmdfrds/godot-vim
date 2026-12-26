@@ -48,6 +48,13 @@ it.
 `:earlier 1f` in a script not saved yet goes to the original text, where 2.0.0
 answered `Already at oldest change`.
 
+### Settings you stored, and going back
+
+**`:vimdebug engineinsert` is gone**, and so is its hidden setting
+`plugins/GodotVim/debug/engine_insert`. If you turned that setting on in your
+`editor_settings-4.X.tres`, it is no longer read, Godot types Insert mode again,
+and a notice says so at the first key you type in a script.
+
 ## From v1.11.1
 
 2.0 changes who types in Insert mode and which side gets a key both Vim and
@@ -360,21 +367,19 @@ many rows from the edge. A mouse drag does not, as in Vim.
 
 ### Going back
 
-**To get 1.x typing back**, run `:vimdebug engineinsert on`. Vim's engine
-then types Insert mode from the next time you enter it, until you close the
-editor; `off` gives it back to Godot. Left at the start of a line and Right at
-its end still go to the next line over, where 1.11.1 stayed on the line. To
-keep it on, close Godot and add this line to the `[resource]` section of its
-`editor_settings-4.X.tres`:
+**To get 1.x typing back, in 2.0 only**, run `:vimdebug engineinsert on`. 2.1.0
+removed the command and its setting. Vim's engine then types Insert mode from
+the next time you enter it, until you close the editor; `off` gives it back to
+Godot. Left at the start of a line and Right at its end still go to the next
+line over, where 1.11.1 stayed on the line. To keep it on, close Godot and add
+this line to the `[resource]` section of its `editor_settings-4.X.tres`:
 
 ```
 plugins/GodotVim/debug/engine_insert = true
 ```
 
 The setting is not shown in the Editor Settings dialog, and Godot keeps that
-file per minor version, so 4.6 and 4.7 each need the line. Both go away in
-2.1.0, so please report what made you need them, with the output of
-`:vimdebug trace`, which prints the last 512 keys and where each one went.
+file per minor version, so 4.6 and 4.7 each need the line.
 
 **Going back to 1.11.1 keeps every setting.** 1.11.1 ignores Vim Keys
 Priority, `debug/engine_insert` and the new entries in

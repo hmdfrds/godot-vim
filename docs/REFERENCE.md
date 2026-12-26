@@ -207,9 +207,6 @@ back; otherwise it stays.
 **Input methods** are off in Normal, Visual, Select and Operator-pending, and
 on in Insert, Replace and the command line.
 
-To have the engine type all of Insert mode, see
-[`:vimdebug engineinsert`](#when-a-key-does-the-wrong-thing).
-
 ### Known limits
 
 - A macro leaves out the keys you gave to Godot: a key you assigned to a
@@ -346,7 +343,7 @@ GodotVim asks these in order, and the first that applies decides:
 | 4 | [`:sethandler`](#sethandler) names it in this mode | the side it names |
 | 5 | It is in **Passthrough Keys** | Godot |
 | 6 | Completion Query (Ctrl+Space) in Insert or Replace | the popup |
-| 7 | Shift+Enter in Insert | the same as Enter: Godot types it on 4.7 and later, Vim's engine on 4.5 and 4.6 and with `:vimdebug engineinsert on`. Assigned to a shortcut by you: Godot |
+| 7 | Shift+Enter in Insert | the same as Enter: Godot types it on 4.7 and later, Vim's engine on 4.5 and 4.6. Assigned to a shortcut by you: Godot |
 | 8 | You assigned it to a shortcut in **Editor Settings > Shortcuts** | Godot |
 | 9 | An F key, or a key with Meta | Godot |
 | 10 | Vim uses it | Vim. With **Vim Keys Priority** off, Godot if Godot binds it too, except on the command line |
@@ -428,22 +425,6 @@ GodotVim found in the text afterwards, and the caret before and after, counted
 from 0. `engine` is Vim, `godot` and `godot types` are Godot, `popup` and
 `godot (popup row)` are the completion popup, and `swallowed` is nobody.
 `:vimdebug trace clear` empties the list.
-
-`:vimdebug engineinsert on` lets Vim's engine type Insert mode, as 1.x did,
-from the next time you enter Insert until you close the editor. Left at the
-start of a line and Right at its end still go to the next line over, where 1.x
-stayed on the line. `off` gives it back to Godot, and without an argument it
-shows the current choice. To keep it on, close Godot and add this line to the
-`[resource]` section of `editor_settings-4.X.tres`:
-
-```
-plugins/GodotVim/debug/engine_insert = true
-```
-
-This setting is not listed in Editor Settings. Like every Editor Setting it is
-stored per Godot minor version, so each needs its own line. The command and
-the setting are for 2.0 and **go away in 2.1.0**, so please report what made
-you use them, with the trace.
 
 ---
 
@@ -932,7 +913,6 @@ Godot-specific ex-commands, in addition to standard Vim commands.
 | `:vimdebug` | | Toggle debug annotations |
 | `:vimdebug trace [clear]` | | Print the last 512 keys to Output: each key's route, the mapping prefix it starts and who holds it, the version Godot was given it at, what the pull after it found, and the caret before and after; `clear` empties the list |
 | `:vimdebug clock [+N]` | | Show the time new changes get in `:undolist`; `+N` moves it N seconds on for this editor run, to try `:earlier 10s` without waiting |
-| `:vimdebug engineinsert [on\|off]` | | `on` lets the engine type Insert mode, as 1.x did, and `off` gives it back to Godot, from the next Insert entry, for this editor run; with no argument, show the choice and its sources. The hidden Editor Setting `plugins/GodotVim/debug/engine_insert` (stored per Godot minor) sets it for later runs. Both are removed in 2.1.0 ([details](#when-a-key-does-the-wrong-thing)) |
 | `gd` | | Go to the definition of the symbol under the cursor |
 | `K` | | Show Godot's documentation tooltip for the symbol under the cursor |
 
