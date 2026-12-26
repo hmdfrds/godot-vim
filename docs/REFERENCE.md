@@ -229,8 +229,8 @@ on in Insert, Replace and the command line.
   recorded, not to the start or end of the text.
 - A selection made with Ctrl+Shift+Home, Ctrl+Shift+End, Shift+Page Up or
   Shift+Page Down is repeated over as many lines as when recorded.
-- After Caret Add Above or Caret Add Below (Ctrl+Shift+Up, Ctrl+Shift+Down), a
-  macro and `.` type at one caret only.
+- Caret Add Above and Caret Add Below (Ctrl+Shift+Up, Ctrl+Shift+Down) in Insert
+  are not repeated: a macro and `.` type at the cursors there are when they run.
 - Convert Indent to Spaces, Convert Indent to Tabs and Shift+keypad 5 stop a
   repeat, as Join Lines does.
 - A word selected with Select Word Under Caret (Alt+G) is repeated as that
@@ -481,11 +481,13 @@ Vim has one cursor. Here a command can run at several.
 
 | Key / Command | Action |
 |---------------|--------|
-| `gb`, `:addnext` | Add a cursor at the next match of the word under the cursor, or of the Visual selection |
-| `gB`, `:addprev` | Add one at the match before |
+| `gb`, `<Leader>mn`, `:addnext` | Add a cursor at the next match of the word under the cursor, or of the Visual selection |
+| `gB`, `<Leader>mN`, `:addprev` | Add one at the match before |
 | `gs`, `:skipmatch` | Skip a match: drop the main cursor and add one at the next match. With one cursor, as `gb` |
-| `:selectall` | Add a cursor at every match |
-| `:addcursor below` / `:addcursor above` | Add a cursor on the line below or above |
+| `Ctrl-Shift-L`, `<Leader>ma`, `:selectall` | Add a cursor at every match |
+| `Ctrl-Shift-Down`, `:addcursor below` | Add a cursor on the line below |
+| `Ctrl-Shift-Up`, `:addcursor above` | Add a cursor on the line above |
+| `<Leader>mx`, `:cursorremove` | Remove the main cursor |
 | `Alt`+click | Add a cursor there, or remove the one that is there |
 | `Esc` in Normal, `:cursorcollapse` | Leave one cursor |
 
@@ -689,6 +691,10 @@ Known limits:
   GodotVim first saw, as after you turned the plugin on in an open script.
 - A click in Replace mode starts no new step for `u`, where Vim starts one. So
   Ctrl+Z takes back only what you typed after the click, and `u` all of it.
+- After going back and forth with Ctrl+Z and Ctrl+Shift+Z inside one change,
+  `Ctrl-R` can stop before the end of it. `g-`, pressed once or twice, brings
+  the whole change back. So does Ctrl+Shift+Z, if you press it instead of
+  `Ctrl-R`.
 - `undolevels` is 10,000. With `:set undolevels=-1`, too, `u` cannot bring back
   changes older than about the last 10,000.
 
