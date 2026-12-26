@@ -188,7 +188,11 @@ pub(crate) fn type_key<P: TypingPort + ?Sized>(
     let high = origin.map_or(caret.0, |o| o.0.max(caret.0));
     let mut span = ((low - 1).max(0), (high + 1).min(count_before - 1));
     let mut text_before = span_text(port, span.0, span.1);
-    before(port);
+    // Nothing to delete: a complex operation around no change would join
+    // Godot's next undo to the step before (`end_complex_operation`).
+    if stroke != Stroke::Backspace || origin.is_some() || caret != (0, 0) {
+        before(port);
+    }
     if !run(port, stroke, request.key(), origin, caret) {
         return HostTypeOutcome::Rejected;
     }

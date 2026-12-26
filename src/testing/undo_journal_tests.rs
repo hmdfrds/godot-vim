@@ -221,7 +221,7 @@ fn pull_node_is_labelled_before_the_keys_edit() {
     let mut h = attached("abc def");
     h.godot_edit(|m| m.insert_text("Z", 0, 0));
     h.feed("x");
-    assert_eq!(h.text(), "abc def");
+    assert_eq!(h.text(), "Zbc def", "the caret goes with the insert");
 
     h.godot_undo();
     assert_eq!(h.text(), "Zabc def");
@@ -534,7 +534,7 @@ fn native_steps_stop_at_godots_bottom() {
 /// One Godot operation whose net change is nothing, undone by Godot: the
 /// texts are equal, and the pull classifies it all the same. The node's
 /// stored change is empty, which checks nothing, so the landing counts as
-/// unchecked. Nothing else differs from a build that does not classify.
+/// unchecked. In shadow nothing else differs from off.
 #[test]
 fn equal_text_undo_is_classified() {
     let keys = |h: &mut Harness| {
@@ -544,6 +544,7 @@ fn equal_text_undo_is_classified() {
         h.godot_undo();
     };
     let mut h = attached("abc def");
+    h.feed(":vimdebug godotundo shadow<CR>");
     keys(&mut h);
     let expected = UndoCounters {
         label_hit: 1,
@@ -701,6 +702,46 @@ fn godot_undo_into_a_joined_node_is_a_miss() {
     };
     h.godot_undo();
     assert_eq!(h.undo_counters(), expected, "{}", h.text());
+}
+
+/// Godot's undo of part of a node whose change goes on in a joined node: no
+/// Vim command stops there, so it is no split.
+#[test]
+fn godot_undo_of_part_of_a_change_that_goes_on_is_a_miss() {
+    let mut engine = VimEngine::new();
+    let _ = crate::config::source_text(&mut engine, "nnoremap Q :undojoin<CR>x");
+    let mut h = Harness::with_engine(engine, "xyz def");
+    h.attach_pull();
+    h.feed("Rab<Esc>");
+    let first = h.current_node().0;
+    h.feed("wQ");
+    assert_eq!(h.text(), "abz ef");
+    let info = |h: &Harness, node| h.engine().undo_tree().node_info(node).expect("a node");
+    assert!(info(&h, h.current_node().0).joined());
+    assert!(info(&h, first).goes_on());
+
+    undo_unpulled(&mut h);
+    undo_unpulled(&mut h);
+    let live = h.editor().get_text();
+    assert_eq!(live, "ayz def", "inside the first node");
+    let outcome = classify(
+        h.journal(),
+        h.engine().undo_tree(),
+        h.undo_store(),
+        &h.agreed_text(),
+        &live,
+        h.editor().get_version(),
+    );
+    assert_eq!(
+        outcome,
+        Outcome::Miss(crate::controller::undo_route::MissReason::InsideChange)
+    );
+    h.pull_signal();
+    let expected = UndoCounters {
+        route_miss: 1,
+        ..UndoCounters::default()
+    };
+    assert_eq!(h.undo_counters(), expected);
 }
 
 /// Insert `<C-o>` leaves no undo group open: what was typed is a node by
@@ -967,6 +1008,7 @@ fn shadow_mode_records_like_2_0() {
         h.godot_undo();
     };
     let mut shadow = attached("abc def");
+    shadow.feed(":vimdebug godotundo shadow<CR>");
     keys(&mut shadow);
     let mut off = attached("abc def");
     off.feed(":vimdebug godotundo off<CR>");
@@ -983,7 +1025,7 @@ fn godotundo_switch_applies_at_next_pull() {
     let mut h = attached("abc def");
     h.feed("x");
     undo_unpulled(&mut h);
-    // The command's own entry pulls the undo first, still in shadow.
+    // The command's own entry pulls the undo first, still in on.
     h.feed(":vimdebug godotundo off<CR>");
     assert_eq!(h.undo_counters(), hit(1));
     assert_eq!(
@@ -996,8 +1038,8 @@ fn godotundo_switch_applies_at_next_pull() {
     assert_eq!(h.undo_counters(), hit(1), "off counts nothing");
 }
 
-/// Labels are written in every mode, so a switch back finds the journal
-/// full. `on` is not in this build and runs as `shadow`.
+/// Labels are written in every mode, so a switch to `on` finds the journal
+/// full and the first Godot undo after it lands.
 #[test]
 fn off_then_on_lands() {
     let mut h = attached("abc def");
@@ -1006,12 +1048,12 @@ fn off_then_on_lands() {
     h.feed(":vimdebug godotundo on<CR>");
     assert_eq!(
         h.status(),
-        &StatusMessage::Info("godotundo on: not in this version, using shadow".into())
+        &StatusMessage::Info("godotundo on: Godot's undo moves Vim's undo history".into())
     );
     h.godot_undo();
     assert_eq!(h.undo_counters(), hit(1));
     assert_eq!(h.text(), "abc def");
-    assert_ne!(h.current_node().0, NodeId::ROOT, "recorded as a new node");
+    assert_eq!(h.current_node().0, NodeId::ROOT, "the tree moved");
 }
 
 #[test]
@@ -1023,7 +1065,7 @@ fn godotundo_shows_the_mode_its_source_and_the_counters() {
     assert_eq!(
         h.status(),
         &StatusMessage::Info(
-            "godotundo shadow (default; setting plugins/GodotVim/debug/godot_undo) \
+            "godotundo on (default; setting plugins/GodotVim/debug/godot_undo) \
              label_hit=1 label_miss=0 split_ok=0 split_miss=0 route_miss=0 \
              route_preattach=0 label_wrong=0 label_unchecked=0 native_eligible=0"
                 .into()

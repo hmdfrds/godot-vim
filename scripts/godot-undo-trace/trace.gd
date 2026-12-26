@@ -115,6 +115,8 @@ func run_steps(steps_path: String, out_path: String) -> int:
 				ce.select(int(n[0]), int(n[1]), int(n[2]), int(n[3]), int(n[4]))
 			"add_caret":
 				ce.add_caret(int(n[0]), int(n[1]))
+			"carets":
+				pass
 			"fold":
 				ce.fold_line(int(n[0]))
 			_:

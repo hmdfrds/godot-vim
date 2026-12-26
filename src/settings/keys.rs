@@ -98,8 +98,8 @@ pub(crate) const BACK_AS_ESCAPE: &str = "plugins/GodotVim/input/back_as_escape";
 pub(crate) const ENGINE_INSERT: &str = "plugins/GodotVim/debug/engine_insert";
 
 /// Hidden, as `ENGINE_INSERT` is: what Godot's own undo and redo do to
-/// Vim's undo history, `off`, `shadow` or `on`. Unset is the build's
-/// default. `:vimdebug godotundo` overrides it for the editor run.
+/// Vim's undo history, `off`, `shadow` or `on`. Unset is `on`.
+/// `:vimdebug godotundo` overrides it for the editor run.
 pub(crate) const GODOT_UNDO: &str = "plugins/GodotVim/debug/godot_undo";
 
 // ─────────────────────────────────────────────────────────────────────────────

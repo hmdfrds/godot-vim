@@ -605,6 +605,7 @@ fn the_fence_clears_the_saved_point_when_dirty() {
 #[test]
 fn godot_undo_onto_the_saved_version_writes_the_resource_only() {
     let mut h = Harness::new("one\ntwo");
+    h.feed(":vimdebug godotundo off<CR>");
     h.feed("x");
     h.godot_save();
     h.feed("x");

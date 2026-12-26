@@ -24,7 +24,6 @@ use crate::controller::sync::{
 use crate::controller::view::{self, PointerEvent, Route};
 use crate::multi_cursor::sync::{caret_count_differs, import_carets, write_carets};
 use crate::state::sync::{HostSync, SyncRecord};
-use crate::state::undo_clock::WallTime;
 use crate::state::ShellState;
 use crate::testing::MockTextEdit;
 
@@ -83,6 +82,7 @@ struct MockHost {
     panic_before_commit: bool,
     /// The system's time; the day starts at [`MIDNIGHT`].
     unix_time: u64,
+    of_day_reads: std::cell::Cell<u32>,
 }
 
 impl MockHost {
@@ -114,6 +114,7 @@ impl MockHost {
             pass_undo: crate::effects::pass_undo::PassUndo::default(),
             panic_before_commit: false,
             unix_time: MIDNIGHT + 9 * 3600,
+            of_day_reads: std::cell::Cell::new(0),
         }
     }
 
@@ -522,15 +523,23 @@ impl SyncHost for MockHost {
             .clear();
     }
 
+    fn record_undo_node(&mut self, node: NodeId, before: &str, after: &str) {
+        self.state
+            .buffer(Self::editor_id())
+            .record_undo_node(node, before, after);
+    }
+
     fn begin_undo_entry(&mut self) {
         self.state.buffer(Self::editor_id()).begin_undo_entry();
     }
 
-    fn wall_time(&self) -> WallTime {
-        WallTime {
-            unix: self.unix_time,
-            of_day: (self.unix_time - MIDNIGHT) % (24 * 3600),
-        }
+    fn unix_time(&self) -> u64 {
+        self.unix_time
+    }
+
+    fn time_of_day(&self) -> u64 {
+        self.of_day_reads.set(self.of_day_reads.get() + 1);
+        (self.unix_time - MIDNIGHT) % (24 * 3600)
     }
 
     fn agreed_version(&self) -> u32 {
@@ -645,6 +654,43 @@ impl Harness {
         let mut harness = Self::new(text);
         harness.session.host_mut().defer_files = true;
         harness
+    }
+
+    /// From here on `:w` is answered `Deferred`, as `GodotHost` does.
+    pub(crate) fn defer_files(&mut self) {
+        self.session.host_mut().defer_files = true;
+    }
+
+    /// The file-op queue runs the `:w` that waits: Godot's save tags the
+    /// version, then the engine gets its answer. Returns whether one waited.
+    pub(crate) fn run_write(&mut self) -> bool {
+        let requests = self.take_file_requests();
+        for request in &requests {
+            self.godot_save();
+            if let Some(id) = request.request {
+                self.complete_file_request(&crate::host::host_success(id));
+            }
+        }
+        !requests.is_empty()
+    }
+
+    /// Another buffer gets the engine and this one takes it back, with
+    /// `away` done to this editor meanwhile: `VimController::leave_buffer`,
+    /// `restore_buffer_engine_state` and `attach_session`.
+    pub(crate) fn visit_other_buffer(&mut self, away: impl FnOnce(&mut MockTextEdit)) -> Pulled {
+        self.detach_like();
+        self.leave_buffer();
+        let caret = self.session.host().cursor_offset;
+        let engine = self.session.engine_mut();
+        let left = engine.on_buffer_leave(caret);
+        engine.on_buffer_enter(vim_core::execution::BufferLocalState::default());
+        away(&mut self.session.host_mut().editor);
+        let engine = self.session.engine_mut();
+        let _ = engine.on_buffer_leave(0);
+        engine.on_buffer_enter(left);
+        let agreed = self.agreed_text();
+        self.session.engine_mut().set_shadow_text(agreed);
+        self.attach_pull()
     }
 
     /// The id of the editor the harness stands for.
@@ -1324,6 +1370,11 @@ impl Harness {
         self.journal().counters
     }
 
+    /// How often the time of day was read.
+    pub(crate) fn time_of_day_reads(&self) -> u32 {
+        self.session.host().of_day_reads.get()
+    }
+
     /// The system's time, in seconds since midnight.
     pub(crate) fn set_time(&mut self, of_day: u64) {
         self.session.host_mut().unix_time = MIDNIGHT + of_day;
@@ -1332,6 +1383,11 @@ impl Harness {
     /// The text of the last agreement, which the current node holds.
     pub(crate) fn agreed_text(&self) -> String {
         self.session.host().text_cache.clone()
+    }
+
+    /// The version of the last agreement.
+    pub(crate) fn agreed_version(&self) -> u32 {
+        self.session.host().version
     }
 
     /// The label of Godot's live version.
@@ -1370,6 +1426,44 @@ impl Harness {
             version,
             &live,
         )
+    }
+
+    /// What `undo_route::classify` says of a Godot undo that is live now.
+    pub(crate) fn live_outcome(&self) -> crate::controller::undo_route::Outcome {
+        let host = self.session.host();
+        crate::controller::undo_route::classify(
+            self.journal(),
+            self.session.engine().undo_tree(),
+            self.undo_store(),
+            &host.text_cache,
+            &host.editor.get_text(),
+            host.editor.get_version(),
+        )
+    }
+
+    /// `undo_route::cut` on its own, for Godot's live text and version.
+    pub(crate) fn cut(&mut self, split: &crate::controller::undo_route::Split) -> bool {
+        let live = self.session.host().editor.get_text();
+        let version = self.session.host().editor.get_version();
+        crate::controller::undo_route::cut(&mut self.session, split, &live, version)
+    }
+
+    /// The sequences of the nodes that hold the saved text.
+    pub(crate) fn saved_seqs(&self) -> Vec<u64> {
+        let point = self.buffer_state().sync().saved_point.as_ref();
+        point.map(|p| p.seqs.to_vec()).unwrap_or_default()
+    }
+
+    /// `undo_route::land` on its own, for Godot's live text and version.
+    pub(crate) fn land_on(&mut self, node: NodeId, seq: u64) -> bool {
+        let live = self.session.host().editor.get_text();
+        let version = self.session.host().editor.get_version();
+        crate::controller::undo_route::land(&mut self.session, node, seq, &live, version)
+    }
+
+    /// `undo_route::move_tree_to` on its own.
+    pub(crate) fn move_tree_to(&mut self, node: NodeId, seq: u64) -> bool {
+        crate::controller::undo_route::move_tree_to(&mut self.session, node, seq)
     }
 
     /// The next text change panics after the engine answered and before

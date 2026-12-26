@@ -192,6 +192,13 @@ impl UndoStore {
         }
     }
 
+    /// The change stored for `node_id` and its reverse.
+    #[cfg(test)]
+    pub(crate) fn change(&self, node_id: NodeId) -> Option<(&ChangeSet, &ChangeSet)> {
+        let snap = self.snapshots.get(&node_id)?;
+        Some((&snap.forward, &snap.inverse))
+    }
+
     /// `BeginUndoGroup`: only the outermost one captures T0.
     pub fn begin_group(&mut self, text: &str) {
         if self.depth == 0 {

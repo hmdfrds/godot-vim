@@ -33,7 +33,7 @@ cargo build --release --locked
 | `--corpus [--out DIR]` | record the vanilla typing corpus into `corpus/<godot>.jsonl` (or into DIR); see "Typing corpus" |
 | `--realtime` | drop `--fixed-fps 60`; a diagnostic, never for recording or CI |
 | `--profile engine-insert` | every case with the hidden setting `plugins/GodotVim/debug/engine_insert` on, so the engine types Insert mode as 1.x did; the pins are in `known-failures-engine-insert.txt`, and `--bless` rewrites that file. Not with `--record` or `--corpus` |
-| `--profile godotundo-on` | every case with the hidden setting `plugins/GodotVim/debug/godot_undo` at `"on"`, so Godot's undo and redo move Vim's undo history (a build that does not know the setting or the value runs as by default); the pins are in `known-failures-godotundo-on.txt`. Not with `--record` or `--corpus` |
+| `--profile godotundo-off` | every case with the hidden setting `plugins/GodotVim/debug/godot_undo` at `"off"`, so Godot's undo and redo are recorded as new changes, as in 2.0, and nothing is counted: a row that states `undo` counters above 0 fails here; the pins are in `known-failures-godotundo-off.txt`. Not with `--record` or `--corpus` |
 
 Every local binary in turn:
 `for g in ~/.cache/godot-bins/Godot_v*; do ./scripts/godot-suite.sh --godot "$g"; done`.
