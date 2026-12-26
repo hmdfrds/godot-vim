@@ -81,7 +81,7 @@ pub(crate) fn follow_caret(editor: &mut impl TextEditorPort, scrolloff: i32) {
 
 /// Scroll the viewport so the caret keeps at least `scrolloff` screen rows
 /// of context above and below, as Vim's `scrolloff` does, by the fewest rows.
-pub(crate) fn enforce_scrolloff(editor: &mut impl TextEditorPort, scrolloff: i32) {
+pub(crate) fn enforce_scrolloff(editor: &mut (impl TextEditorPort + ?Sized), scrolloff: i32) {
     if scrolloff <= 0 {
         return;
     }

@@ -1050,13 +1050,17 @@ impl GodotVimCore {
                     return true;
                 }
                 let controller = self.controller.as_mut().unwrap();
-                let mode_before = controller.mode();
+                let (mode_before, cursors_before) = (controller.mode(), controller.cursor_count());
                 if controller.pull_signal() {
                     log::debug!("on_text_changed: reconciled external text change");
-                    // Godot's undo leaves Visual, and Visual follows other edits:
-                    // the bar and the overlays show it now, not at the next key.
+                    // Godot's undo leaves Visual and one cursor, and Visual follows
+                    // other edits: the bar and the overlays show it now, not at
+                    // the next key.
                     let mode = controller.mode();
-                    if mode != mode_before || mode.is_visual_or_select() {
+                    if mode != mode_before
+                        || mode.is_visual_or_select()
+                        || controller.cursor_count() != cursors_before
+                    {
                         self.refresh_ui();
                     }
                 }

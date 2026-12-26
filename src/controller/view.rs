@@ -13,6 +13,7 @@ use vim_core::primitives::{Offset, SelectionShape};
 
 use super::sync::{Entry, GodotSelection, SelectionMode, SyncHost, SyncPort};
 use crate::bridge::codec::{self, LineIndex};
+use crate::multi_cursor::sync::{import_carets, put_carets_on_characters, report_primary};
 use crate::state::sync::{GestureState, PointerGesture};
 
 /// A left-button event, as `gui_input` sees it before TextEdit does.
@@ -251,6 +252,7 @@ fn gesture_step<H: SyncHost>(entry: &mut Entry<'_, H>, mut gesture: PointerGestu
     } else {
         match selection {
             Some(selection) if !gesture.entered_visual => {
+                import_carets(entry);
                 let extents = visual_extents(entry.host().text(), &selection, gesture.mode);
                 enter_visual(entry, extents);
                 true
@@ -291,7 +293,16 @@ fn host_step<H: SyncHost>(entry: &mut Entry<'_, H>) -> bool {
                     render(entry, extents);
                     true
                 }
-                None => false,
+                // Several areas, and Godot left one selection.
+                None => {
+                    import_carets(entry);
+                    if entry.engine().state().multi_cursor().is_active() {
+                        return false;
+                    }
+                    let extents = visual_extents(entry.host().text(), &selection, None);
+                    enter_visual(entry, extents);
+                    true
+                }
             },
         };
     }
@@ -322,7 +333,12 @@ pub(crate) fn click_out<H: SyncHost>(entry: &mut Entry<'_, H>) -> bool {
         return false;
     }
     entry.engine_mut().feed_keys("<Esc>", false);
-    while entry.drain_and_process_one() {}
+    loop {
+        report_primary(entry);
+        if !entry.drain_and_process_one() {
+            break;
+        }
+    }
     debug_assert_eq!(
         entry.pending_request_count(),
         pending,
@@ -333,6 +349,7 @@ pub(crate) fn click_out<H: SyncHost>(entry: &mut Entry<'_, H>) -> bool {
 
 fn resolve_prefix<H: SyncHost>(entry: &mut Entry<'_, H>) {
     if entry.engine().has_pending_mapping() {
+        report_primary(entry);
         let _ = entry.process_timeout();
     }
 }
@@ -615,6 +632,7 @@ fn adopt_caret<H: SyncHost>(entry: &mut Entry<'_, H>) -> bool {
     if len > 0 && col >= len {
         entry.host_mut().port_mut().set_caret((line, len - 1));
     }
+    put_carets_on_characters(entry.host_mut());
     entry.host_mut().refresh_view();
     set_curswant(entry);
     false

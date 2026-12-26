@@ -738,11 +738,7 @@ pub(crate) fn dispatch(
                     }
                     // Keeps the tail cleanup from clearing the restored carets.
                     restored_carets = positions.len();
-                    // Update last_caret_count so the import logic sees the
-                    // correct count after RestoreSelections.
-                    state
-                        .buffer(editor_id)
-                        .set_last_caret_count(positions.len());
+                    crate::multi_cursor::sync::record_carets(&*editor, state.buffer(editor_id), 0);
                     // One-shot restore: clear saved data so stale positions are
                     // never accidentally re-applied.
                     state.buffer(editor_id).clear_saved_selections();

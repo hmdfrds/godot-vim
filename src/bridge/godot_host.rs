@@ -958,9 +958,8 @@ impl GodotHost {
 
     // ── Multi-cursor sync accessors ────────────────────────────────────
 
-    /// Access the cached text for multi-cursor position computation.
-    pub(crate) fn text_cache(&self) -> &str {
-        &self.text_cache
+    pub(crate) fn set_cursor_offset(&mut self, offset: usize) {
+        self.cursor_offset = offset;
     }
 
     /// Access the line index for byte→line/col conversion.

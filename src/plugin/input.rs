@@ -976,6 +976,8 @@ impl GodotVimCore {
         if !controller.view_is_agreed() {
             self.cancel_pending_tooltip();
             self.view_step(Route::Caret);
+        } else if controller.caret_count_step() {
+            self.refresh_ui();
         }
         self.insert_follow();
     }

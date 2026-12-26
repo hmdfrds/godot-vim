@@ -22,6 +22,7 @@ use crate::controller::sync::{
     self, begin_entry, Entry, GodotSelection, Pulled, Reason, SelectionMode, SyncHost, SyncPort,
 };
 use crate::controller::view::{self, PointerEvent, Route};
+use crate::multi_cursor::sync::{caret_count_differs, import_carets, write_carets};
 use crate::state::sync::{HostSync, SyncRecord};
 use crate::state::undo_clock::WallTime;
 use crate::state::ShellState;
@@ -61,9 +62,6 @@ struct MockHost {
     /// What `GodotHost` would `godot_warn!` about drift.
     drift_warnings: usize,
     cursor_offset: usize,
-    /// The caret count the engine last saw, as `BufferState` keeps it for
-    /// `GodotHost`.
-    caret_record: crate::state::buffer::BufferState,
     state: ShellState,
     clipboard: MockClipboard,
     scrolloff: i32,
@@ -102,7 +100,6 @@ impl MockHost {
             sync: HostSync::default(),
             drift_warnings: 0,
             cursor_offset: 0,
-            caret_record: crate::state::buffer::BufferState::default(),
             state: ShellState::default(),
             clipboard: MockClipboard::new(),
             scrolloff: 0,
@@ -581,6 +578,21 @@ impl SyncHost for MockHost {
     fn end_pass_undo(&mut self) {
         self.pass_undo.close(&mut self.editor);
     }
+
+    fn line_index(&self) -> &LineIndex {
+        &self.line_index
+    }
+
+    fn set_cursor_offset(&mut self, offset: usize) {
+        self.cursor_offset = offset;
+    }
+
+    fn with_editor<R>(
+        &mut self,
+        f: impl FnOnce(&mut dyn TextEditorPort, &mut crate::state::buffer::BufferState) -> R,
+    ) -> R {
+        f(&mut self.editor, self.state.buffer(Self::editor_id()))
+    }
 }
 
 /// One attached editor: keys go through the same steps as a key that reaches
@@ -653,7 +665,9 @@ impl Harness {
     /// `VimController::cancel_file_request`.
     pub(crate) fn cancel_file_request(&mut self, id: vim_core::execution::HostRequestId) {
         let mut entry = begin_entry(&mut self.session, Reason::Request);
+        import_carets(&mut entry);
         let _ = entry.cancel_request(id);
+        write_carets(&mut entry);
         drop(entry);
         self.finish_entry();
     }
@@ -662,6 +676,7 @@ impl Harness {
     pub(crate) fn complete_file_request(&mut self, result: &HostResult) -> bool {
         let mut entry = begin_entry(&mut self.session, Reason::Request);
         let answered = sync::complete_once(&mut entry, result).is_some();
+        write_carets(&mut entry);
         if let Some(message) = sync::success_message(result).filter(|_| answered) {
             entry
                 .host_mut()
@@ -901,7 +916,9 @@ impl Harness {
             if entry.engine().has_host_prefix() {
                 entry.engine_mut().commit_host_prefix();
             } else {
+                import_carets(&mut entry);
                 let result = entry.process_timeout();
+                write_carets(&mut entry);
                 run_window_actions(&mut entry, &result);
             }
         }
@@ -944,7 +961,9 @@ impl Harness {
     pub(crate) fn timeout(&mut self) {
         let mut entry = begin_entry(&mut self.session, Reason::Timeout);
         let before = pass_start(&entry);
+        import_carets(&mut entry);
         let result = entry.process_timeout();
+        write_carets(&mut entry);
         if self.follows {
             follow_pass(&mut entry, &before, None, result.typed);
         }
@@ -1015,6 +1034,7 @@ impl Harness {
         if view::record_pointer(gesture, event, mode, in_visual) {
             let mut entry = begin_entry(&mut self.session, Reason::Caret);
             view::click_out(&mut entry);
+            write_carets(&mut entry);
             drop(entry);
             self.finish_entry();
         }
@@ -1040,7 +1060,11 @@ impl Harness {
     /// `VimController::caret_step`.
     pub(crate) fn caret_step(&mut self, route: Route) {
         let mut entry = begin_entry(&mut self.session, Reason::Caret);
-        view::caret_step(&mut entry, route);
+        let changed = view::caret_step(&mut entry, route);
+        import_carets(&mut entry);
+        if changed {
+            write_carets(&mut entry);
+        }
         drop(entry);
         self.finish_entry();
     }
@@ -1060,6 +1084,58 @@ impl Harness {
         if (self.caret(), self.editor().has_selection()) != before {
             self.caret_step(Route::Caret);
         }
+    }
+
+    /// A left click at (line, column).
+    pub(crate) fn click(&mut self, line: i32, col: i32) {
+        self.press(line, col);
+        self.release(SelectionMode::Pointer);
+    }
+
+    /// An Alt+click (`text_edit.cpp` `gui_input`): it removes the caret it is
+    /// on, or on whose selection it is, unless that is the only one; anywhere
+    /// else it adds one.
+    pub(crate) fn alt_click(&mut self, line: i32, col: i32) {
+        self.pointer(PointerEvent::Press, SelectionMode::None);
+        let editor = &mut self.session.host_mut().editor;
+        let carets = editor.carets_with_selection();
+        let on = carets.iter().position(|&(l, c, origin)| {
+            let (caret, origin) = ((l, c), origin.unwrap_or((l, c)));
+            (caret.min(origin)..=caret.max(origin)).contains(&(line, col))
+        });
+        match on {
+            Some(caret) if carets.len() > 1 => editor.remove_caret(codec::usize_to_i32(caret)),
+            Some(_) => {}
+            None => {
+                editor.add_caret(line, col);
+            }
+        }
+        self.caret_changed();
+        self.release(SelectionMode::None);
+    }
+
+    /// Godot's own add-caret command: the main caret stays.
+    pub(crate) fn godot_add_caret(&mut self, line: i32, col: i32) {
+        self.session.host_mut().editor.add_caret(line, col);
+        self.caret_changed();
+    }
+
+    /// `GodotVimCore::on_caret_changed_impl`.
+    fn caret_changed(&mut self) {
+        if !sync::view_is_agreed(self.session.host_mut()) {
+            self.caret_step(Route::Caret);
+        } else if caret_count_differs(&mut self.session) {
+            let mut entry = begin_entry(&mut self.session, Reason::Caret);
+            import_carets(&mut entry);
+            drop(entry);
+            self.finish_entry();
+        }
+    }
+
+    /// The Visual area the host tells vim-core, as `(anchor, head)` bytes.
+    pub(crate) fn kept_area(&self) -> Option<(usize, usize)> {
+        let area = VimHost::selection(self.session.host())?;
+        Some((area.anchor().get(), area.head().get()))
     }
 
     /// Motion with the button held to (line, column): TextEdit selects from
@@ -1317,6 +1393,9 @@ impl Harness {
             editor.insert_text(&text, 0, 0);
             editor.end_complex_operation();
         }
+        let editor = &mut self.session.host_mut().editor;
+        TextEditorPort::deselect(editor);
+        TextEditorPort::remove_secondary_carets(editor);
         self.session.host_mut().invalidate_cache();
     }
 
@@ -1601,77 +1680,6 @@ fn godot_handles(editor: &mut MockTextEdit, key: vim_core::keymap::KeyEvent) {
     }
 }
 
-/// `process::import_godot_carets_into_engine` for the mock: carets added to
-/// or removed from the mock editor since the last key reach the engine.
-fn import_carets(entry: &mut Entry<'_, MockHost>) {
-    use crate::multi_cursor::sync::{compute_import_action, ImportAction};
-    use vim_core::execution::MultiCursorContext;
-    use vim_core::state::MultiCursorCommand;
-    let host = entry.host();
-    let last = host.caret_record.last_caret_count();
-    let action = compute_import_action(&host.editor, last, &host.line_index, &host.text_cache);
-    let (clear, offsets) = match action {
-        ImportAction::NoChange => return,
-        ImportAction::AddCursors(offsets) => (false, offsets),
-        ImportAction::FullResync(offsets) => (true, offsets),
-    };
-    let text = host.text_cache.clone();
-    let line_count = host.line_index.line_count();
-    let cursor = host.cursor_offset;
-    let count = codec::i32_to_usize(host.editor.get_caret_count());
-    let (engine, host) = entry.engine_and_host_mut();
-    engine.sync_primary_cursor(cursor);
-    let ctx = MultiCursorContext {
-        text: &text,
-        search_pattern: None,
-        line_count,
-    };
-    if clear {
-        let _ = engine.execute_multi_cursor(&MultiCursorCommand::ClearSecondary, &ctx);
-    }
-    for offset in offsets {
-        let _ =
-            engine.execute_multi_cursor(&MultiCursorCommand::AddCursor(Offset::new(offset)), &ctx);
-    }
-    host.caret_record.set_last_caret_count(count);
-}
-
-/// `process::sync_multi_cursors_to_godot` for the mock, carets only: the
-/// engine's carets written back after a key, the secondaries removed when
-/// the engine is down to one.
-fn write_back_carets(entry: &mut Entry<'_, MockHost>) {
-    let (engine, host) = entry.engine_and_host_mut();
-    let selections = engine.state().multi_cursor().selections();
-    let at = |offset: usize| {
-        let lc = host.line_index.byte_to_line_col(&host.text_cache, offset);
-        (
-            codec::i32_to_usize(lc.line),
-            codec::i32_to_usize(lc.col),
-            offset,
-        )
-    };
-    if selections.len() <= 1 {
-        if host.caret_record.last_caret_count() > 1 {
-            let (line, col, _) = at(selections.primary().head().get());
-            TextEditorPort::remove_secondary_carets(&mut host.editor);
-            host.editor.set_caret_line(codec::usize_to_i32(line));
-            host.editor.set_caret_column(codec::usize_to_i32(col));
-            host.caret_record.set_last_caret_count(1);
-        }
-        return;
-    }
-    let positions: Vec<_> = selections
-        .ranges()
-        .iter()
-        .map(|r| at(r.head().get()))
-        .collect();
-    crate::multi_cursor::sync::sync_cursors_to_editor(
-        &positions,
-        &mut host.editor,
-        &mut host.caret_record,
-    );
-}
-
 /// `process_cycle_impl`'s engine call, `:close` included.
 fn run_key(
     entry: &mut Entry<'_, MockHost>,
@@ -1679,7 +1687,7 @@ fn run_key(
 ) -> vim_core::execution::host_api::ProcessResult {
     import_carets(entry);
     let result = entry.process_key(key);
-    write_back_carets(entry);
+    write_carets(entry);
     run_window_actions(entry, &result);
     result
 }

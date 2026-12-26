@@ -47,6 +47,7 @@ use vim_core::VimString;
 use crate::bridge::godot_host::{GodotHost, PendingUiAction};
 use crate::config::policy::{LoadPolicy, Tier};
 use crate::host::SecurityPolicy;
+use crate::multi_cursor::sync::{caret_count_differs, import_carets, report_primary};
 use crate::settings::{FileAccessScope, ShellExecution};
 use crate::state::ShellState;
 
@@ -1279,6 +1280,7 @@ impl VimController {
         };
         let mut entry = sync::begin_entry(session, sync::Reason::Escape);
 
+        import_carets(&mut entry);
         for i in 0..MAX_ESC {
             if left_to_normal(entry.engine()) {
                 break;
@@ -1288,6 +1290,7 @@ impl VimController {
                 i + 1,
                 entry.engine().mode()
             );
+            report_primary(&mut entry);
             let _ = entry.process_key(KeyEvent::escape());
         }
         if !left_to_normal(entry.engine()) {
@@ -1533,6 +1536,7 @@ impl VimController {
             return;
         };
         let mut entry = sync::begin_entry(session, sync::Reason::Request);
+        import_carets(&mut entry);
         let ran = entry.cancel_request(id);
         process::finish_request_pass(&mut entry, &mut self.ctx, editor, ran);
     }
@@ -1965,18 +1969,39 @@ impl VimController {
     }
 
     /// The view after a caret change godot-vim did not make, or after a
-    /// release. Returns `true` when the engine or the editor changed.
+    /// release. Returns `true` when the engine or the editor changed: an
+    /// Alt+click changes only the number of cursors.
     pub(crate) fn caret_step(&mut self, route: view::Route) -> bool {
+        let before = self.cursor_count();
         let ControllerPhase::Attached { ref mut session } = self.phase else {
             return false;
         };
         let mut entry = sync::begin_entry(session, sync::Reason::Caret);
         let changed = view::caret_step(&mut entry, route);
+        import_carets(&mut entry);
         if changed {
             process::finish_engine_pass(&mut entry, None, false);
         }
         process::finish_undo_entry(&mut entry);
-        changed
+        drop(entry);
+        changed || self.cursor_count() != before
+    }
+
+    /// Take over the carets Godot added or removed without moving the main
+    /// one. Returns `true` when the engine has another number of cursors.
+    pub(crate) fn caret_count_step(&mut self) -> bool {
+        let before = self.cursor_count();
+        let ControllerPhase::Attached { ref mut session } = self.phase else {
+            return false;
+        };
+        if !caret_count_differs(session) {
+            return false;
+        }
+        let mut entry = sync::begin_entry(session, sync::Reason::Caret);
+        import_carets(&mut entry);
+        process::finish_undo_entry(&mut entry);
+        drop(entry);
+        self.cursor_count() != before
     }
 
     /// The left button was already down when the editor was attached: the
