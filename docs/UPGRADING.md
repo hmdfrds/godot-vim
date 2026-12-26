@@ -5,6 +5,23 @@ fresh install.
 
 ## From v2.0.x
 
+**Ctrl+Z and Vim's `u` share one history.** Godot's undo and redo now move
+Vim's undo history: Ctrl+Z, Ctrl+Shift+Z, and Undo and Redo in Godot's Edit
+menu. After `x`, `x` and Ctrl+Z, `u` undoes the first `x`, or `Ctrl-R` makes
+the second again. In 2.0.0 that `u` brought back what Ctrl+Z had just taken, and
+`Ctrl-R` had nothing to redo. An undo from the menu also drops an operator that
+is waiting, and Ctrl+Z in Visual ends Visual. If your fingers learned to work
+around the old way, `u` after Ctrl+Z now goes further back.
+
+**Ctrl+Z can take back a part of one Vim change**, because Godot has more steps
+than Vim: one for each key typed in Replace mode, and one for the text Esc puts
+on the other lines of a block change. The change is then in two parts. After
+`Rabc<Esc>` and Ctrl+Z, `u` goes before the whole change, the first `Ctrl-R`
+gives `ab` and the second `abc`.
+
+**A tab reads saved again when Ctrl+Z goes back to the saved change**, and
+still does when `u` and `Ctrl-R` leave it and come back.
+
 **`:undo N`, `g-`, `g+`, `:earlier` and `:later` go over all undo branches**, as
 in Vim. After `x`, `u`, then `w` and `x`, 2.0.0 had no way back to the first
 `x`: `g-` went to the original text, and `:undo 1` stayed on the second `x`. Now
@@ -54,6 +71,23 @@ answered `Already at oldest change`.
 `plugins/GodotVim/debug/engine_insert`. If you turned that setting on in your
 `editor_settings-4.X.tres`, it is no longer read, Godot types Insert mode again,
 and a notice says so at the first key you type in a script.
+
+**To get 2.0's Ctrl+Z back**, run `:vimdebug godotundo off`. It lasts until you
+close the editor, and `:vimdebug godotundo on` ends it. To keep it, close Godot
+and add this line to the `[resource]` section of its `editor_settings-4.X.tres`:
+
+```
+plugins/GodotVim/debug/godot_undo = "off"
+```
+
+If you need it, please report what went wrong, with the output of
+`:vimdebug godotundo` from before you turned it off.
+
+**A stored `godot_undo` of `"off"` or `"shadow"` keeps 2.0's Ctrl+Z**, and a
+notice says so. For the new one, set it to `"on"` or remove the line.
+
+Each of the two notices shows once per Godot version, since 4.6 and 4.7 each
+have their own Editor Settings.
 
 ## From v1.11.1
 

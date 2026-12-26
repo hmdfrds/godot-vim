@@ -227,7 +227,8 @@ preview. `:g`, `:v`, `:norm`, `:sort`, `:retab` and `:center` are all available.
 
 Undo is a tree, not a line: `:undolist` lists the branches, `:undotree` draws
 one, `g-` and `g+` walk it, and `:earlier` and `:later` take a count, a time
-(`10s`, `5m`, `1h`) or a save point (`1f`). Folds respond to `zo`, `zc`, `za`,
+(`10s`, `5m`, `1h`) or a save point (`1f`). Godot's Ctrl+Z and its Edit menu move
+the same tree, so `u` and Ctrl+Z can be mixed. Folds respond to `zo`, `zc`, `za`,
 `zM` and `zR`, and a search or jump into a closed fold opens it. Marks are local and global, and `:marks`, `:jumps`, `:changes`,
 `:reg` and `:messages` show the current state.
 
@@ -365,6 +366,7 @@ Settings live under **Editor Settings > Plugins > Godot Vim** (turn on **Advance
 | No keys work at all | **Enabled** must be `true`. It is a per-user editor setting, so it applies to every project you open with this installation, and **Project Settings > Plugins** is what turns the plugin off for one project only. **Cursor > Enabled** is a different setting and only affects the cursor overlay. |
 | One key does nothing, or does Godot's action | Check **Input > Passthrough Keys**: a key listed there goes to Godot on purpose, in the script editor only, not in docks. A shortcut you assigned in Editor Settings > Shortcuts goes to Godot too. `:vimdebug trace` prints where each of the last 512 keys went. See [Which side gets a key](docs/REFERENCE.md#which-side-gets-a-key). |
 | Typing in Insert mode goes wrong | Please [report it](https://github.com/hmdfrds/godot-vim/issues) with the output of `:vimdebug trace`, run right after it happens: it lists the last 512 keys and where each one went. |
+| `u` or Ctrl+Z goes to the wrong text | Run `:vimdebug godotundo` and copy the line it shows into a [report](https://github.com/hmdfrds/godot-vim/issues). `:vimdebug godotundo off` brings back the Ctrl+Z of 2.0 until you close the editor. See [When undo goes wrong](docs/REFERENCE.md#when-undo-goes-wrong). |
 | A key works on QWERTY but not for you | Layout matters. In `panelmap` lines the `<physical>` flag matches the US-QWERTY key position; without it the binding follows the character your layout produces. Several past defects reproduced only on Colemak, Dvorak or AZERTY. |
 | A dock or panel key does nothing | Panel keys are off until the active vimrc has the line `panelmap preset` (or **Panel keys** is ticked in `:mappings`); `:panelmap` ends with `panel preset: on` or `off`. Ctrl+h/j/k/l move between panels from Normal mode only. Run `:panelmap` with no argument from the editor. It lists every live binding by surface (`dock`, `dock.filesystem`, `panel`, and so on) plus every config line that was rejected and why. Find [the surface your dock is](docs/REFERENCE.md#surfaces-and-why-deeper-wins) and check the key is bound there. `:` only works in the script editor, because the command line is part of it, so `:panelmap {key}` answers for the script editor, not for the dock. |
 | A `panelmap` line looks ignored | `:panelmap` with no argument lists every live binding plus every config line that was rejected and why. If yours is not listed, it was refused at load (Output, `E48`), came from a file other than the active config (counted in the status bar), or its verb is misspelled (`panelmp` is never claimed as a panel line). Set **Log Level** to `Warn` to watch rejections as the file loads. |

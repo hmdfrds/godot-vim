@@ -426,6 +426,35 @@ from 0. `engine` is Vim, `godot` and `godot types` are Godot, `popup` and
 `godot (popup row)` are the completion popup, and `swallowed` is nobody.
 `:vimdebug trace clear` empties the list.
 
+### When undo goes wrong
+
+`:vimdebug godotundo` shows what Godot's undo and redo do to Vim's undo history,
+and whether that comes from this session, the setting or the default:
+
+| Command | Godot's undo and redo |
+|---|---|
+| `:vimdebug godotundo on` | move Vim's undo history. The default |
+| `:vimdebug godotundo shadow` | are recorded as new changes, as in 2.0, and counted |
+| `:vimdebug godotundo off` | are recorded as new changes, as in 2.0 |
+
+The choice holds until you close the editor, and wins over the hidden Editor
+Setting `plugins/GodotVim/debug/godot_undo` (`"off"`, `"shadow"` or `"on"`). That
+one is stored per Godot minor version, in `editor_settings-4.X.tres`.
+
+After the mode come counts for the current script. `off` counts nothing:
+
+| Count | Godot's undo or redo |
+|---|---|
+| `label_hit` | reached the text of a change |
+| `split_ok` | stopped inside a change, which was cut in two |
+| `route_miss` | found no place in the history, and was recorded as a new change |
+| `label_miss`, `label_wrong`, `split_miss` | the reason, for some of `route_miss` |
+| `route_preattach` | went back past the text GodotVim first saw |
+
+`label_unchecked` counts places GodotVim could not check against the text, and
+`native_eligible` each `u` and `Ctrl-R` that Godot's own undo could have made.
+Please put this line in a report about undo.
+
 ---
 
 ## Visual Block
@@ -588,6 +617,40 @@ Undo, redo, and time-based navigation.
   to that time.
 - A session that goes past midnight counts on: `:undolist` shows five past
   midnight as `24:05:00`.
+
+### Godot's undo
+
+Ctrl+Z, Ctrl+Shift+Z, and Undo and Redo in Godot's Edit menu move the same undo
+tree. `u` and `Ctrl-R` go on from the text they leave.
+
+- In Visual, Godot's undo ends Visual. An operator, count or register that is
+  waiting is dropped.
+- In Insert, Ctrl+Z is part of the Insert you are typing: one `u` after `Esc`
+  goes to the text before it. After Insert `Ctrl-O`, Edit > Undo moves the tree
+  and Insert goes on.
+- A macro or a `.` is one step for Godot too.
+- Godot can undo a part of one Vim change, such as one key typed in Replace mode.
+  The change is then in two parts: `u` goes before both, `Ctrl-R` gives the part
+  Godot kept, and a second `Ctrl-R` the rest. The whole change stays in
+  `:undolist` as a branch of its own.
+- With several cursors, one is left.
+- The tab reads saved when Godot's undo, `u` or `Ctrl-R` comes back to the change
+  that was saved.
+
+Known limits:
+
+- Some of Godot's undos are recorded as a new change, so `u` takes them back:
+  one from the menu while the command line is open or a mapping waits for its
+  next key, one that stops inside changes joined with `:undojoin`, one that stops
+  on a text no Vim change ever had, and one that goes back past the text
+  GodotVim first saw, as after you turned the plugin on in an open script.
+- A click in Replace mode starts no new step for `u`, where Vim starts one. So
+  Ctrl+Z takes back only what you typed after the click, and `u` all of it.
+- `undolevels` is 10,000. With `:set undolevels=-1`, too, `u` cannot bring back
+  changes older than about the last 10,000.
+
+To get the undo of 2.0 back, see
+[`:vimdebug godotundo`](#when-undo-goes-wrong).
 
 ---
 
@@ -913,6 +976,7 @@ Godot-specific ex-commands, in addition to standard Vim commands.
 | `:vimdebug` | | Toggle debug annotations |
 | `:vimdebug trace [clear]` | | Print the last 512 keys to Output: each key's route, the mapping prefix it starts and who holds it, the version Godot was given it at, what the pull after it found, and the caret before and after; `clear` empties the list |
 | `:vimdebug clock [+N]` | | Show the time new changes get in `:undolist`; `+N` moves it N seconds on for this editor run, to try `:earlier 10s` without waiting |
+| `:vimdebug godotundo [off\|shadow\|on]` | | What Godot's undo and redo do to Vim's undo history, for this editor run: `on` moves it, `off` records them as new changes, as 2.0 did, and `shadow` does that and counts them. With no argument, show the mode, where it comes from and the counts ([details](#when-undo-goes-wrong)) |
 | `gd` | | Go to the definition of the symbol under the cursor |
 | `K` | | Show Godot's documentation tooltip for the symbol under the cursor |
 
