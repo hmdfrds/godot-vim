@@ -5,6 +5,30 @@ fresh install.
 
 ## From v2.0.x
 
+**Ctrl+Z and Vim's `u` share one history.** Godot's undo and redo now move
+Vim's undo history: Ctrl+Z, Ctrl+Shift+Z, and Undo and Redo in Godot's Edit
+menu. After `x`, `x` and Ctrl+Z, `u` undoes the first `x`, or `Ctrl-R` makes
+the second again. In 2.0.0 that `u` brought back what Ctrl+Z had just taken, and
+`Ctrl-R` had nothing to redo. An undo from the menu also drops an operator that
+is waiting, and Ctrl+Z in Visual ends Visual. If your fingers learned to work
+around the old way, `u` after Ctrl+Z now goes further back.
+
+**Ctrl+Z can take back a part of one Vim change**, because Godot has more steps
+than Vim: one for each key typed in Replace mode, and one for the text Esc puts
+on the other lines of a block change. The change is then in two parts. After
+`Rabc<Esc>` and Ctrl+Z, `u` goes before the whole change, the first `Ctrl-R`
+gives `ab` and the second `abc`.
+
+**A tab reads saved again when Ctrl+Z goes back to the saved change**, and
+still does when `u` and `Ctrl-R` leave it and come back.
+
+**A command runs at the cursors Godot shows.** With several cursors, 2.0.0 did
+not see that you had moved them with the mouse as long as their number stayed
+the same, and the next command ran on the old lines. Now every click counts at
+once. `yyp`, `ddp`, Visual commands, mappings, macros and `:normal` work at each
+cursor, and the status bar follows their number. Ctrl+Z leaves one cursor, `u`
+keeps them. See [Several Cursors](REFERENCE.md#several-cursors).
+
 **`:undo N`, `g-`, `g+`, `:earlier` and `:later` go over all undo branches**, as
 in Vim. After `x`, `u`, then `w` and `x`, 2.0.0 had no way back to the first
 `x`: `g-` went to the original text, and `:undo 1` stayed on the second `x`. Now
@@ -47,6 +71,44 @@ it.
 2.0.0 they moved nothing. `:undolist` shows the time of day of each change.
 `:earlier 1f` in a script not saved yet goes to the original text, where 2.0.0
 answered `Already at oldest change`.
+
+Smaller fixes:
+
+- `gv` works after an undo. After Ctrl+/ in Visual and its undo, it selects the
+  area as it was. The undo of a change made before the first Visual area of a
+  script no longer wipes that area.
+- `g-` and `g+` in Visual keep Visual on.
+- `~` on an empty line is no undo step, so `u` after it undoes the change before.
+- An `:nmap` mapping works every time. Every 101st press did nothing, and `200@q`
+  with such a mapping in the register stopped early.
+- Keys behind a command that changes mappings are kept: with
+  `:nnoremap Q :nmap q j<CR>x`, `Q` also runs the `x`.
+- After "Recovered from internal error", the key that caused it is not typed into
+  the script.
+
+### Settings you stored, and going back
+
+**`:vimdebug engineinsert` is gone**, and so is its hidden setting
+`plugins/GodotVim/debug/engine_insert`. If you turned that setting on in your
+`editor_settings-4.X.tres`, it is no longer read, Godot types Insert mode again,
+and a notice says so at the first key you type in a script.
+
+**To get 2.0's Ctrl+Z back**, run `:vimdebug godotundo off`. It lasts until you
+close the editor, and `:vimdebug godotundo on` ends it. To keep it, close Godot
+and add this line to the `[resource]` section of its `editor_settings-4.X.tres`:
+
+```
+plugins/GodotVim/debug/godot_undo = "off"
+```
+
+If you need it, please report what went wrong, with the output of
+`:vimdebug godotundo` from before you turned it off.
+
+**A stored `godot_undo` of `"off"` or `"shadow"` keeps 2.0's Ctrl+Z**, and a
+notice says so. For the new one, set it to `"on"` or remove the line.
+
+Each of the two notices shows once per Godot version, since 4.6 and 4.7 each
+have their own Editor Settings.
 
 ## From v1.11.1
 
@@ -360,21 +422,19 @@ many rows from the edge. A mouse drag does not, as in Vim.
 
 ### Going back
 
-**To get 1.x typing back**, run `:vimdebug engineinsert on`. Vim's engine
-then types Insert mode from the next time you enter it, until you close the
-editor; `off` gives it back to Godot. Left at the start of a line and Right at
-its end still go to the next line over, where 1.11.1 stayed on the line. To
-keep it on, close Godot and add this line to the `[resource]` section of its
-`editor_settings-4.X.tres`:
+**To get 1.x typing back, in 2.0 only**, run `:vimdebug engineinsert on`. 2.1.0
+removed the command and its setting. Vim's engine then types Insert mode from
+the next time you enter it, until you close the editor; `off` gives it back to
+Godot. Left at the start of a line and Right at its end still go to the next
+line over, where 1.11.1 stayed on the line. To keep it on, close Godot and add
+this line to the `[resource]` section of its `editor_settings-4.X.tres`:
 
 ```
 plugins/GodotVim/debug/engine_insert = true
 ```
 
 The setting is not shown in the Editor Settings dialog, and Godot keeps that
-file per minor version, so 4.6 and 4.7 each need the line. Both go away in
-2.1.0, so please report what made you need them, with the output of
-`:vimdebug trace`, which prints the last 512 keys and where each one went.
+file per minor version, so 4.6 and 4.7 each need the line.
 
 **Going back to 1.11.1 keeps every setting.** 1.11.1 ignores Vim Keys
 Priority, `debug/engine_insert` and the new entries in

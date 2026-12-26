@@ -16,6 +16,7 @@ Complete reference for settings, commands, modes, motions, operators, text objec
 - [Insert Mode](#insert-mode)
 - [Which Side Gets a Key](#which-side-gets-a-key)
 - [Visual Block](#visual-block)
+- [Several Cursors](#several-cursors)
 - [Standard Ex Commands](#standard-ex-commands)
 - [Undo Tree](#undo-tree)
 - [Fold Commands](#fold-commands)
@@ -207,9 +208,6 @@ back; otherwise it stays.
 **Input methods** are off in Normal, Visual, Select and Operator-pending, and
 on in Insert, Replace and the command line.
 
-To have the engine type all of Insert mode, see
-[`:vimdebug engineinsert`](#when-a-key-does-the-wrong-thing).
-
 ### Known limits
 
 - A macro leaves out the keys you gave to Godot: a key you assigned to a
@@ -231,8 +229,8 @@ To have the engine type all of Insert mode, see
   recorded, not to the start or end of the text.
 - A selection made with Ctrl+Shift+Home, Ctrl+Shift+End, Shift+Page Up or
   Shift+Page Down is repeated over as many lines as when recorded.
-- After Caret Add Above or Caret Add Below (Ctrl+Shift+Up, Ctrl+Shift+Down), a
-  macro and `.` type at one caret only.
+- Caret Add Above and Caret Add Below (Ctrl+Shift+Up, Ctrl+Shift+Down) in Insert
+  are not repeated: a macro and `.` type at the cursors there are when they run.
 - Convert Indent to Spaces, Convert Indent to Tabs and Shift+keypad 5 stop a
   repeat, as Join Lines does.
 - A word selected with Select Word Under Caret (Alt+G) is repeated as that
@@ -346,7 +344,7 @@ GodotVim asks these in order, and the first that applies decides:
 | 4 | [`:sethandler`](#sethandler) names it in this mode | the side it names |
 | 5 | It is in **Passthrough Keys** | Godot |
 | 6 | Completion Query (Ctrl+Space) in Insert or Replace | the popup |
-| 7 | Shift+Enter in Insert | the same as Enter: Godot types it on 4.7 and later, Vim's engine on 4.5 and 4.6 and with `:vimdebug engineinsert on`. Assigned to a shortcut by you: Godot |
+| 7 | Shift+Enter in Insert | the same as Enter: Godot types it on 4.7 and later, Vim's engine on 4.5 and 4.6. Assigned to a shortcut by you: Godot |
 | 8 | You assigned it to a shortcut in **Editor Settings > Shortcuts** | Godot |
 | 9 | An F key, or a key with Meta | Godot |
 | 10 | Vim uses it | Vim. With **Vim Keys Priority** off, Godot if Godot binds it too, except on the command line |
@@ -429,21 +427,34 @@ from 0. `engine` is Vim, `godot` and `godot types` are Godot, `popup` and
 `godot (popup row)` are the completion popup, and `swallowed` is nobody.
 `:vimdebug trace clear` empties the list.
 
-`:vimdebug engineinsert on` lets Vim's engine type Insert mode, as 1.x did,
-from the next time you enter Insert until you close the editor. Left at the
-start of a line and Right at its end still go to the next line over, where 1.x
-stayed on the line. `off` gives it back to Godot, and without an argument it
-shows the current choice. To keep it on, close Godot and add this line to the
-`[resource]` section of `editor_settings-4.X.tres`:
+### When undo goes wrong
 
-```
-plugins/GodotVim/debug/engine_insert = true
-```
+`:vimdebug godotundo` shows what Godot's undo and redo do to Vim's undo history,
+and whether that comes from this session, the setting or the default:
 
-This setting is not listed in Editor Settings. Like every Editor Setting it is
-stored per Godot minor version, so each needs its own line. The command and
-the setting are for 2.0 and **go away in 2.1.0**, so please report what made
-you use them, with the trace.
+| Command | Godot's undo and redo |
+|---|---|
+| `:vimdebug godotundo on` | move Vim's undo history. The default |
+| `:vimdebug godotundo shadow` | are recorded as new changes, as in 2.0, and counted |
+| `:vimdebug godotundo off` | are recorded as new changes, as in 2.0 |
+
+The choice holds until you close the editor, and wins over the hidden Editor
+Setting `plugins/GodotVim/debug/godot_undo` (`"off"`, `"shadow"` or `"on"`). That
+one is stored per Godot minor version, in `editor_settings-4.X.tres`.
+
+After the mode come counts for the current script. `off` counts nothing:
+
+| Count | Godot's undo or redo |
+|---|---|
+| `label_hit` | reached the text of a change |
+| `split_ok` | stopped inside a change, which was cut in two |
+| `route_miss` | found no place in the history, and was recorded as a new change |
+| `label_miss`, `label_wrong`, `split_miss` | the reason, for some of `route_miss` |
+| `route_preattach` | went back past the text GodotVim first saw |
+
+`label_unchecked` counts places GodotVim could not check against the text, and
+`native_eligible` each `u` and `Ctrl-R` that Godot's own undo could have made.
+Please put this line in a report about undo.
 
 ---
 
@@ -464,9 +475,53 @@ Visual block mode (`Ctrl-V`) supports multi-line editing:
 
 ---
 
+## Several Cursors
+
+Vim has one cursor. Here a command can run at several.
+
+| Key / Command | Action |
+|---------------|--------|
+| `gb`, `<Leader>mn`, `:addnext` | Add a cursor at the next match of the word under the cursor, or of the Visual selection |
+| `gB`, `<Leader>mN`, `:addprev` | Add one at the match before |
+| `gs`, `:skipmatch` | Skip a match: drop the main cursor and add one at the next match. With one cursor, as `gb` |
+| `Ctrl-Shift-L`, `<Leader>ma`, `:selectall` | Add a cursor at every match |
+| `Ctrl-Shift-Down`, `:addcursor below` | Add a cursor on the line below |
+| `Ctrl-Shift-Up`, `:addcursor above` | Add a cursor on the line above |
+| `<Leader>mx`, `:cursorremove` | Remove the main cursor |
+| `Alt`+click | Add a cursor there, or remove the one that is there |
+| `Esc` in Normal, `:cursorcollapse` | Leave one cursor |
+
+- The status bar shows how many there are: `NORMAL (2 cursors)`. It follows a
+  click and Godot's own commands at once.
+- Motions, operators, `.`, puts, Visual mode, mappings, macros and `:normal` work
+  at each cursor. Each puts the text it yanked or deleted itself, so `yyp`
+  copies every cursor's line below it. Text yanked with one cursor goes to all
+  of them.
+- Insert types at each cursor. `Esc` keeps them, and a second `Esc` leaves one.
+- A plain click leaves one cursor. An `Alt`+click in Visual ends Visual first.
+- Visual areas that meet become one, and one cursor is left: `v$` with two cursors
+  on a line, then `d`.
+- `u` and `Ctrl-R` put the cursors back. Godot's undo, such as Ctrl+Z, leaves one.
+- A `:` command typed from Visual runs on the area of the first cursor only.
+- Abbreviations do not expand with several cursors.
+
+---
+
 ## Standard Ex Commands
 
 In addition to the [Godot-specific commands](#custom-commands), the following standard Vim ex-commands are supported:
+
+### The Command Line
+
+- `:` from Visual opens the line with the range `'<,'>`. A count before `:` opens
+  it with that many lines: `3:` gives `:.,.+2`.
+- `Ctrl-U` takes the range off. A Visual mapping of a command that is not about
+  the lines starts with `:<C-u>`.
+- A command that takes no range, such as `:noh` or `:set`, gives `E481: No range
+  allowed` with one.
+- `Ctrl-B` goes to the start of the line, `Ctrl-E` to its end. `Tab` completes a
+  command name, also after a range.
+- `@:` repeats the last command line. In Visual it runs on the area.
 
 ### Substitution and Global
 
@@ -607,6 +662,44 @@ Undo, redo, and time-based navigation.
   to that time.
 - A session that goes past midnight counts on: `:undolist` shows five past
   midnight as `24:05:00`.
+
+### Godot's undo
+
+Ctrl+Z, Ctrl+Shift+Z, and Undo and Redo in Godot's Edit menu move the same undo
+tree. `u` and `Ctrl-R` go on from the text they leave.
+
+- In Visual, Godot's undo ends Visual. An operator, count or register that is
+  waiting is dropped.
+- In Insert, Ctrl+Z is part of the Insert you are typing: one `u` after `Esc`
+  goes to the text before it. After Insert `Ctrl-O`, Edit > Undo moves the tree
+  and Insert goes on.
+- A macro or a `.` is one step for Godot too.
+- Godot can undo a part of one Vim change, such as one key typed in Replace mode.
+  The change is then in two parts: `u` goes before both, `Ctrl-R` gives the part
+  Godot kept, and a second `Ctrl-R` the rest. The whole change stays in
+  `:undolist` as a branch of its own.
+- With several cursors, one is left.
+- The tab reads saved when Godot's undo, `u` or `Ctrl-R` comes back to the change
+  that was saved.
+
+Known limits:
+
+- Some of Godot's undos are recorded as a new change, so `u` takes them back:
+  one from the menu while the command line is open or a mapping waits for its
+  next key, one that stops inside changes joined with `:undojoin`, one that stops
+  on a text no Vim change ever had, and one that goes back past the text
+  GodotVim first saw, as after you turned the plugin on in an open script.
+- A click in Replace mode starts no new step for `u`, where Vim starts one. So
+  Ctrl+Z takes back only what you typed after the click, and `u` all of it.
+- After going back and forth with Ctrl+Z and Ctrl+Shift+Z inside one change,
+  `Ctrl-R` can stop before the end of it. `g-`, pressed once or twice, brings
+  the whole change back. So does Ctrl+Shift+Z, if you press it instead of
+  `Ctrl-R`.
+- `undolevels` is 10,000. With `:set undolevels=-1`, too, `u` cannot bring back
+  changes older than about the last 10,000.
+
+To get the undo of 2.0 back, see
+[`:vimdebug godotundo`](#when-undo-goes-wrong).
 
 ---
 
@@ -929,10 +1022,9 @@ Godot-specific ex-commands, in addition to standard Vim commands.
 | `:perf` | | Show keystroke performance stats, with the whole-text reads per key Godot typed and the engine's whole-text copies per key it ran from a mapping, macro or repeat |
 | `:perf reset` | | Clear the stats and the counters |
 | `:perf gate` | | Check the counters since `:perf reset`: at most one whole-text read per key Godot typed, and no whole-text copy for keys the engine ran from a mapping |
-| `:vimdebug` | | Toggle debug annotations |
 | `:vimdebug trace [clear]` | | Print the last 512 keys to Output: each key's route, the mapping prefix it starts and who holds it, the version Godot was given it at, what the pull after it found, and the caret before and after; `clear` empties the list |
 | `:vimdebug clock [+N]` | | Show the time new changes get in `:undolist`; `+N` moves it N seconds on for this editor run, to try `:earlier 10s` without waiting |
-| `:vimdebug engineinsert [on\|off]` | | `on` lets the engine type Insert mode, as 1.x did, and `off` gives it back to Godot, from the next Insert entry, for this editor run; with no argument, show the choice and its sources. The hidden Editor Setting `plugins/GodotVim/debug/engine_insert` (stored per Godot minor) sets it for later runs. Both are removed in 2.1.0 ([details](#when-a-key-does-the-wrong-thing)) |
+| `:vimdebug godotundo [off\|shadow\|on]` | | What Godot's undo and redo do to Vim's undo history, for this editor run: `on` moves it, `off` records them as new changes, as 2.0 did, and `shadow` does that and counts them. With no argument, show the mode, where it comes from and the counts ([details](#when-undo-goes-wrong)) |
 | `gd` | | Go to the definition of the symbol under the cursor |
 | `K` | | Show Godot's documentation tooltip for the symbol under the cursor |
 
@@ -1332,7 +1424,8 @@ GodotVim defaults to a locked-down security posture:
 
 A floating overlay anchored to the bottom-right of the editor:
 
-- Mode indicator with per-mode background colors
+- Mode indicator with per-mode background colors, and the number of cursors when
+  there are several: `NORMAL (2 cursors)`
 - Command-line prompt with cursor
 - Error and info messages
 - Pending command display (showcmd: `d2` while waiting for motion)
