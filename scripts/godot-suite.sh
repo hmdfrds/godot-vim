@@ -24,9 +24,6 @@
 #   ... --corpus [--out DIR]                    record the vanilla typing
 #                                               corpus into corpus/
 #   ... --realtime                              without --fixed-fps; diagnostic
-#   ... --profile engine-insert                 every case with the engine
-#                                               typing Insert mode; pins in
-#                                               known-failures-engine-insert.txt
 #   ... --profile godotundo-off                 every case with Godot's undo
 #                                               recorded as a new change; pins
 #                                               in known-failures-godotundo-off.txt
@@ -63,7 +60,7 @@ while [ $# -gt 0 ]; do
     --notes) NOTES=1 ;;
     --realtime) REALTIME=1 ;;
     --profile) PROFILE="$2"; shift ;;
-    -h|--help) sed -n '2,38p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    -h|--help) sed -n '2,35p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     *) echo "unknown argument: $1" >&2; exit 2 ;;
   esac
   shift
@@ -76,7 +73,6 @@ annotate() { [ -z "${GITHUB_ACTIONS:-}" ] || echo "::$1::$2"; }
 PROFILE_SETTINGS=""
 case "$PROFILE" in
   "") ;;
-  engine-insert) PROFILE_SETTINGS="plugins/GodotVim/debug/engine_insert = true" ;;
   godotundo-off) PROFILE_SETTINGS='plugins/GodotVim/debug/godot_undo = "off"' ;;
   *) die "unknown profile: $PROFILE" ;;
 esac

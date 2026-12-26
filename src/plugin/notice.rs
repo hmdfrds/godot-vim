@@ -1,7 +1,8 @@
 //! Once-per-project notices to users who had GodotVim before: panel keys
 //! are opt-in, and panel keys in the script editor are now Vim mappings.
 //! The key notices a routed key earns, once per project, and the list of
-//! keys an upgrade gave to Godot, once per Godot minor.
+//! keys an upgrade gave to Godot and what became of a stored debug setting,
+//! once per Godot minor.
 
 use godot::classes::editor_toaster::Severity;
 use godot::classes::{EditorInterface, ProjectSettings};
@@ -17,10 +18,10 @@ use crate::controller::bindings::{Bindings, Combo};
 use crate::controller::route::{GodotFacts, KeyNotice};
 use crate::settings::notices;
 use crate::settings::registration::{
-    insert_routing_keys, EDITOR_NAV_NOTICE, INSERT_ROUTING_NOTICE, NOTICE_PENDING, NOTICE_STATE,
-    PANEL_PRESET_NOTICE,
+    minor_notice_keys, EDITOR_NAV_NOTICE, ENGINE_INSERT_REMOVED_NOTICE, GODOT_UNDO_STORED_NOTICE,
+    INSERT_ROUTING_NOTICE, NOTICE_PENDING, NOTICE_STATE, PANEL_PRESET_NOTICE,
 };
-use crate::settings::ProjectVimrc;
+use crate::settings::{ProjectVimrc, ENGINE_INSERT, GODOT_UNDO};
 
 /// Ledger section of the contested-key notice: per project, the keys and
 /// the side each went to (`<C-o>:vim`).
@@ -142,9 +143,45 @@ fn upgrade_text(lines: &[String], file: &SethandlerFile) -> String {
 
 const UPGRADE_TOAST: &str = "GodotVim 2.0: some Vim keys now go to Godot. See Output.";
 
-/// Whether this minor owes the list: registration marked it pending and it
-/// was not shown on this minor yet.
-const fn upgrade_list_due(pending: bool, shown: bool) -> bool {
+const SWITCH_TOAST: &str = "GodotVim 2.1: a debug setting you stored has changed. See Output.";
+
+fn engine_insert_removed_text() -> String {
+    format!(
+        "GodotVim 2.1: Insert typing now always goes through Godot. {ENGINE_INSERT}, which your \
+         Editor Settings hold, is no longer read, and its :vimdebug command is gone. If Godot's \
+         undo goes wrong, \":vimdebug godotundo off\" is the switch to try. This is shown once \
+         per Godot version."
+    )
+}
+
+fn godot_undo_stored_text() -> String {
+    format!(
+        "GodotVim 2.1: Godot's undo and redo now move Vim's undo history by default. \
+         {GODOT_UNDO}, which your Editor Settings hold as \"off\" or \"shadow\", keeps the 2.0 \
+         handling. \":vimdebug godotundo on\" tries the new one until you close the editor; \
+         to keep it, set the setting to \"on\". This is shown once per Godot version."
+    )
+}
+
+/// The stored debug settings' notices still to show, given the ledger's
+/// flags at (section, key).
+fn switch_notices_due(
+    (pending_key, shown_key): &(String, String),
+    flag: impl Fn(&str, &str) -> bool,
+) -> Vec<&'static str> {
+    [ENGINE_INSERT_REMOVED_NOTICE, GODOT_UNDO_STORED_NOTICE]
+        .into_iter()
+        .filter(|section| minor_notice_due(flag(section, pending_key), flag(section, shown_key)))
+        .collect()
+}
+
+fn minor_flag(section: &str, key: &str) -> bool {
+    notices::get(section, key).is_some_and(|v| v.try_to::<bool>().unwrap_or(false))
+}
+
+/// Whether this minor owes a notice kept per minor: registration marked it
+/// pending and it was not shown on this minor yet.
+const fn minor_notice_due(pending: bool, shown: bool) -> bool {
     pending && !shown
 }
 
@@ -346,8 +383,12 @@ impl GodotVimCore {
 
     pub(super) fn write_key_notices(&mut self) {
         self.key_notice_flush_queued = false;
-        if let Some(shown_key) = self.upgrade_list_unsaved.take() {
-            notices::set(INSERT_ROUTING_NOTICE, &shown_key, &true.to_variant());
+        let minor = std::mem::take(&mut self.minor_notices_unsaved);
+        if !minor.is_empty() {
+            let (_, shown_key) = minor_notice_keys();
+            for section in minor {
+                notices::set(section, &shown_key, &true.to_variant());
+            }
         }
         let unsaved = self.key_notices.take_unsaved();
         if unsaved.is_empty() {
@@ -369,12 +410,9 @@ impl GodotVimCore {
         if self.upgrade_list_done || notices::started_to_export() {
             return;
         }
-        let (pending_key, shown_key) = insert_routing_keys();
-        let flag = |key: &str| {
-            notices::get(INSERT_ROUTING_NOTICE, key)
-                .is_some_and(|v| v.try_to::<bool>().unwrap_or(false))
-        };
-        if !upgrade_list_due(flag(&pending_key), flag(&shown_key)) {
+        let (pending_key, shown_key) = minor_notice_keys();
+        let flag = |key: &str| minor_flag(INSERT_ROUTING_NOTICE, key);
+        if !minor_notice_due(flag(&pending_key), flag(&shown_key)) {
             self.upgrade_list_done = true;
             return;
         }
@@ -404,7 +442,37 @@ impl GodotVimCore {
                     .done();
             }
         }
-        self.upgrade_list_unsaved = Some(shown_key);
+        self.minor_notices_unsaved.push(INSERT_ROUTING_NOTICE);
+        self.queue_notice_flush();
+    }
+
+    /// What became of a debug setting the user stored, once per Godot minor.
+    /// At a key, with a deferred write, as
+    /// [`show_upgrade_list`](Self::show_upgrade_list) is.
+    pub(super) fn show_stored_switch_notices(&mut self) {
+        if self.switch_notices_done || notices::started_to_export() {
+            return;
+        }
+        self.switch_notices_done = true;
+        let due = switch_notices_due(&minor_notice_keys(), minor_flag);
+        if due.is_empty() {
+            return;
+        }
+        for &section in &due {
+            let text = if section == ENGINE_INSERT_REMOVED_NOTICE {
+                engine_insert_removed_text()
+            } else {
+                godot_undo_stored_text()
+            };
+            godot_warn!("{text}");
+        }
+        if let Some(mut toaster) = EditorInterface::singleton().get_editor_toaster() {
+            toaster
+                .push_toast_ex(SWITCH_TOAST)
+                .severity(Severity::WARNING)
+                .done();
+        }
+        self.minor_notices_unsaved.extend(due);
         self.queue_notice_flush();
     }
 }
@@ -412,6 +480,10 @@ impl GodotVimCore {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::controller::undo_route::GodotUndoMode;
+    use crate::settings::registration::{
+        minor_notice_keys_for, stored_switch_notices, SETTINGS_REVISION,
+    };
     use vim_core::keymap::KeyEvent;
 
     fn preset_keys() -> Vec<EditorKey> {
@@ -607,18 +679,105 @@ mod tests {
             .find("self.show_upgrade_list();")
             .expect("called per key");
         assert!(shown < route.find("controller.process_cycle(").expect("the pass"));
-        assert!(!production(include_str!("attach.rs")).contains("show_upgrade_list"));
+        assert!(route.contains("self.show_stored_switch_notices();"));
+        let attach = production(include_str!("attach.rs"));
         let own = production(include_str!("notice.rs"));
-        let show = &own[own.find("fn show_upgrade_list(").expect("show")..];
-        let show = &show[..show.find("\n    }\n").expect("end")];
-        assert!(!show.contains("notices::set("), "{show}");
+        for name in ["show_upgrade_list", "show_stored_switch_notices"] {
+            assert!(!attach.contains(name));
+            let show = &own[own.find(&format!("fn {name}(")).expect(name)..];
+            let show = &show[..show.find("\n    }\n").expect("end")];
+            assert!(!show.contains("notices::set("), "{show}");
+        }
+    }
+
+    /// What one user's config dir holds: the ledger all Godot minors share,
+    /// and each minor's stored revision.
+    #[derive(Default)]
+    struct Profile {
+        ledger: std::collections::HashSet<(String, String)>,
+        revisions: std::collections::HashMap<String, i64>,
+    }
+
+    impl Profile {
+        /// An editor start on `minor` and a key typed: the notices shown.
+        fn start(
+            &mut self,
+            minor: &str,
+            engine_insert: bool,
+            godot_undo: &str,
+        ) -> Vec<&'static str> {
+            let keys = minor_notice_keys_for(minor);
+            // 2.0 left every minor at revision 3.
+            let revision = self.revisions.entry(minor.to_owned()).or_insert(3);
+            for section in
+                stored_switch_notices(*revision, engine_insert, GodotUndoMode::parse(godot_undo))
+            {
+                self.ledger.insert((section.to_owned(), keys.0.clone()));
+            }
+            *revision = SETTINGS_REVISION;
+            let due = switch_notices_due(&keys, |section, key| {
+                self.ledger.contains(&(section.to_owned(), key.to_owned()))
+            });
+            for &section in &due {
+                self.ledger.insert((section.to_owned(), keys.1.clone()));
+            }
+            due
+        }
+    }
+
+    #[test]
+    fn a_stored_engine_insert_is_answered_once_per_minor() {
+        let mut user = Profile::default();
+        assert_eq!(user.start("4.6", true, ""), [ENGINE_INSERT_REMOVED_NOTICE]);
+        assert!(user.start("4.6", true, "").is_empty(), "a second start");
+        assert_eq!(user.start("4.7", true, ""), [ENGINE_INSERT_REMOVED_NOTICE]);
+        assert!(user.start("4.7", true, "").is_empty());
+        // Stored false, or absent.
+        assert!(user.start("4.8", false, "").is_empty());
+    }
+
+    #[test]
+    fn a_stored_godot_undo_that_keeps_the_old_handling_is_named_once() {
+        for word in ["off", "shadow"] {
+            let mut user = Profile::default();
+            assert_eq!(user.start("4.6", false, word), [GODOT_UNDO_STORED_NOTICE]);
+            assert!(user.start("4.6", false, word).is_empty(), "{word}");
+        }
+        for word in ["on", "", "other"] {
+            assert!(Profile::default().start("4.6", false, word).is_empty());
+        }
+        assert_eq!(
+            Profile::default().start("4.6", true, "shadow"),
+            [ENGINE_INSERT_REMOVED_NOTICE, GODOT_UNDO_STORED_NOTICE]
+        );
+    }
+
+    #[test]
+    fn the_stored_switch_texts_name_the_setting_and_the_undo_switch() {
+        let removed = engine_insert_removed_text();
+        for needle in [
+            "Insert typing now always goes through Godot",
+            "plugins/GodotVim/debug/engine_insert",
+            "no longer read",
+            "\":vimdebug godotundo off\"",
+        ] {
+            assert!(removed.contains(needle), "{needle}: {removed}");
+        }
+        let undo = godot_undo_stored_text();
+        for needle in [
+            "move Vim's undo history by default",
+            "plugins/GodotVim/debug/godot_undo",
+            "keeps the 2.0 handling",
+        ] {
+            assert!(undo.contains(needle), "{needle}: {undo}");
+        }
     }
 
     #[test]
     fn the_upgrade_list_is_owed_once_per_minor() {
-        assert!(upgrade_list_due(true, false));
-        assert!(!upgrade_list_due(true, true));
-        assert!(!upgrade_list_due(false, false), "a fresh install");
+        assert!(minor_notice_due(true, false));
+        assert!(!minor_notice_due(true, true));
+        assert!(!minor_notice_due(false, false), "a fresh install");
     }
 
     #[test]

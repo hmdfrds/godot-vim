@@ -691,6 +691,7 @@ impl GodotVimCore {
         }
         self.routed_event = Some(event.clone());
         self.show_upgrade_list();
+        self.show_stored_switch_notices();
 
         let typed = crate::controller::bindings::Combo::of_typed(key_event);
         let keys = self

@@ -227,7 +227,6 @@ impl<H: SyncHost> Drop for Entry<'_, H> {
             return;
         }
         if !std::thread::panicking() {
-            super::typist::apply(self.session);
             read_back(self.session);
             saved_point_landing(self.session);
             end_compare(self.session);
@@ -294,8 +293,6 @@ pub(crate) fn begin_entry<H: SyncHost>(
     entry.pull_reads = super::perf::counts().text_reads - reads;
     // A node the pull made holds the text only until the entry edits.
     super::undo_route::write_label(&mut entry);
-    // After an attach the session set the typist from the capabilities.
-    super::typist::apply(&mut entry);
     if let Some(edit) = entry.pulled.edit {
         if matches!(edit.class, EditClass::GodotUndo | EditClass::GodotRedo) {
             log::debug!(

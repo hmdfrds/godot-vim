@@ -91,15 +91,13 @@ pub(crate) const VIM_KEYS_PRIORITY: &str = "plugins/GodotVim/input/vim_keys_prio
 /// Android only: the Back key and gesture back act as Esc.
 pub(crate) const BACK_AS_ESCAPE: &str = "plugins/GodotVim/input/back_as_escape";
 
-/// Hidden (never registered, so not in the inspector): the engine types
-/// Insert mode, as 1.x did, instead of Godot. For 2.0.x triage only, set
-/// from a script; stored per Godot minor, as every Editor Setting is.
-/// `:vimdebug engineinsert` overrides it for the editor run.
+/// Read by 2.0 only: the engine typed Insert mode. Left in place for a user
+/// who goes back; see `registration::ENGINE_INSERT_REMOVED_NOTICE`.
 pub(crate) const ENGINE_INSERT: &str = "plugins/GodotVim/debug/engine_insert";
 
-/// Hidden, as `ENGINE_INSERT` is: what Godot's own undo and redo do to
-/// Vim's undo history, `off`, `shadow` or `on`. Unset is `on`.
-/// `:vimdebug godotundo` overrides it for the editor run.
+/// Hidden (never registered, so not in the inspector): what Godot's own undo
+/// and redo do to Vim's undo history, `off`, `shadow` or `on`. Unset is
+/// `on`. `:vimdebug godotundo` overrides it for the editor run.
 pub(crate) const GODOT_UNDO: &str = "plugins/GodotVim/debug/godot_undo";
 
 // ─────────────────────────────────────────────────────────────────────────────

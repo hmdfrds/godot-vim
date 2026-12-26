@@ -93,7 +93,6 @@ those, the replay stops with the message.
 | Replace mode (no pairs at all) | `dot-replace`, `ht-replace-dot` |
 | several carets, Godot's or Vim's | `ht-carets-dot`, `multicursor-alt-click` |
 | Visual-block insert | `block-insert` |
-| everything, under `--profile engine-insert` | all |
 
 ## What a replay holds
 

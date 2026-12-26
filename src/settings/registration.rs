@@ -22,6 +22,7 @@ use godot::prelude::*;
 use godot::register::info::PropertyHint;
 
 use super::{defaults, keys};
+use crate::controller::undo_route::GodotUndoMode;
 
 /// Register all GodotVim settings into `EditorSettings`.
 ///
@@ -193,8 +194,9 @@ pub(crate) fn register_all(settings: &mut EditorSettings) {
     );
 
     // The ledger first: a revision bumped without it would lose a notice.
-    // Revision 3 changes no key: a user who goes back to 1.11 keeps every
-    // setting, and 1.11 leaves a stored revision above its own alone.
+    // Revisions 3 and 4 change no key: a user who goes back to 1.11 or 2.0
+    // keeps every setting, and those leave a stored revision above their own
+    // alone.
     let owe = |due: bool, section: &str| {
         !due || super::notices::set(section, NOTICE_STATE, &NOTICE_PENDING.to_variant())
     };
@@ -206,13 +208,18 @@ pub(crate) fn register_all(settings: &mut EditorSettings) {
         editor_nav_notice_due(existing_user, revision),
         EDITOR_NAV_NOTICE,
     );
+    let (pending_here, _) = minor_notice_keys();
     let routing_ok = !insert_routing_list_due(existing_user, revision)
-        || super::notices::set(
-            INSERT_ROUTING_NOTICE,
-            &insert_routing_keys().0,
-            &true.to_variant(),
-        );
-    if revision < SETTINGS_REVISION && panel_ok && editor_ok && routing_ok {
+        || super::notices::set(INSERT_ROUTING_NOTICE, &pending_here, &true.to_variant());
+    let switches_ok = stored_switch_notices(
+        revision,
+        stored::<bool>(settings, keys::ENGINE_INSERT) == Some(true),
+        stored::<GString>(settings, keys::GODOT_UNDO)
+            .and_then(|word| GodotUndoMode::parse(&word.to_string())),
+    )
+    .into_iter()
+    .all(|section| super::notices::set(section, &pending_here, &true.to_variant()));
+    if revision < SETTINGS_REVISION && panel_ok && editor_ok && routing_ok && switches_ok {
         settings.set_setting(keys::SETTINGS_REVISION, &SETTINGS_REVISION.to_variant());
     }
 
@@ -241,7 +248,9 @@ pub(crate) fn register_all(settings: &mut EditorSettings) {
 /// - 2: Panel keys moved behind `panelmap preset`.
 /// - 3: Panel keys stopped acting inside the script editor; in Normal mode
 ///   they reach it as engine mappings.
-const SETTINGS_REVISION: i64 = 3;
+/// - 4: `ENGINE_INSERT` is no longer read, and Godot's undo moves Vim's undo
+///   history by default.
+pub(crate) const SETTINGS_REVISION: i64 = 4;
 
 /// The revision whose upgraders are told that panel keys are now opt-in.
 const PANEL_PRESET_CHANGED_IN: i64 = 2;
@@ -254,12 +263,20 @@ const EDITOR_NAV_CHANGED_IN: i64 = 3;
 /// now take from Vim.
 const INSERT_ROUTING_CHANGED_IN: i64 = 3;
 
+/// The revision whose upgraders are told what became of a debug setting they
+/// stored.
+const STORED_SWITCHES_CHANGED_IN: i64 = 4;
+
 /// The notice ledger's section for that notice (see [`super::notices`]).
 pub(crate) const PANEL_PRESET_NOTICE: &str = "panel_preset";
 /// The ledger section of the upgrade list. Unlike the other notices it is
 /// kept per Godot minor: each minor has its own Editor Settings file, and
 /// so its own shortcuts (`editor_settings-4.X.tres`).
 pub(crate) const INSERT_ROUTING_NOTICE: &str = "insert_routing_2_0";
+/// The ledger sections of the stored debug settings' notices, per Godot minor
+/// as the upgrade list is.
+pub(crate) const ENGINE_INSERT_REMOVED_NOTICE: &str = "engine_insert_removed";
+pub(crate) const GODOT_UNDO_STORED_NOTICE: &str = "godot_undo_stored_mode";
 /// The ledger section of the script editor notice.
 pub(crate) const EDITOR_NAV_NOTICE: &str = "editor_nav_detach";
 /// The ledger key that holds a notice's state.
@@ -289,16 +306,46 @@ const fn insert_routing_list_due(existing_user: bool, revision: i64) -> bool {
     existing_user && revision < INSERT_ROUTING_CHANGED_IN
 }
 
-/// The ledger keys of the upgrade list for `minor` ("4.6"): owed, shown.
-fn insert_routing_keys_for(minor: &str) -> (String, String) {
+/// The notices this registration owes, on this Godot minor, for the debug
+/// settings its Editor Settings hold.
+pub(crate) fn stored_switch_notices(
+    revision: i64,
+    engine_insert: bool,
+    godot_undo: Option<GodotUndoMode>,
+) -> Vec<&'static str> {
+    if revision >= STORED_SWITCHES_CHANGED_IN {
+        return Vec::new();
+    }
+    let keeps_old_undo = matches!(godot_undo, Some(GodotUndoMode::Off | GodotUndoMode::Shadow));
+    [
+        (engine_insert, ENGINE_INSERT_REMOVED_NOTICE),
+        (keeps_old_undo, GODOT_UNDO_STORED_NOTICE),
+    ]
+    .into_iter()
+    .filter_map(|(owed, section)| owed.then_some(section))
+    .collect()
+}
+
+/// The user's own value at `key`, past any project override (see
+/// [`seed_default`]); `None` when missing or of another type.
+fn stored<T: FromGodot>(settings: &EditorSettings, key: &str) -> Option<T> {
+    settings
+        .has_setting(key)
+        .then(|| settings.get(key).try_to::<T>().ok())
+        .flatten()
+}
+
+/// The ledger keys of a notice kept per Godot minor, for `minor` ("4.6"):
+/// owed, shown.
+pub(crate) fn minor_notice_keys_for(minor: &str) -> (String, String) {
     (format!("pending_{minor}"), format!("shown_{minor}"))
 }
 
-/// [`insert_routing_keys_for`] the running Godot.
-pub(crate) fn insert_routing_keys() -> (String, String) {
+/// [`minor_notice_keys_for`] the running Godot.
+pub(crate) fn minor_notice_keys() -> (String, String) {
     let info = godot::classes::Engine::singleton().get_version_info();
     let part = |key: &str| info.get(key).map_or(0, |v| v.try_to::<i64>().unwrap_or(0));
-    insert_routing_keys_for(&format!("{}.{}", part("major"), part("minor")))
+    minor_notice_keys_for(&format!("{}.{}", part("major"), part("minor")))
 }
 
 /// Whether the settings hold any GodotVim key or the revision key. Godot
@@ -524,9 +571,9 @@ fn add_property_info(
 #[cfg(test)]
 mod tests {
     use super::{
-        editor_nav_notice_due, insert_routing_keys_for, insert_routing_list_due, is_untouched,
-        legacy_defaults, panel_notice_due, EDITOR_NAV_CHANGED_IN, INSERT_ROUTING_CHANGED_IN,
-        PANEL_PRESET_CHANGED_IN, SETTINGS_REVISION,
+        editor_nav_notice_due, insert_routing_list_due, is_untouched, legacy_defaults,
+        minor_notice_keys_for, panel_notice_due, EDITOR_NAV_CHANGED_IN, INSERT_ROUTING_CHANGED_IN,
+        PANEL_PRESET_CHANGED_IN, SETTINGS_REVISION, STORED_SWITCHES_CHANGED_IN,
     };
 
     #[test]
@@ -559,9 +606,11 @@ mod tests {
         const { assert!(PANEL_PRESET_CHANGED_IN <= SETTINGS_REVISION) };
         const { assert!(EDITOR_NAV_CHANGED_IN <= SETTINGS_REVISION) };
         const { assert!(INSERT_ROUTING_CHANGED_IN <= SETTINGS_REVISION) };
-        assert_eq!(SETTINGS_REVISION, 3);
+        const { assert!(STORED_SWITCHES_CHANGED_IN <= SETTINGS_REVISION) };
+        assert_eq!(SETTINGS_REVISION, 4);
         assert_eq!(EDITOR_NAV_CHANGED_IN, 3);
         assert_eq!(INSERT_ROUTING_CHANGED_IN, 3);
+        assert_eq!(STORED_SWITCHES_CHANGED_IN, 4);
     }
 
     #[test]
@@ -575,15 +624,12 @@ mod tests {
 
     /// Each minor has its own Editor Settings file, so its own keys.
     #[test]
-    fn the_upgrade_list_keys_are_per_godot_minor() {
+    fn the_minor_notice_keys_are_per_godot_minor() {
         assert_eq!(
-            insert_routing_keys_for("4.6"),
+            minor_notice_keys_for("4.6"),
             ("pending_4.6".to_owned(), "shown_4.6".to_owned())
         );
-        assert_ne!(
-            insert_routing_keys_for("4.5"),
-            insert_routing_keys_for("4.6")
-        );
+        assert_ne!(minor_notice_keys_for("4.5"), minor_notice_keys_for("4.6"));
     }
 
     #[test]

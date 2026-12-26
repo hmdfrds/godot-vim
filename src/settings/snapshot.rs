@@ -167,9 +167,6 @@ pub(crate) struct SettingsSnapshot {
     pub(crate) vim_keys_priority: bool,
     /// `plugins/GodotVim/input/back_as_escape`, read on Android only.
     pub(crate) back_as_escape: bool,
-    /// The hidden `plugins/GodotVim/debug/engine_insert`, see
-    /// [`crate::controller::typist`].
-    pub(crate) engine_insert: bool,
     /// The hidden `plugins/GodotVim/debug/godot_undo`, see
     /// [`crate::controller::undo_route`]. `None`: unset or not a mode.
     pub(crate) godot_undo: Option<crate::controller::undo_route::GodotUndoMode>,
@@ -327,7 +324,6 @@ impl SettingsSnapshot {
             filetype_plugin: true,
             vim_keys_priority: true,
             back_as_escape: true,
-            engine_insert: false,
             godot_undo: None,
             code_complete_enabled: true,
             line_number_mode: LineNumberMode::Hybrid,
