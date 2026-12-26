@@ -607,9 +607,106 @@ fn confirm_prompt_godot_undo() {
     assert_eq!(h.undo_counters(), hit(1));
 }
 
+/// `:m` is one change of two nodes and one Godot step: Godot's undo lands on
+/// the node before both.
+#[test]
+fn godot_undo_of_a_move_lands() {
+    let mut h = attached("a\nb\nc");
+    h.feed("x");
+    let before = h.current_node();
+    h.feed(":m+1<CR>");
+    assert_eq!(h.text(), "b\n\nc");
+    let moved = h.current_node().0;
+    let info = |h: &Harness, node| h.engine().undo_tree().node_info(node).expect("a node");
+    assert!(info(&h, moved).joined());
+    let first = info(&h, moved).parent().expect("a parent");
+    assert!(info(&h, first).goes_on() && !h.journal().names(first));
+
+    undo_unpulled(&mut h);
+    let live = h.editor().get_text();
+    let version = h.editor().get_version();
+    let outcome = classify(
+        h.journal(),
+        h.engine().undo_tree(),
+        h.undo_store(),
+        &h.agreed_text(),
+        &live,
+        version,
+    );
+    let land = Outcome::Land {
+        node: before.0,
+        seq: before.1,
+        checked: true,
+    };
+    assert_eq!(outcome, land);
+    h.pull_signal();
+    assert_eq!(h.text(), "\nb\nc");
+    assert_eq!(h.undo_counters(), hit(1));
+}
+
+/// Vim's `u` of a `:m` walks two nodes where Godot has one step.
+#[test]
+fn u_of_a_move_is_native_eligible() {
+    let mut h = attached("a\nb\nc");
+    h.feed("x:m+1<CR>");
+    h.feed("u");
+    assert_eq!(h.text(), "\nb\nc");
+    assert_eq!(h.undo_counters().native_eligible, 1);
+}
+
+/// `:undojoin` in a mapping makes one change of two Godot steps. Godot's undo
+/// of the second stops inside the change, where no Vim command goes.
+#[test]
+fn godot_undo_inside_a_change_is_a_miss() {
+    let mut engine = VimEngine::new();
+    let _ = crate::config::source_text(&mut engine, "nnoremap Q :undojoin<CR>x");
+    let mut h = Harness::with_engine(engine, "abc def");
+    h.attach_pull();
+    h.feed("xQ");
+    assert_eq!(h.text(), "c def");
+    let joined = h.current_node().0;
+    let tree = h.engine().undo_tree();
+    assert!(tree.node_info(joined).is_some_and(|n| n.joined()));
+
+    h.godot_undo();
+    assert_eq!(h.text(), "bc def");
+    let expected = UndoCounters {
+        route_miss: 1,
+        ..UndoCounters::default()
+    };
+    assert_eq!(h.undo_counters(), expected);
+    assert_ne!(h.current_node().0, joined, "recorded as a new node");
+
+    for text in ["c def", "abc def"] {
+        h.feed("u");
+        assert_eq!(h.text(), text);
+    }
+    assert!(!h.journal().is_unsure());
+    assert_eq!(live_node(&h), Some(h.current_node().0));
+}
+
+/// The same inside the text of the second node, which would be a split of
+/// half a change.
+#[test]
+fn godot_undo_into_a_joined_node_is_a_miss() {
+    let mut engine = VimEngine::new();
+    let _ = crate::config::source_text(&mut engine, "nnoremap Q :undojoin<CR>Rfoo<Esc>");
+    let mut h = Harness::with_engine(engine, "abcdef");
+    h.attach_pull();
+    h.feed("xQ");
+    assert_eq!(h.text(), "fooef");
+    let expected = UndoCounters {
+        route_miss: 1,
+        ..UndoCounters::default()
+    };
+    h.godot_undo();
+    assert_eq!(h.undo_counters(), expected, "{}", h.text());
+}
+
 /// Insert `<C-o>` leaves no undo group open: what was typed is a node by
 /// then. Godot's undo in the one-shot Normal is classified like any other,
-/// and so is the next one after `<Esc>`.
+/// and so is the next one after `<Esc><Esc>`: the first `<Esc>` cancels the
+/// command and Insert goes on (`edit.c` `edit()`, `restart_edit`).
 #[test]
 fn ctrl_o_godot_undo_is_classified() {
     let mut h = Harness::godot_typing("abc def");
@@ -622,10 +719,33 @@ fn ctrl_o_godot_undo_is_classified() {
     assert_eq!(h.text(), "bc def");
     assert_eq!(h.undo_counters(), hit(1));
 
-    h.type_keys("<Esc>");
+    h.type_keys("<Esc><Esc>");
     h.godot_undo();
     assert_eq!(h.text(), "abc def");
     assert_eq!(h.undo_counters(), hit(2));
+}
+
+/// After one `<Esc>` Insert goes on with a group open: Godot's undo belongs to
+/// that session, and what it took back is the session's change.
+#[test]
+fn ctrl_o_esc_godot_undo_stays_in_insert() {
+    let mut h = Harness::godot_typing("abc def");
+    h.attach_pull();
+    h.type_keys("xif<C-o><Esc>");
+    assert!(h.mode().is_insert());
+    assert!(h.engine().undo_tree().has_pending_group());
+
+    h.godot_undo();
+    assert_eq!(h.text(), "bc def");
+    assert!(h.mode().is_insert());
+    assert_eq!(h.undo_counters(), UndoCounters::default());
+
+    h.type_keys("<Esc>");
+    for text in ["fbc def", "bc def", "abc def"] {
+        h.feed("u");
+        assert_eq!(h.text(), text);
+    }
+    assert_eq!(h.orphaned_undo_groups(), 0);
 }
 
 /// With an undo group open the change belongs to the open session: nothing

@@ -3041,9 +3041,10 @@ inoremap jk <Esc>
             "nnoremap x :let mapleader=\",\"<Bar><Cmd>m<CR><C-u>",
             "nnoremap x <Cmd>let mapleader=\",\"<Bar>",
             "vnoremap x :set langremap<Bar>",
-            "nnoremap x yi':1set langremap<Home>:",
+            "nnoremap x yi':1!ls<Home>:",
         ]);
         assert_all_kept(&[
+            "nnoremap x yi':1set langremap<Home>:",
             "nnoremap x :%s//g<Left><Left>",
             "nnoremap x :e<Space>",
             "nnoremap x :ls<CR>:b<Space>",
@@ -3065,8 +3066,8 @@ inoremap jk <Esc>
             "cnoremap x so f<Home><Del>",
             "cnoremap x set langmap=q:<Home><Del>",
             "cnoremap x let mapleader=\",\"<Home><Del>",
-            "cnoremap x ,1let mapleader=\",\"",
-            "cnoremap x ,1nnoremap y Z",
+            "cnoremap x ,1!ls",
+            "cnoremap x ,1so f",
             "cnoremap <CR> <Home>so f<CR>",
             "noremap! x so f<Home><Del>",
         ]);
@@ -3077,6 +3078,11 @@ inoremap jk <Esc>
             "cnoremap <C-b> <Left>",
             "cnoremap jj <Esc>",
             "cnoremap <C-x> <C-u>noh",
+        ]);
+        // `:let` and `:nnoremap` refuse a range (E481).
+        assert_all_kept(&[
+            "cnoremap x ,1let mapleader=\",\"",
+            "cnoremap x ,1nnoremap y Z",
         ]);
     }
 
@@ -3089,7 +3095,6 @@ inoremap jk <Esc>
             "cnoremap <Tab> lrm",
             "cnoremap <Tab> mapleader=\",\"<CR>",
             "cnoremap x ar !echo hi<CR>",
-            "cnoremap x alet mapleader=\",\"<CR>",
             "cnoremap x let mapleader=\",\"<Bar>",
             "cnoremap x t mapleader=\",\"<Bar>le",
         ]);
@@ -3098,6 +3103,7 @@ inoremap jk <Esc>
             "cnoremap <C-x> %s//g<Left><Left>",
             "cnoremap <C-l> <C-u>",
             "cnoremap W w",
+            "cnoremap x alet mapleader=\",\"<CR>",
             "noremap! jk <Esc>",
         ]);
     }

@@ -745,8 +745,8 @@ checksum = "0b928f33d975fc6ad9f86c8f283853ad26bdd5b10b7f1542aa2fa15e2289105a"
 
 [[package]]
 name = "vim-core"
-version = "0.11.0"
-source = "git+https://github.com/hmdfrds/vim-core.git?tag=v0.11.0#c0b358a986f7705cd26232772f272382d2885f23"
+version = "0.12.0-rc.2"
+source = "git+https://github.com/hmdfrds/vim-core.git?tag=v0.12.0-rc.2#a5cacb721cfa61764dcb122d73e9557e385b347f"
 dependencies = [
  "ahash",
  "arrayvec",
@@ -770,7 +770,7 @@ dependencies = [
 [[package]]
 name = "vim-regex"
 version = "0.1.0"
-source = "git+https://github.com/hmdfrds/vim-core.git?tag=v0.11.0#c0b358a986f7705cd26232772f272382d2885f23"
+source = "git+https://github.com/hmdfrds/vim-core.git?tag=v0.12.0-rc.2#a5cacb721cfa61764dcb122d73e9557e385b347f"
 dependencies = [
  "ahash",
  "aho-corasick",
@@ -782,7 +782,7 @@ dependencies = [
 [[package]]
 name = "vim-text"
 version = "0.1.0"
-source = "git+https://github.com/hmdfrds/vim-core.git?tag=v0.11.0#c0b358a986f7705cd26232772f272382d2885f23"
+source = "git+https://github.com/hmdfrds/vim-core.git?tag=v0.12.0-rc.2#a5cacb721cfa61764dcb122d73e9557e385b347f"
 dependencies = [
  "arrayvec",
  "bitflags",

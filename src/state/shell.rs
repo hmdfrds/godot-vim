@@ -30,6 +30,7 @@ pub(crate) struct ShellState {
     synced_indent: Option<Indent>,
     typist: crate::controller::typist::TypistSwitch,
     godot_undo: crate::controller::undo_route::GodotUndoSwitch,
+    undo_clock: super::undo_clock::UndoClock,
     trace: crate::controller::trace::Trace,
 }
 
@@ -47,6 +48,7 @@ impl Default for ShellState {
             synced_indent: None,
             typist: crate::controller::typist::TypistSwitch::default(),
             godot_undo: crate::controller::undo_route::GodotUndoSwitch::default(),
+            undo_clock: super::undo_clock::UndoClock::default(),
             trace: crate::controller::trace::Trace::default(),
         }
     }
@@ -69,6 +71,11 @@ impl ShellState {
 
     pub(crate) fn godot_undo_mut(&mut self) -> &mut crate::controller::undo_route::GodotUndoSwitch {
         &mut self.godot_undo
+    }
+
+    /// The time of undo nodes, one for all buffers.
+    pub(crate) fn undo_clock_mut(&mut self) -> &mut super::undo_clock::UndoClock {
+        &mut self.undo_clock
     }
 
     /// `:vimdebug trace`'s ring, kept across tab switches.

@@ -23,10 +23,14 @@ use crate::controller::sync::{
 };
 use crate::controller::view::{self, PointerEvent, Route};
 use crate::state::sync::{HostSync, SyncRecord};
+use crate::state::undo_clock::WallTime;
 use crate::state::ShellState;
 use crate::testing::MockTextEdit;
 
 const EDITOR_ID: i64 = 1;
+
+/// A local midnight, in Unix seconds.
+const MIDNIGHT: u64 = 1_766_600_000;
 
 /// Godot's own CodeEdit pairs (`code_edit.cpp`, constructor).
 pub(crate) const GODOT_PAIRS: &[(&str, &str)] =
@@ -79,6 +83,8 @@ struct MockHost {
     /// Panic where the next text change would be applied: the engine has
     /// answered and Godot has not been written.
     panic_before_commit: bool,
+    /// The system's time; the day starts at [`MIDNIGHT`].
+    unix_time: u64,
 }
 
 impl MockHost {
@@ -110,6 +116,7 @@ impl MockHost {
             name_changes: 0,
             pass_undo: crate::effects::pass_undo::PassUndo::default(),
             panic_before_commit: false,
+            unix_time: MIDNIGHT + 9 * 3600,
         }
     }
 
@@ -520,6 +527,13 @@ impl SyncHost for MockHost {
 
     fn begin_undo_entry(&mut self) {
         self.state.buffer(Self::editor_id()).begin_undo_entry();
+    }
+
+    fn wall_time(&self) -> WallTime {
+        WallTime {
+            unix: self.unix_time,
+            of_day: (self.unix_time - MIDNIGHT) % (24 * 3600),
+        }
     }
 
     fn agreed_version(&self) -> u32 {
@@ -1232,6 +1246,16 @@ impl Harness {
 
     pub(crate) fn undo_counters(&self) -> crate::state::undo_journal::UndoCounters {
         self.journal().counters
+    }
+
+    /// The system's time, in seconds since midnight.
+    pub(crate) fn set_time(&mut self, of_day: u64) {
+        self.session.host_mut().unix_time = MIDNIGHT + of_day;
+    }
+
+    /// The text of the last agreement, which the current node holds.
+    pub(crate) fn agreed_text(&self) -> String {
+        self.session.host().text_cache.clone()
     }
 
     /// The label of Godot's live version.

@@ -13,7 +13,7 @@ use crate::types::MatchRange;
 const STEP_DESC_MAX_LEN: usize = 60;
 
 /// The `:vimdebug` subcommands that touch only the shell state
-/// (`engineinsert`, `godotundo`, `trace`), answered by the host itself: the
+/// (`clock`, `engineinsert`, `godotundo`, `trace`), answered by the host itself: the
 /// result, and a dump for the Output panel. `None` for any other command
 /// line. `editor` is the attached editor, whose counters `godotundo` shows.
 pub(crate) fn answer_host_command(
@@ -25,6 +25,7 @@ pub(crate) fn answer_host_command(
     let rest = cmd.trim().strip_prefix("vimdebug ")?.trim_start();
     let (word, arg) = rest.split_once(' ').unwrap_or((rest, ""));
     let answer = match word {
+        "clock" => state.undo_clock_mut().command(arg).map(|msg| (msg, None)),
         "engineinsert" => super::typist::command(state, arg).map(|msg| (msg, None)),
         "godotundo" => super::undo_route::command(state, editor, arg).map(|msg| (msg, None)),
         "trace" => super::trace::command(state.trace_mut(), arg),

@@ -230,7 +230,9 @@ fn a_pass_without_a_change_opens_no_operation() {
 /// undo on both sides (edit.c `edit()` sets `arrow_used` when Insert
 /// restarts, getchar.c `may_sync_undo()`); the keys of a register or of
 /// `:normal` are not typed and sync nothing; an undo in a replay first
-/// commits what the replay did (undo.c `u_undo()`, `undo_time()`).
+/// commits what the replay did (undo.c `u_undo()`, `undo_time()`). `g-` goes
+/// to the change before by number, also one left behind on another branch
+/// (`undo_time()`).
 #[test]
 fn each_stream_undoes_and_redoes_in_vims_steps() {
     // (keys, the text after them and after each u)
@@ -259,7 +261,7 @@ fn each_stream_undoes_and_redoes_in_vims_steps() {
         ("3iab<Esc>", &["ababababcdef", "abcdef"]),
         ("qqxxuq", &["bcdef", "abcdef"]),
         ("qqxxuq@q", &["bcdef", "abcdef"]),
-        ("xqqxg-q@q", &["bcdef", "abcdef"]),
+        ("xqqxg-q@q", &["cdef", "bcdef", "abcdef"]),
         ("qqxu<C-r>q@q", &["cdef", "bcdef", "abcdef"]),
         ("qqxq3@q", &["ef", "bcdef", "abcdef"]),
         ("qqxq:norm @q<CR>", &["cdef", "bcdef", "abcdef"]),

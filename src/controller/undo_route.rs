@@ -130,6 +130,9 @@ pub(crate) enum MissReason {
     /// The labels around the version are not a node and its parent, or their
     /// texts could not be checked.
     NoSplit,
+    /// Between two nodes of one Vim change (`:m`, `:undojoin`), where no
+    /// Vim command stops.
+    InsideChange,
     /// A mapping prefix waits for its next key.
     PendingMapping,
     /// The mode is neither Normal nor Operator-pending.
@@ -243,10 +246,16 @@ pub(crate) fn classify(
         if !alive(tree, &label) || !label.same_text(live) {
             return Outcome::Miss(MissReason::StaleLabel);
         }
-        let land = |checked| Outcome::Land {
-            node: label.node,
-            seq: label.seq,
-            checked,
+        let inside = tree.node_info(label.node).is_some_and(|n| n.goes_on());
+        let land = |checked| {
+            if inside {
+                return Outcome::Miss(MissReason::InsideChange);
+            }
+            Outcome::Land {
+                node: label.node,
+                seq: label.seq,
+                checked,
+            }
         };
         if journal.is_unsure() {
             return land(false);
@@ -275,7 +284,13 @@ pub(crate) fn classify(
         store,
         agreed,
     };
-    split(&history, version, lo, hi).map_or(Outcome::Miss(MissReason::NoSplit), Outcome::Split)
+    match split(&history, version, lo, hi) {
+        Some(split) if tree.node_info(split.node).is_some_and(|n| n.joined()) => {
+            Outcome::Miss(MissReason::InsideChange)
+        }
+        Some(split) => Outcome::Split(split),
+        None => Outcome::Miss(MissReason::NoSplit),
+    }
 }
 
 /// What the classifier reads.
@@ -362,7 +377,10 @@ fn count(counters: &mut UndoCounters, outcome: &Outcome) {
                 MissReason::StaleLabel => counters.label_miss += 1,
                 MissReason::LabelWrong => counters.label_wrong += 1,
                 MissReason::NoSplit => counters.split_miss += 1,
-                MissReason::NoLabel | MissReason::PendingMapping | MissReason::Mode => {}
+                MissReason::NoLabel
+                | MissReason::InsideChange
+                | MissReason::PendingMapping
+                | MissReason::Mode => {}
             }
         }
     }
@@ -495,7 +513,8 @@ pub(crate) fn end_entry<H: SyncHost>(session: &mut VimSession<H>) {
 /// Whether Godot's own undo or redo from `version` would have walked the
 /// same nodes as the Vim command did: the labels from there name exactly
 /// the nodes left (or entered), and end on the node the tree is on now, at
-/// a version Godot's stack still reaches.
+/// a version Godot's stack still reaches. A node inside a change may have no
+/// label: Godot then has one step for the change.
 fn native_eligible<H: SyncHost>(session: &VimSession<H>, walk: &Walk, version: u32) -> bool {
     if walk.mixed || walk.nodes.is_empty() {
         return false;
@@ -508,6 +527,8 @@ fn native_eligible<H: SyncHost>(session: &VimSession<H>, walk: &Walk, version: u
     if journal.is_unsure() {
         return false;
     }
+    let unlabelled =
+        |node: &NodeId| tree.node_info(*node).is_some_and(|n| n.goes_on()) && !journal.names(*node);
     let target = if walk.undo {
         if journal.label(version).map(|l| l.node) != walk.nodes.first().copied() {
             return false;
@@ -515,6 +536,7 @@ fn native_eligible<H: SyncHost>(session: &VimSession<H>, walk: &Walk, version: u
         let mut below = journal.below(version);
         let passed = walk.nodes[1..]
             .iter()
+            .filter(|node| !unlabelled(node))
             .all(|node| below.next().is_some_and(|(_, l)| l.node == *node));
         if !passed {
             return false;
@@ -523,7 +545,7 @@ fn native_eligible<H: SyncHost>(session: &VimSession<H>, walk: &Walk, version: u
     } else {
         let mut above = journal.above(version);
         let mut last = None;
-        for node in &walk.nodes {
+        for node in walk.nodes.iter().filter(|node| !unlabelled(node)) {
             last = above.next().filter(|(_, l)| l.node == *node);
             if last.is_none() {
                 return false;
@@ -581,6 +603,7 @@ mod tests {
             MissReason::StaleLabel,
             MissReason::LabelWrong,
             MissReason::NoSplit,
+            MissReason::InsideChange,
             MissReason::PendingMapping,
             MissReason::Mode,
         ] {
@@ -588,7 +611,7 @@ mod tests {
         }
         count(&mut counters, &Outcome::PreAttach);
         let expected = UndoCounters {
-            route_miss: 6,
+            route_miss: 7,
             label_miss: 1,
             label_wrong: 1,
             split_miss: 1,
