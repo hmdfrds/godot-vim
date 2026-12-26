@@ -264,19 +264,17 @@ fn shadow_mode_moves_nothing() {
     assert_eq!(h.text(), "c def");
 }
 
-/// The build's default is still shadow.
+/// With no setting and no command, Godot's undo moves the tree.
 #[test]
-fn the_default_mode_is_shadow() {
+fn the_default_mode_is_on() {
     let mut h = Harness::new("abc def");
     h.attach_pull();
-    assert_eq!(
-        h.shell_state_mut().godot_undo().mode(),
-        GodotUndoMode::Shadow
-    );
-    h.feed("xx");
-    let second = node(&h);
+    assert_eq!(h.shell_state_mut().godot_undo().mode(), GodotUndoMode::On);
+    h.feed("x");
+    let first = node(&h);
+    h.feed("x");
     h.godot_undo();
-    assert_eq!(h.engine().undo_tree().current_info().parent(), Some(second));
+    assert_eq!(node(&h), first);
 }
 
 // ── Modes and pending input ─────────────────────────────────────────────

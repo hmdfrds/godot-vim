@@ -3,11 +3,12 @@
 //! The journal (`state::undo_journal`) names each Godot text version by the
 //! undo node that holds its text. When Godot's own undo or redo arrives
 //! (Ctrl+Z, Edit > Undo), [`classify`] says where it landed in the tree: on a
-//! labelled node, between two of them, or nowhere known. In `on` a landing
-//! on a labelled node moves the tree there, as a typed `u` would, and a
-//! landing between a node and its parent cuts the node in the part Godot
-//! kept and the rest; every other answer is counted and the change recorded
-//! as a new node. Nothing here writes Godot's text or calls Godot's undo.
+//! labelled node, between two of them, or nowhere known. In `on`, the default,
+//! a landing on a labelled node moves the tree there, as a typed `u` would,
+//! and a landing between a node and its parent cuts the node in the part
+//! Godot kept and the rest; every other answer is counted and the change
+//! recorded as a new node. Nothing here writes Godot's text or calls Godot's
+//! undo.
 
 use vim_core::effects::Effect;
 use vim_core::execution::{ExternalEdit, ExternalEditKind, VimEngine, VimSession};
@@ -69,7 +70,7 @@ impl GodotUndoSwitch {
         match (self.session, self.stored) {
             (Some(mode), _) => (mode, "session"),
             (None, Some(mode)) => (mode, "setting"),
-            (None, None) => (GodotUndoMode::Shadow, "default"),
+            (None, None) => (GodotUndoMode::On, "default"),
         }
     }
 
@@ -894,7 +895,7 @@ mod tests {
     #[test]
     fn the_session_mode_wins_over_the_stored_one() {
         let mut switch = GodotUndoSwitch::default();
-        assert_eq!(switch.mode(), GodotUndoMode::Shadow);
+        assert_eq!(switch.mode(), GodotUndoMode::On);
         switch.stored = Some(GodotUndoMode::Off);
         assert_eq!(switch.mode(), GodotUndoMode::Off);
         switch.session = Some(GodotUndoMode::Shadow);

@@ -70,6 +70,7 @@ fn pulled_godot_edit_gets_the_time() {
 #[test]
 fn pulled_godot_undo_gets_the_time() {
     let mut h = attached_at(NINE, "abc");
+    h.feed(":vimdebug godotundo off<CR>");
     h.feed("x");
     h.set_time(NINE + 7);
     h.godot_undo();

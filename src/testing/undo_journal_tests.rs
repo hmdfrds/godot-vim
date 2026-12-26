@@ -534,7 +534,7 @@ fn native_steps_stop_at_godots_bottom() {
 /// One Godot operation whose net change is nothing, undone by Godot: the
 /// texts are equal, and the pull classifies it all the same. The node's
 /// stored change is empty, which checks nothing, so the landing counts as
-/// unchecked. Nothing else differs from a build that does not classify.
+/// unchecked. In shadow nothing else differs from off.
 #[test]
 fn equal_text_undo_is_classified() {
     let keys = |h: &mut Harness| {
@@ -544,6 +544,7 @@ fn equal_text_undo_is_classified() {
         h.godot_undo();
     };
     let mut h = attached("abc def");
+    h.feed(":vimdebug godotundo shadow<CR>");
     keys(&mut h);
     let expected = UndoCounters {
         label_hit: 1,
@@ -1007,6 +1008,7 @@ fn shadow_mode_records_like_2_0() {
         h.godot_undo();
     };
     let mut shadow = attached("abc def");
+    shadow.feed(":vimdebug godotundo shadow<CR>");
     keys(&mut shadow);
     let mut off = attached("abc def");
     off.feed(":vimdebug godotundo off<CR>");
@@ -1023,7 +1025,7 @@ fn godotundo_switch_applies_at_next_pull() {
     let mut h = attached("abc def");
     h.feed("x");
     undo_unpulled(&mut h);
-    // The command's own entry pulls the undo first, still in shadow.
+    // The command's own entry pulls the undo first, still in on.
     h.feed(":vimdebug godotundo off<CR>");
     assert_eq!(h.undo_counters(), hit(1));
     assert_eq!(
@@ -1063,7 +1065,7 @@ fn godotundo_shows_the_mode_its_source_and_the_counters() {
     assert_eq!(
         h.status(),
         &StatusMessage::Info(
-            "godotundo shadow (default; setting plugins/GodotVim/debug/godot_undo) \
+            "godotundo on (default; setting plugins/GodotVim/debug/godot_undo) \
              label_hit=1 label_miss=0 split_ok=0 split_miss=0 route_miss=0 \
              route_preattach=0 label_wrong=0 label_unchecked=0 native_eligible=0"
                 .into()
