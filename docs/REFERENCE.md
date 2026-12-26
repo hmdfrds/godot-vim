@@ -16,6 +16,7 @@ Complete reference for settings, commands, modes, motions, operators, text objec
 - [Insert Mode](#insert-mode)
 - [Which Side Gets a Key](#which-side-gets-a-key)
 - [Visual Block](#visual-block)
+- [Several Cursors](#several-cursors)
 - [Standard Ex Commands](#standard-ex-commands)
 - [Undo Tree](#undo-tree)
 - [Fold Commands](#fold-commands)
@@ -474,9 +475,51 @@ Visual block mode (`Ctrl-V`) supports multi-line editing:
 
 ---
 
+## Several Cursors
+
+Vim has one cursor. Here a command can run at several.
+
+| Key / Command | Action |
+|---------------|--------|
+| `gb`, `:addnext` | Add a cursor at the next match of the word under the cursor, or of the Visual selection |
+| `gB`, `:addprev` | Add one at the match before |
+| `gs`, `:skipmatch` | Skip a match: drop the main cursor and add one at the next match. With one cursor, as `gb` |
+| `:selectall` | Add a cursor at every match |
+| `:addcursor below` / `:addcursor above` | Add a cursor on the line below or above |
+| `Alt`+click | Add a cursor there, or remove the one that is there |
+| `Esc` in Normal, `:cursorcollapse` | Leave one cursor |
+
+- The status bar shows how many there are: `NORMAL (2 cursors)`. It follows a
+  click and Godot's own commands at once.
+- Motions, operators, `.`, puts, Visual mode, mappings, macros and `:normal` work
+  at each cursor. Each puts the text it yanked or deleted itself, so `yyp`
+  copies every cursor's line below it. Text yanked with one cursor goes to all
+  of them.
+- Insert types at each cursor. `Esc` keeps them, and a second `Esc` leaves one.
+- A plain click leaves one cursor. An `Alt`+click in Visual ends Visual first.
+- Visual areas that meet become one, and one cursor is left: `v$` with two cursors
+  on a line, then `d`.
+- `u` and `Ctrl-R` put the cursors back. Godot's undo, such as Ctrl+Z, leaves one.
+- A `:` command typed from Visual runs on the area of the first cursor only.
+- Abbreviations do not expand with several cursors.
+
+---
+
 ## Standard Ex Commands
 
 In addition to the [Godot-specific commands](#custom-commands), the following standard Vim ex-commands are supported:
+
+### The Command Line
+
+- `:` from Visual opens the line with the range `'<,'>`. A count before `:` opens
+  it with that many lines: `3:` gives `:.,.+2`.
+- `Ctrl-U` takes the range off. A Visual mapping of a command that is not about
+  the lines starts with `:<C-u>`.
+- A command that takes no range, such as `:noh` or `:set`, gives `E481: No range
+  allowed` with one.
+- `Ctrl-B` goes to the start of the line, `Ctrl-E` to its end. `Tab` completes a
+  command name, also after a range.
+- `@:` repeats the last command line. In Visual it runs on the area.
 
 ### Substitution and Global
 
@@ -1376,7 +1419,8 @@ GodotVim defaults to a locked-down security posture:
 
 A floating overlay anchored to the bottom-right of the editor:
 
-- Mode indicator with per-mode background colors
+- Mode indicator with per-mode background colors, and the number of cursors when
+  there are several: `NORMAL (2 cursors)`
 - Command-line prompt with cursor
 - Error and info messages
 - Pending command display (showcmd: `d2` while waiting for motion)

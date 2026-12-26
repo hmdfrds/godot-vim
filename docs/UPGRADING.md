@@ -22,6 +22,13 @@ gives `ab` and the second `abc`.
 **A tab reads saved again when Ctrl+Z goes back to the saved change**, and
 still does when `u` and `Ctrl-R` leave it and come back.
 
+**A command runs at the cursors Godot shows.** With several cursors, 2.0.0 did
+not see that you had moved them with the mouse as long as their number stayed
+the same, and the next command ran on the old lines. Now every click counts at
+once. `yyp`, `ddp`, Visual commands, mappings, macros and `:normal` work at each
+cursor, and the status bar follows their number. Ctrl+Z leaves one cursor, `u`
+keeps them. See [Several Cursors](REFERENCE.md#several-cursors).
+
 **`:undo N`, `g-`, `g+`, `:earlier` and `:later` go over all undo branches**, as
 in Vim. After `x`, `u`, then `w` and `x`, 2.0.0 had no way back to the first
 `x`: `g-` went to the original text, and `:undo 1` stayed on the second `x`. Now
@@ -64,6 +71,20 @@ it.
 2.0.0 they moved nothing. `:undolist` shows the time of day of each change.
 `:earlier 1f` in a script not saved yet goes to the original text, where 2.0.0
 answered `Already at oldest change`.
+
+Smaller fixes:
+
+- `gv` works after an undo. After Ctrl+/ in Visual and its undo, it selects the
+  area as it was. The undo of a change made before the first Visual area of a
+  script no longer wipes that area.
+- `g-` and `g+` in Visual keep Visual on.
+- `~` on an empty line is no undo step, so `u` after it undoes the change before.
+- An `:nmap` mapping works every time. Every 101st press did nothing, and `200@q`
+  with such a mapping in the register stopped early.
+- Keys behind a command that changes mappings are kept: with
+  `:nnoremap Q :nmap q j<CR>x`, `Q` also runs the `x`.
+- After "Recovered from internal error", the key that caused it is not typed into
+  the script.
 
 ### Settings you stored, and going back
 

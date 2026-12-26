@@ -139,9 +139,9 @@ aggregate objects `ib` (tightest enclosing bracket, `<>` included), `iq` (any
 quote), `ii` (indent level), `im` (symbol) and `ie` (entire buffer). Visual block
 supports `I` and `A`. Surround is built in: `ys{motion}{char}`, `ds{char}`,
 `cs{old}{new}`. For multiple cursors, `gb` adds one at the next match of the word
-under the cursor, `gB` at the previous, `gs` skips one, and carets you added with
-the mouse are imported before each keystroke, so Godot's multi-caret editing and
-Vim's stay in sync. The status bar shows the count, for example
+under the cursor, `gB` at the previous, `gs` skips one, and carets you add,
+move or remove with the mouse count at the click, so Godot's multi-caret editing
+and Vim's stay in sync. The status bar shows the count, for example
 `NORMAL (3 cursors)`.
 
 [Motions](docs/REFERENCE.md#motions) ·
