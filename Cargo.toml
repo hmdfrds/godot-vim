@@ -1,6 +1,6 @@
 [package]
 name = "godot-vim"
-version = "2.0.0"
+version = "2.1.0"
 edition = "2021"
 rust-version = "1.94"
 description = "Vim emulation plugin for the Godot game engine"
