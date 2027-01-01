@@ -210,7 +210,7 @@ jobs:
 
       - name: VirusTotal Scan
         id: vt
-        uses: crazy-max/ghaction-virustotal@936d8c5c00afe97d3d9a1af26d017cfdf26800a2  # v5.0.0
+        uses: crazy-max/ghaction-virustotal@f1336121fcf007c1be06694d681d6ed959ed2ac4  # v5.1.0
         with:
           vt_api_key: ${{ secrets.VT_API_KEY }}
           request_rate: 4
@@ -269,7 +269,7 @@ jobs:
         run: zip -r "godot-vim-${VERSION}.zip" "godot-vim-${VERSION}"
 
       - name: Create GitHub Release
-        uses: softprops/action-gh-release@8a0cd651e5b2365bd640854a3fa5dfc70e4875f3  # v3.0.4
+        uses: softprops/action-gh-release@4b16ca36ffa01f3b44351ceb81325d21f48602d5  # v3.1.1
         with:
           draft: true
           tag_name: ${{ inputs.version }}
